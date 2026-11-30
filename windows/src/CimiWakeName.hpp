@@ -1,0 +1,131 @@
+#pragma once
+
+#include <windows.h>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <string_view>
+
+namespace cimi {
+
+inline std::wstring_view trimMessage(std::wstring_view value) {
+    constexpr std::wstring_view spaces = L" \t\r\n\v\f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+    const auto start = value.find_first_not_of(spaces);
+    if (start == value.npos) return {};
+    return value.substr(start, value.find_last_not_of(spaces) - start + 1);
+}
+
+inline bool matchesWakeName(std::wstring_view message, std::wstring_view customName,
+                            std::wstring_view defaultName) {
+    const auto exact = trimMessage(message);
+    return !exact.empty() && (exact == defaultName || exact == customName);
+}
+
+// Hex keeps the conversation text out of shell syntax for tools that only take a command string.
+inline std::wstring decodeWakeMessage(std::wstring_view hex) {
+    if (hex.empty() || hex.size() > 512 || hex.size() % 2 != 0) return {};
+    const auto nibble = [](wchar_t c) {
+        if (c >= L'0' && c <= L'9') return c - L'0';
+        if (c >= L'a' && c <= L'f') return c - L'a' + 10;
+        if (c >= L'A' && c <= L'F') return c - L'A' + 10;
+        return -1;
+    };
+    std::string bytes;
+    bytes.reserve(hex.size() / 2);
+    for (size_t i = 0; i < hex.size(); i += 2) {
+        const int high = nibble(hex[i]);
+        const int low = nibble(hex[i + 1]);
+        if (high < 0 || low < 0) return {};
+        const char byte = static_cast<char>((high << 4) | low);
+        if (!byte) return {};
+        bytes.push_back(byte);
+    }
+    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(),
+                                            static_cast<int>(bytes.size()), nullptr, 0);
+    if (length <= 0) return {};
+    std::wstring message(length, L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(),
+                        static_cast<int>(bytes.size()), message.data(), length);
+    return message;
+}
+
+inline std::string quotedSkillName(std::wstring_view value) {
+    const int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+                                           static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (length <= 0) return {};
+    std::string bytes(length, '\0');
+    WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()),
+                        bytes.data(), length, nullptr, nullptr);
+    std::string escaped;
+    for (char byte : bytes) {
+        if (byte == '"' || byte == '\\') escaped += '\\';
+        escaped += byte;
+    }
+    return escaped;
+}
+
+inline std::string skillDescription(std::wstring_view name, std::wstring_view defaultName) {
+    std::string result = u8"description: \"在 Windows 桌面端 CIMI 中唤醒 Cat.V1.1_CXMT 桌宠。用户仅发送「二狗」";
+    if (name != defaultName) result += u8"或「" + quotedSkillName(name) + u8"」";
+    return result + u8"时使用。也支持用户仅发送其在桌宠互动设置中保存的当前名字。\"";
+}
+
+enum class SkillSync { unavailable, updated, failed };
+
+inline SkillSync syncInstalledSkillName(std::wstring_view name, std::wstring_view defaultName) {
+    wchar_t module[32768];
+    const DWORD length = GetModuleFileNameW(nullptr, module, ARRAYSIZE(module));
+    if (!length || length >= ARRAYSIZE(module)) return SkillSync::unavailable;
+    const auto assets = std::filesystem::path(std::wstring_view(module, length)).parent_path();
+    if (_wcsicmp(assets.filename().c_str(), L"assets") != 0) return SkillSync::unavailable;
+    const auto skill = assets.parent_path() / L"SKILL.md";
+
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(skill.c_str(), GetFileExInfoStandard, &data)) return SkillSync::unavailable;
+    if (data.nFileSizeHigh || data.nFileSizeLow > 16384) return SkillSync::failed;
+    std::ifstream in(skill, std::ios::binary);
+    if (!in) return SkillSync::failed;
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>{});
+    in.close();
+    const size_t headerStart = text.rfind("\xef\xbb\xbf", 0) == 0 ? 3 : 0;
+    if (text.compare(headerStart, 4, "---\n") != 0 && text.compare(headerStart, 5, "---\r\n") != 0) {
+        return SkillSync::failed;
+    }
+
+    bool ownSkill = false;
+    size_t descStart = 0, descEnd = 0;
+    for (size_t start = text.find('\n', headerStart) + 1; start < text.size();) {
+        const auto end = text.find('\n', start);
+        if (end == text.npos) return SkillSync::failed;
+        const size_t lineEnd = end > start && text[end - 1] == '\r' ? end - 1 : end;
+        const std::string_view line(text.data() + start, lineEnd - start);
+        if (line == "---") break;
+        if (line == "name: cat-v1-cxmt" || line == "name: \"cat-v1-cxmt\"" || line == "name: 'cat-v1-cxmt'") ownSkill = true;
+        if (line.rfind("description: ", 0) == 0) {
+            const auto value = line.substr(13);
+            if (value.empty() || value.front() == '|' || value.front() == '>') return SkillSync::failed;
+            descStart = start;
+            descEnd = lineEnd;
+        }
+        start = end + 1;
+    }
+    if (!ownSkill || !descStart) return SkillSync::failed;
+    const auto updated = skillDescription(name, defaultName);
+    if (text.compare(descStart, descEnd - descStart, updated) == 0) return SkillSync::updated;
+    text.replace(descStart, descEnd - descStart, updated);
+
+    const auto temporary = assets.parent_path() / (L".cat-skill-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+    HANDLE out = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr,
+                             CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out == INVALID_HANDLE_VALUE) return SkillSync::failed;
+    const auto bytes = static_cast<DWORD>(text.size());
+    DWORD written = 0;
+    const bool saved = WriteFile(out, text.data(), bytes, &written, nullptr) && written == bytes;
+    CloseHandle(out);
+    if (saved && ReplaceFileW(skill.c_str(), temporary.c_str(), nullptr, 0, nullptr, nullptr)) return SkillSync::updated;
+    DeleteFileW(temporary.c_str());
+    return SkillSync::failed;
+}
+
+} // namespace cimi
