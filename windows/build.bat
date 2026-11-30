@@ -1,0 +1,21 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+
+where cl >nul 2>nul
+if errorlevel 1 (
+    echo Open an x64 Native Tools Command Prompt for Visual Studio and run this file again.
+    exit /b 1
+)
+
+rc /nologo /fo resource.res resource.rc
+if errorlevel 1 exit /b 1
+
+cl /nologo /std:c++17 /O2 /MT /EHsc /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 ^
+   /W3 src\main.cpp resource.res /Fe:Cat.exe ^
+   /link /SUBSYSTEM:WINDOWS /MANIFEST:NO ^
+   user32.lib gdi32.lib gdiplus.lib shell32.lib advapi32.lib wtsapi32.lib ole32.lib comctl32.lib uuid.lib
+if errorlevel 1 exit /b 1
+
+del /q main.obj resource.res 2>nul
+echo Built %~dp0Cat.exe
