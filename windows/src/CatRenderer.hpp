@@ -3606,6 +3606,8 @@ private:
     static void drawFloatingKeycaps(Gdiplus::Graphics& g, const CatPhysics& physics, bool flipped = false) {
         using namespace Gdiplus;
         FontFamily ff(L"Segoe UI");
+        std::unique_ptr<FontFamily> chineseFont;
+        bool hasChineseFont = false;
         StringFormat sf(StringFormat::GenericTypographic());
         sf.SetAlignment(StringAlignmentCenter);
         sf.SetLineAlignment(StringAlignmentCenter);
@@ -3626,8 +3628,9 @@ private:
 
             size_t len = b.label.size();
             bool hasWide = !b.label.empty() && b.label[0] > 0x7F;
-            float w = (len <= 1) ? (hasWide ? 26.0f : 23.0f) : (len == 2 ? (hasWide ? 34.0f : 30.0f) : 38.0f);
-            float h = 22.0f;
+            const float w = b.isMouseBadge ? 38.0f
+                : (len <= 1 ? (hasWide ? 26.0f : 23.0f) : (len == 2 ? (hasWide ? 34.0f : 30.0f) : 38.0f));
+            const float h = b.isMouseBadge ? 24.0f : 22.0f;
 
             GraphicsState st = g.Save();
             g.TranslateTransform(b.position.x, b.position.y);
@@ -3660,7 +3663,12 @@ private:
                 PointF bracket[4] = { PointF(-5.5f, -0.5f), PointF(-5.5f, 3.0f), PointF(5.5f, 3.0f), PointF(5.5f, -0.5f) };
                 g.DrawLines(&sp, bracket, 4);
             } else {
-                Font font(&ff, len <= 1 ? 11.0f : 9.2f, FontStyleBold, UnitPixel);
+                if (b.isMouseBadge && hasWide && !chineseFont) {
+                    chineseFont = std::make_unique<FontFamily>(L"Microsoft YaHei UI");
+                    hasChineseFont = chineseFont->GetLastStatus() == Ok && chineseFont->IsStyleAvailable(FontStyleBold);
+                }
+                const auto* family = b.isMouseBadge && hasWide && hasChineseFont ? chineseFont.get() : &ff;
+                Font font(family, b.isMouseBadge ? 12.0f : (len <= 1 ? 11.0f : 9.2f), FontStyleBold, UnitPixel);
                 SolidBrush txtBrush(Color(a, 31, 31, 36));
                 g.DrawString(b.label.c_str(), -1, &font, RectF(-w * 0.5f, -h * 0.5f, w, h), &sf, &txtBrush);
             }

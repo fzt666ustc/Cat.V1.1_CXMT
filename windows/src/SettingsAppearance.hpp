@@ -123,14 +123,60 @@ inline void drawPage(Gdiplus::Graphics& g, bool dark, int page, float k) {
     }
 }
 
-enum class Control : UINT_PTR { Switch = 1, Combo, Edit };
+enum class Control : UINT_PTR { Switch = 1, Combo, Edit, Trackbar, SliderValue };
+
+inline void drawTrackbar(HWND hwnd, HDC dc, const RECT& client, float k, const Colors& theme) {
+    if (client.right <= 0 || client.bottom <= 0) return;
+    RECT channel{}, thumb{};
+    SendMessageW(hwnd, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&channel));
+    SendMessageW(hwnd, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
+    const float y = client.bottom / 2.0f;
+    const float x = (thumb.left + thumb.right) / 2.0f;
+    const float start = static_cast<float>(channel.left);
+    const float end = static_cast<float>(std::max(channel.left, channel.right));
+
+    const auto drawFrame = [&](HDC target) {
+        fill(target, client, theme.card);
+        Gdiplus::Graphics g(target);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        rounded(g, start, y - 2.5f * k, end - start, 5 * k, 2.5f * k, theme.switchOff);
+        rounded(g, start, y - 2.5f * k, std::clamp(x, start, end) - start, 5 * k, 2.5f * k, theme.accent);
+        if (GetFocus() == hwnd)
+            rounded(g, x - 10 * k, y - 10 * k, 20 * k, 20 * k, 10 * k, theme.card, theme.accent, 1.5f * k);
+        rounded(g, x - 7.5f * k, y - 7.5f * k, 15 * k, 15 * k, 7.5f * k, theme.card, theme.accent);
+    };
+
+    // Present the card background, track and thumb as one frame during a drag.
+    const HDC buffer = CreateCompatibleDC(dc);
+    const HBITMAP bitmap = buffer ? CreateCompatibleBitmap(dc, client.right, client.bottom) : nullptr;
+    if (bitmap) {
+        const HGDIOBJ previous = SelectObject(buffer, bitmap);
+        drawFrame(buffer);
+        BitBlt(dc, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
+        SelectObject(buffer, previous);
+        DeleteObject(bitmap);
+    } else {
+        drawFrame(dc);
+    }
+    if (buffer) DeleteDC(buffer);
+}
 
 inline void drawControl(HWND hwnd, HDC dc, bool dark, float k, Control kind) {
     const auto theme = colors(dark);
     RECT rc{};
     GetClientRect(hwnd, &rc);
+    if (kind == Control::Trackbar) {
+        drawTrackbar(hwnd, dc, rc, k, theme);
+        return;
+    }
     fill(dc, rc, theme.card);
     const auto font = reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
+    if (kind == Control::SliderValue) {
+        wchar_t value[32]{};
+        GetWindowTextW(hwnd, value, ARRAYSIZE(value));
+        drawText(dc, font, value, rc, theme.muted, DT_RIGHT);
+        return;
+    }
     const bool enabled = IsWindowEnabled(hwnd);
     const bool focused = GetFocus() == hwnd;
     const int padding = std::lround(12 * k);
@@ -181,25 +227,6 @@ inline void drawControl(HWND hwnd, HDC dc, bool dark, float k, Control kind) {
     rc.right -= std::lround(33 * k);
     const auto value = comboCaption(hwnd, SendMessageW(hwnd, CB_GETCURSEL, 0, 0));
     drawText(dc, font, value.c_str(), rc, enabled ? theme.text : theme.muted, DT_LEFT);
-}
-
-inline void drawTrackbar(const NMCUSTOMDRAW& draw, float k, const Colors& theme) {
-    RECT client{}, channel{}, thumb{};
-    GetClientRect(draw.hdr.hwndFrom, &client);
-    SendMessageW(draw.hdr.hwndFrom, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&channel));
-    SendMessageW(draw.hdr.hwndFrom, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
-    fill(draw.hdc, client, theme.card);
-    const float y = (client.top + client.bottom) / 2.0f;
-    const float x = (thumb.left + thumb.right) / 2.0f;
-    const float start = static_cast<float>(channel.left);
-    const float end = static_cast<float>(channel.right);
-    Gdiplus::Graphics g(draw.hdc);
-    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    rounded(g, start, y - 2.5f * k, end - start, 5 * k, 2.5f * k, theme.switchOff);
-    rounded(g, start, y - 2.5f * k, std::clamp(x, start, end) - start, 5 * k, 2.5f * k, theme.accent);
-    if (GetFocus() == draw.hdr.hwndFrom)
-        rounded(g, x - 10 * k, y - 10 * k, 20 * k, 20 * k, 10 * k, theme.card, theme.accent, 1.5f * k);
-    rounded(g, x - 7.5f * k, y - 7.5f * k, 15 * k, 15 * k, 7.5f * k, theme.card, theme.accent);
 }
 
 } // namespace settings_appearance

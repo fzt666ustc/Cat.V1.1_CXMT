@@ -49,7 +49,6 @@ struct CatSettings {
     UINT hideHotkeyVirtualKey = VK_OEM_3;
     UINT hideHotkeyModifiers = MOD_CONTROL;
     bool showKeyBadges = true;
-    bool showMouseBadges = false;
     bool showKeyLegends = true;
     bool footEasterEgg = true;
     bool tailEasterEgg = true;
@@ -148,7 +147,6 @@ struct CatSettings {
             hideHotkeyModifiers = MOD_CONTROL;
         }
         showKeyBadges    = readDword(L"ShowKeyBadges", 1) != 0;
-        showMouseBadges = false;
         showKeyLegends = true;
         footEasterEgg    = readDword(L"FootEasterEgg", 1) != 0;
         tailEasterEgg    = readDword(L"TailEasterEgg", 1) != 0;
@@ -248,7 +246,6 @@ struct CatSettings {
         writeDword(L"HideHotkeyKey", hideHotkeyVirtualKey);
         writeDword(L"HideHotkeyModifiers", hideHotkeyModifiers);
         writeDword(L"ShowKeyBadges", showKeyBadges ? 1 : 0);
-        writeDword(L"ShowMouseBadges", showMouseBadges ? 1 : 0);
         writeDword(L"ShowKeyLegends", showKeyLegends ? 1 : 0);
         writeDword(L"FootEasterEgg", footEasterEgg ? 1 : 0);
         writeDword(L"TailEasterEgg", tailEasterEgg ? 1 : 0);
@@ -384,6 +381,7 @@ struct FloatingKeycap {
     float age = 0.0f;
     float lifetime = 1.25f;
     float rotation = 0.0f;
+    bool isMouseBadge = false;
 };
 
 struct PurrSparkle {
@@ -553,7 +551,7 @@ public:
 
     void clearKeyPresentation() {
         keyGlow.clear();
-        floatingKeycaps.clear();
+        clearKeyboardBadges();
         maskedKeys_.clear();
         sourceKeys_.clear();
         recentLeftKey_ = recentRightKey_ = PhysicalKey::None;
@@ -701,13 +699,12 @@ public:
             }
             pupilScale.target = 1.12f;
             earTwitch.velocity -= 2.2f;
-            if (settings.showMouseBadges) {
-                std::wstring lbl = settings.isEnglish
-                    ? (button == 0 ? L"LMB" : (button == 1 ? L"RMB" : L"MMB"))
-                    : ((button == 0) ? L"\u5DE6\u952E" : (button == 1 ? L"\u53F3\u952E" : L"\u4E2D\u952E"));
-                Pt pt = { MouseBaseCenter.x + mouseOffset.point().x, MouseBaseCenter.y + mouseOffset.point().y - 6.0f };
-                spawnFloatingKeycap(lbl, pt, now);
-            }
+            const wchar_t* label = settings.isEnglish
+                ? (button == 0 ? L"LMB" : (button == 1 ? L"RMB" : L"MMB"))
+                : (button == 0 ? L"左键" : (button == 1 ? L"右键" : L"中键"));
+            const Pt offset = mouseOffset.point();
+            const Pt point{MouseBaseCenter.x + offset.x, MouseBaseCenter.y + offset.y - 6.0f};
+            spawnFloatingKeycap(label, point, now, true);
         } else {
             if (button == 0) mousePressLeft.target = 0.0f;
             else if (button == 1) mousePressRight.target = 0.0f;
@@ -1537,12 +1534,17 @@ private:
     std::unordered_set<PhysicalKey> sourceKeys_;
     std::unordered_map<PhysicalKey, PhysicalKey> maskedKeys_;
 
+    void clearKeyboardBadges() {
+        floatingKeycaps.erase(std::remove_if(floatingKeycaps.begin(), floatingKeycaps.end(),
+            [](const FloatingKeycap& badge) { return !badge.isMouseBadge; }), floatingKeycaps.end());
+    }
+
     void updatePrivacy(KeyboardPrivacy privacy) {
         if (privacy == privacy_) return;
         const bool changesMapping = privacy == KeyboardPrivacy::High || privacy_ == KeyboardPrivacy::High;
         privacy_ = privacy;
         if (changesMapping) clearKeyPresentation();
-        else if (privacy != KeyboardPrivacy::Off) floatingKeycaps.clear();
+        else if (privacy != KeyboardPrivacy::Off) clearKeyboardBadges();
     }
 
     void updateMaskedKeys(const std::unordered_set<PhysicalKey>& held) {
@@ -1608,7 +1610,7 @@ private:
         return dist(rng);
     }
 
-    void spawnFloatingKeycap(const std::wstring& label, Pt pt, double now) {
+    void spawnFloatingKeycap(const std::wstring& label, Pt pt, double now, bool isMouseBadge = false) {
         if (label.empty()) return;
         if (now - lastBadgeTime_ < 0.38) badgeCascade_ = (badgeCascade_ + 1) % 6;
         else badgeCascade_ = 0;
@@ -1623,7 +1625,7 @@ private:
             label,
             { startX, startY },
             { dx * 0.65f, -36.0f - randRange(0.0f, 14.0f) },
-            0.0f, 1.25f, randRange(-0.07f, 0.07f)
+            0.0f, 1.25f, randRange(-0.07f, 0.07f), isMouseBadge
         });
         if (floatingKeycaps.size() > 16) {
             floatingKeycaps.erase(floatingKeycaps.begin(), floatingKeycaps.begin() + (floatingKeycaps.size() - 16));
