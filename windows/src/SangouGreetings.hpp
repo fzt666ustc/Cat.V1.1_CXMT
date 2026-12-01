@@ -702,15 +702,33 @@ inline int daysUntilPayday(CivilDay today) {
     }
 }
 
+constexpr int daysUntilBonus(CivilDay today) {
+    constexpr int bonusMonth = 3;
+    const auto todayOrdinal = detail::ordinal(today);
+    auto payoutOrdinal = detail::ordinal(detail::adjustedPayday(today.year, bonusMonth));
+    if (payoutOrdinal < todayOrdinal) {
+        payoutOrdinal = detail::ordinal(detail::adjustedPayday(today.year + 1, bonusMonth));
+    }
+    return static_cast<int>(payoutOrdinal - todayOrdinal);
+}
+
+inline std::wstring bonusCaption(CivilDay today, bool english) {
+    const int days = daysUntilBonus(today);
+    if (days == 0) return english ? L"It's year-end bonus day!" : L"今天发年终奖啦！";
+    const auto count = std::to_wstring(days);
+    if (english) return count + (days == 1 ? L" day until the year-end bonus" : L" days until the year-end bonus");
+    return L"距离年终奖还有" + count + L"天";
+}
+
 inline std::wstring paydayCaption(CivilDay today, bool english) {
     const int days = daysUntilPayday(today);
     if (days == 0) {
-        return english ? L"It's payday! I'll share mine with you. Here you go \U0001F4B5"
-                       : L"今天发薪日哦，我的也分你一份！呐，给你\U0001F4B5～";
+        return english ? L"It's payday! I'll share mine with you. Here you go!"
+                       : L"今天发薪日哦，我的也分你一份！呐，给你～";
     }
     const auto count = std::to_wstring(days);
-    if (english) return count + (days == 1 ? L" day until payday \U0001F4B5" : L" days until payday \U0001F4B5");
-    return L"距离发薪日\U0001F4B5还有" + count + L"天";
+    if (english) return count + (days == 1 ? L" day until payday" : L" days until payday");
+    return L"距离发薪日还有" + count + L"天";
 }
 
 inline std::wstring paydayCaption(bool english) {

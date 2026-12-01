@@ -85,7 +85,6 @@ enum MenuCmd : UINT {
     CMD_TOGGLE_AUTOHIDE_FS,
     CMD_TOGGLE_AUTOSTART,
     CMD_TOGGLE_BADGES,
-    CMD_TOGGLE_MOUSE_BADGES,
     CMD_TOGGLE_KEY_LEGENDS,
     CMD_TOGGLE_FOOT,
     CMD_TOGGLE_TAIL,
@@ -142,10 +141,8 @@ enum MenuCmd : UINT {
     CMD_OPEN_SETTINGS,
     CMD_BATCH_DELETE_SKINS,
     CMD_SKIN_SELECT_BASE = 4000,  // + index into AppState::skins.skins
-    CMD_SKIN_DELETE_BASE = 5000,
     CMD_KB_SELECT_BASE = 6000,    // + index into AppState::kbLibrary.skins
     CMD_KB_DELETE_BASE = 7000,
-    CMD_SKIN_RENAME_BASE = 8000,
     CMD_SKIN_RANGE = 900
 };
 
@@ -189,7 +186,7 @@ struct RenderedPoseSnapshot {
     int rotationDeg10 = 0;
     bool isEditMode = false;
     bool showKeyOverlay = false;
-    bool showStats = false;
+    bool hasFloatingBadges = false;
     bool isEnglish = false;
     bool isMusicPlaying = false;
     bool foregroundBlocksKeys = false;
@@ -214,7 +211,7 @@ struct RenderedPoseSnapshot {
                tabletMode == o.tabletMode &&
                flipHorizontal == o.flipHorizontal && rotationDeg10 == o.rotationDeg10 &&
                isEditMode == o.isEditMode && showKeyOverlay == o.showKeyOverlay &&
-               showStats == o.showStats && isEnglish == o.isEnglish &&
+               hasFloatingBadges == o.hasFloatingBadges && isEnglish == o.isEnglish &&
                isMusicPlaying == o.isMusicPlaying && foregroundBlocksKeys == o.foregroundBlocksKeys &&
                leftMouseDown == o.leftMouseDown && rightMouseDown == o.rightMouseDown &&
                activeKeyCount == o.activeKeyCount && activeKeyHash == o.activeKeyHash &&
@@ -743,7 +740,7 @@ void positionPeek(AppState& app, const int* requestedY = nullptr) {
         app.peekPositionChosen = true;
         app.peekOffsetFromBottom = mi.rcMonitor.bottom - y - h;
     }
-    SetWindowPos(app.hwnd, app.settings.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+    SetWindowPos(app.hwnd, app.settings.alwaysOnTop && !app.inContextMenu ? HWND_TOPMOST : HWND_NOTOPMOST,
                  mi.rcMonitor.right - w, y, w, h, SWP_NOACTIVATE);
     app.forceRedraw = true;
 }
@@ -779,7 +776,7 @@ void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool pe
         computeDefaultOrigin(newW, newH, x, y);
     }
 
-    HWND insertAfter = app.settings.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST;
+    HWND insertAfter = app.settings.alwaysOnTop && !app.inContextMenu ? HWND_TOPMOST : HWND_NOTOPMOST;
     SetWindowPos(app.hwnd, insertAfter, x, y, newW, newH, SWP_NOACTIVATE);
     if (persist) {
         app.settings.posX = x;
@@ -797,7 +794,7 @@ bool shouldCatBeTopmost(const AppState& app) {
 /// Puts the cat back on top of other topmost windows (borderless/fullscreen games that make
 /// themselves topmost after launching used to bury the cat, which looked like it "vanished").
 void assertTopmost(AppState& app) {
-    if (!app.hwnd || !app.isVisible || app.hiddenByFullscreen) return;
+    if (!app.hwnd || !app.isVisible || app.hiddenByFullscreen || app.inContextMenu) return;
     if (!shouldCatBeTopmost(app)) return;
     SetWindowPos(app.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
@@ -1586,22 +1583,6 @@ bool promptRenameSkin(AppState& app, const std::string& id) {
     return true;
 }
 
-void confirmDeleteSkin(AppState& app, const std::string& id) {
-    const SkinSpec* s = app.skins.find(id);
-    if (!s) return;
-    std::wstring q = L"删除皮肤「" + utf8ToWide(s->name) + L"」？\n\n会从皮肤文件夹里删除这个文件，删除后需要重新导入。";
-    if (MessageBoxW(app.menuOwnerHwnd, q.c_str(), L"KuroCat", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND | MB_DEFBUTTON2) != IDYES) return;
-    std::string removing = id;
-    if (!app.skins.remove(removing)) {
-        MessageBoxW(app.menuOwnerHwnd, (L"无法删除 " + SkinLibrary::dir() + L"\\" + utf8ToWide(removing) + L".kurocat").c_str(),
-                    L"删除失败", MB_OK | MB_ICONWARNING | MB_TOPMOST);
-        return;
-    }
-    if (app.settings.customSkin == removing) { app.settings.customSkin.clear(); app.settings.saveToRegistry(); }
-    refreshDressingRoom(app);
-    refreshSettingsWindow(app);
-}
-
 struct BatchDeleteSkinDlgState {
     HWND listHwnd = nullptr;
     HWND countLbl = nullptr;
@@ -1819,7 +1800,6 @@ enum CtrlId : int {
     ID_COAT_COMBO = 2001,
     ID_BTN_DRESSING,
     ID_BTN_RENAME_SKIN,
-    ID_BTN_DEL_SKIN,
     ID_BTN_BATCH_DEL_SKIN,
     ID_EYE_COMBO,
     ID_KB_COMBO,
@@ -1836,7 +1816,6 @@ enum CtrlId : int {
     ID_CHK_ANGER,
     ID_CHK_PET,
     ID_CHK_BADGES,
-    ID_CHK_MOUSE_BADGES,
     ID_CHK_LEGENDS,
     ID_CHK_MARQUEE,
     ID_MARQUEE_MODE,
@@ -2228,10 +2207,6 @@ void rebuildCombosAndSync(AppState& app) {
             EnableWindow(hRen, hasCustom ? TRUE : FALSE);
             InvalidateRect(hRen, nullptr, TRUE);
         }
-        if (HWND hDel = GetDlgItem(hwnd, ID_BTN_DEL_SKIN)) {
-            EnableWindow(hDel, hasCustom ? TRUE : FALSE);
-            InvalidateRect(hDel, nullptr, TRUE);
-        }
         if (HWND hBatch = GetDlgItem(hwnd, ID_BTN_BATCH_DEL_SKIN)) {
             size_t cnt = app.skins.skins.size();
             std::wstring bt = cnt > 0
@@ -2314,7 +2289,6 @@ void rebuildCombosAndSync(AppState& app) {
     setChk(ID_CHK_ANGER, app.settings.enableAnger);
     setChk(ID_CHK_PET, app.settings.petInteraction);
     setChk(ID_CHK_BADGES, app.settings.showKeyBadges);
-    setChk(ID_CHK_MOUSE_BADGES, app.settings.showMouseBadges);
     setChk(ID_CHK_LEGENDS, app.settings.showKeyLegends);
     setChk(ID_CHK_MARQUEE, app.settings.keyboardMarquee);
     HWND marqueeMode = GetDlgItem(hwnd, ID_MARQUEE_MODE);
@@ -2493,6 +2467,9 @@ LRESULT CALLBACK settingsControlPaintProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         }
     }
     const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    if (kind == settings_appearance::Control::Trackbar &&
+        (msg == TBM_SETPOS || msg == TBM_SETRANGEMIN || msg == TBM_SETRANGEMAX))
+        InvalidateRect(hwnd, nullptr, FALSE);
     switch (msg) {
         case WM_SETFOCUS:
         case WM_KILLFOCUS:
@@ -2583,23 +2560,13 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 return TRUE;
             }
             break;
-        case WM_NOTIFY:
-            if (auto* header = reinterpret_cast<NMHDR*>(lParam); header && app && header->code == NM_CUSTOMDRAW
-                && (header->idFrom == settings_ui::ID_ROT_SCROLL || header->idFrom == settings_ui::ID_SCALE_SCROLL)) {
-                const auto& draw = *reinterpret_cast<NMCUSTOMDRAW*>(lParam);
-                if (draw.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
-                if (draw.dwDrawStage == CDDS_ITEMPREPAINT) return CDRF_SKIPDEFAULT;
-                if (draw.dwDrawStage == CDDS_POSTPAINT) {
-                    settings_appearance::drawTrackbar(draw, app->settingsScale, settings_appearance::colors(app->settingsDark));
-                }
-                return CDRF_DODEFAULT;
-            }
-            break;
         case WM_HSCROLL: {
             if (!app || app->settingsUpdating || !lParam) return 0;
             const HWND slider = reinterpret_cast<HWND>(lParam);
             const int id = GetDlgCtrlID(slider);
             if (id != settings_ui::ID_SCALE_SCROLL && id != settings_ui::ID_ROT_SCROLL) return 0;
+            // The native update region only covers the native knob, not our larger one.
+            InvalidateRect(slider, nullptr, FALSE);
             int pos = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
             if (id == settings_ui::ID_SCALE_SCROLL) {
                 app->settings.scale = static_cast<float>(pos) / 100.0f;
@@ -2659,7 +2626,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             const COLORREF bg = disabled ? theme.canvas : primary ? theme.accent
                 : selected ? theme.hover : currentTab ? theme.card : theme.field;
             const COLORREF fg = disabled || (tab && !currentTab) ? theme.muted
-                : primary ? theme.accentText : id == ID_BTN_DEL_SKIN ? theme.danger : theme.text;
+                : primary ? theme.accentText : theme.text;
             const COLORREF outline = focused && !disabled ? theme.accent : theme.border;
             if (!tab || currentTab || focused || selected) {
                 Gdiplus::Graphics g(item->hDC);
@@ -2740,9 +2707,6 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     case ID_BTN_RENAME_SKIN:
                         if (!app->settings.customSkin.empty()) promptRenameSkin(*app, app->settings.customSkin);
                         break;
-                    case ID_BTN_DEL_SKIN:
-                        if (!app->settings.customSkin.empty()) confirmDeleteSkin(*app, app->settings.customSkin);
-                        break;
                     case ID_BTN_BATCH_DEL_SKIN:
                         confirmBatchDeleteSkins(*app);
                         break;
@@ -2786,10 +2750,6 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         break;
                     case ID_CHK_BADGES:
                         app->settings.showKeyBadges = isChk(id);
-                        app->settings.saveToRegistry();
-                        break;
-                    case ID_CHK_MOUSE_BADGES:
-                        app->settings.showMouseBadges = isChk(id);
                         app->settings.saveToRegistry();
                         break;
                     case ID_CHK_LEGENDS:
@@ -2954,7 +2914,7 @@ void showSettingsWindow(AppState& app) {
     };
     app.settingsFont = font(14, FW_NORMAL);
     app.settingsBoldFont = font(14, FW_SEMIBOLD);
-    app.settingsTitleFont = font(27, FW_SEMIBOLD);
+    app.settingsTitleFont = font(18, FW_SEMIBOLD);
     app.settingsSubFont = font(12, FW_NORMAL);
 
     const auto tr = [&](const wchar_t* zh, const wchar_t* en) { return app.settings.isEnglish ? en : zh; };
@@ -3021,16 +2981,19 @@ void showSettingsWindow(AppState& app) {
         label(0, caption, y);
         const HWND track = add(0, TRACKBAR_CLASSW, L"", TBS_NOTICKS | WS_TABSTOP,
                                fieldLeft, y, 194, 30, id);
+        skinControl(track, Control::Trackbar);
         SendMessageW(track, TBM_SETRANGEMIN, FALSE, lower);
         SendMessageW(track, TBM_SETRANGEMAX, TRUE, upper);
         SendMessageW(track, TBM_SETLINESIZE, 0, id == ID_SCALE_SCROLL ? 2 : 1);
         SendMessageW(track, TBM_SETPAGESIZE, 0, id == ID_SCALE_SCROLL ? 10 : 15);
-        add(0, L"STATIC", L"", SS_RIGHT | SS_NOPREFIX, 378, y + 6, 42, 23, valId);
+        const HWND value = add(0, L"STATIC", L"", SS_RIGHT | SS_NOPREFIX, 378, y + 4, 42, 23, valId);
+        skinControl(value, Control::SliderValue);
         button(0, buttonText, 427, y, rowRight - 427, buttonId);
     };
 
-    add(-1, L"STATIC", tr(L"Cat 设置", L"Cat Settings"), SS_LEFT, margin, 18, 450, 33, 0, app.settingsTitleFont);
-    add(-1, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, margin + 1, 52, 450, 18, ID_HEADER_SUB, app.settingsSubFont);
+    add(-1, L"STATIC", tr(L"Cat 设置", L"Cat Settings"), SS_LEFT, margin, 20, width - 2 * margin, 25, 0, app.settingsTitleFont);
+    add(-1, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, margin, 47, width - 2 * margin, 18,
+        ID_HEADER_SUB, app.settingsSubFont);
 
     const int tabWidth = (width - 2 * margin - 8) / 3;
     const wchar_t* tabs[] = { tr(L"外观", L"Appearance"), tr(L"互动", L"Interaction"), tr(L"系统", L"System") };
@@ -3039,9 +3002,8 @@ void showSettingsWindow(AppState& app) {
 
     const int fieldW = rowRight - fieldLeft;
     label(0, tr(L"猫咪皮肤", L"Cat Skin"), 135);
-    combo(0, 135, 191, ID_COAT_COMBO);
-    button(0, tr(L"改名", L"Rename"), 377, 135, 66, ID_BTN_RENAME_SKIN);
-    button(0, tr(L"删除", L"Delete"), 451, 135, 61, ID_BTN_DEL_SKIN);
+    combo(0, 135, rowRight - fieldLeft - 74, ID_COAT_COMBO);
+    button(0, tr(L"改名", L"Rename"), rowRight - 66, 135, 66, ID_BTN_RENAME_SKIN);
     label(0, tr(L"键盘配色", L"Keyboard"), 179);
     combo(0, 179, fieldW, ID_KB_COMBO);
     label(0, tr(L"瞳色", L"Eye Color"), 223);
@@ -3126,12 +3088,12 @@ void showContextMenu(AppState& app, POINT screenPt) {
     bool en = app.settings.isEnglish;
     auto tr = [&](const wchar_t* zh, const wchar_t* eng) -> const wchar_t* { return en ? eng : zh; };
 
-    std::wstring payday = sangou::greetings::paydayCaption(en);
-    constexpr wchar_t cashEmoji[] = L"\U0001F4B5";
-    for (auto at = payday.find(cashEmoji); at != std::wstring::npos; at = payday.find(cashEmoji, at)) {
-        payday.erase(at, ARRAYSIZE(cashEmoji) - 1);
-    }
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, payday.c_str());
+    enum : UINT { statusBonus = 1, statusPayday, statusStats };
+    const auto today = sangou::greetings::todayInChina();
+    const auto bonus = sangou::greetings::bonusCaption(today, en);
+    const auto payday = sangou::greetings::paydayCaption(today, en);
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, statusBonus, bonus.c_str());
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, statusPayday, payday.c_str());
     std::wstring stats = en
         ? (L"Today " + std::to_wstring(app.input.totalKeystrokesToday)
             + L"  \u00B7  KPM " + std::to_wstring(app.input.currentKPM())
@@ -3139,7 +3101,7 @@ void showContextMenu(AppState& app, POINT screenPt) {
         : (L"\u4ECA\u65E5\u51FB\u952E " + std::to_wstring(app.input.totalKeystrokesToday)
             + L"  \u00B7  KPM " + std::to_wstring(app.input.currentKPM())
             + L"  \u00B7  \u6478\u732B " + std::to_wstring(app.physics.totalPetSessions) + L" \u6B21");
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, stats.c_str());
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, statusStats, stats.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     // Essential quick actions
@@ -3161,36 +3123,30 @@ void showContextMenu(AppState& app, POINT screenPt) {
         AppendMenuW(coatMenu, MF_STRING | (app.settings.customSkin == s.id ? MF_CHECKED : 0),
                     CMD_SKIN_SELECT_BASE + (UINT)i, utf8ToWide(app.skins.displayName(s)).c_str());
     }
-    if (listed) {
-        AppendMenuW(coatMenu, MF_SEPARATOR, 0, nullptr);
-        HMENU renameMenu = CreatePopupMenu();
-        HMENU deleteMenu = CreatePopupMenu();
-        for (size_t i = 0; i < listed; ++i) {
-            std::wstring label = utf8ToWide(app.skins.displayName(app.skins.skins[i]));
-            AppendMenuW(renameMenu, MF_STRING, CMD_SKIN_RENAME_BASE + (UINT)i, label.c_str());
-            AppendMenuW(deleteMenu, MF_STRING, CMD_SKIN_DELETE_BASE + (UINT)i, label.c_str());
-        }
-        AppendMenuW(coatMenu, MF_POPUP, (UINT_PTR)renameMenu, tr(L"重命名皮肤…", L"Rename Skin…"));
-        AppendMenuW(coatMenu, MF_POPUP, (UINT_PTR)deleteMenu, tr(L"删除已导入皮肤…", L"Delete Imported Skin…"));
-    }
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)coatMenu, tr(L"猫咪皮肤", L"Cat Skin"));
 
     HMENU privacy = CreatePopupMenu();
     const auto checkPrivacy = [&](KeyboardPrivacy mode) { return app.settings.keyboardPrivacy == mode ? MF_CHECKED : 0; };
-    AppendMenuW(privacy, MF_STRING | checkPrivacy(KeyboardPrivacy::Off), CMD_PRIVACY_OFF, tr(L"关闭：正常显示按键", L"Off: Show actual keys"));
-    AppendMenuW(privacy, MF_STRING | checkPrivacy(KeyboardPrivacy::Low), CMD_PRIVACY_LOW, tr(L"低：隐藏按键字符", L"Low: Hide key labels"));
-    AppendMenuW(privacy, MF_STRING | checkPrivacy(KeyboardPrivacy::High), CMD_PRIVACY_HIGH, tr(L"高：显示模拟按键", L"High: Simulate keys"));
+    AppendMenuW(privacy, MF_STRING | checkPrivacy(KeyboardPrivacy::Off), CMD_PRIVACY_OFF, tr(L"关", L"Off"));
+    AppendMenuW(privacy, MF_STRING | checkPrivacy(KeyboardPrivacy::Low), CMD_PRIVACY_LOW, tr(L"低", L"Low"));
+    AppendMenuW(privacy, MF_STRING | checkPrivacy(KeyboardPrivacy::High), CMD_PRIVACY_HIGH, tr(L"高", L"High"));
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)privacy, tr(L"防窥模式", L"Privacy Mode"));
 
     // Unified Settings window
     AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, tr(L"设置…", L"Settings…"));
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, CMD_RESTART, tr(L"启动Cat", L"Start Cat"));
+    AppendMenuW(menu, MF_STRING, CMD_RESTART, tr(L"重启Cat", L"Restart Cat"));
     AppendMenuW(menu, MF_STRING, CMD_QUIT, tr(L"退出Cat", L"Quit Cat"));
 
     HWND menuOwner = app.menuOwnerHwnd ? app.menuOwnerHwnd : app.hwnd;
     app.inContextMenu = true;
+    const bool petWasTopmost = menuOwner != app.hwnd && app.hwnd &&
+        (GetWindowLongPtrW(app.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (petWasTopmost) {
+        SetWindowPos(app.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
     if (app.menuOwnerHwnd) {
         SetWindowPos(menuOwner, HWND_TOPMOST, screenPt.x, screenPt.y, 1, 1, SWP_NOACTIVATE);
         ShowWindow(menuOwner, SW_SHOWNA);
@@ -3206,17 +3162,21 @@ void showContextMenu(AppState& app, POINT screenPt) {
     const HMONITOR monitor = MonitorFromPoint(screenPt, MONITOR_DEFAULTTONEAREST);
     MONITORINFO monitorInfo{};
     monitorInfo.cbSize = sizeof(monitorInfo);
-    const int width = GetMonitorInfoW(monitor, &monitorInfo)
-        ? monitorInfo.rcWork.right - monitorInfo.rcWork.left : GetSystemMetrics(SM_CXSCREEN);
-    CatPopupMenu style(monitorDpiScale(monitor), settings_ui::isWindowsDarkMode(), en, width);
-    style.style(menu, [&](HMENU surface, int position, const MENUITEMINFOW& item) {
+    if (!GetMonitorInfoW(monitor, &monitorInfo)) {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &monitorInfo.rcWork, 0);
+    }
+    const RECT work = monitorInfo.rcWork;
+    const float dpi = monitorDpiScale(monitor);
+    CatPopupMenu style(dpi, settings_ui::isWindowsDarkMode(), en, work.right - work.left);
+    style.style(menu, [&](HMENU surface, const MENUITEMINFOW& item) {
         using Icon = CatPopupMenu::Icon;
         if (surface != menu) return Icon::None;
         if (item.hSubMenu == coatMenu) return Icon::Skin;
         if (item.hSubMenu == privacy) return Icon::Privacy;
-        if (position == 0) return Icon::Payday;
-        if (position == 1) return Icon::Stats;
         switch (item.wID) {
+            case statusBonus: return Icon::Bonus;
+            case statusPayday: return Icon::Payday;
+            case statusStats: return Icon::Stats;
             case CMD_TOGGLE_VISIBLE: return Icon::Visibility;
             case CMD_OPEN_SETTINGS: return Icon::Settings;
             case CMD_RESTART: return Icon::Restart;
@@ -3224,13 +3184,40 @@ void showContextMenu(AppState& app, POINT screenPt) {
             default: return Icon::None;
         }
     });
-    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPt.x, screenPt.y, 0, menuOwner, nullptr);
+    UINT flags = TPM_RETURNCMD | TPM_RIGHTBUTTON |
+        (GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : TPM_LEFTALIGN);
+    TPMPARAMS placement{};
+    placement.cbSize = sizeof(placement);
+    TPMPARAMS* exclusion = nullptr;
+    RECT pet{};
+    if (app.isVisible && !app.hiddenByFullscreen && GetWindowRect(app.hwnd, &pet) &&
+        PtInRect(&pet, screenPt)) {
+        const LONG gap = std::lround(6 * dpi);
+        InflateRect(&pet, gap, gap);
+        if (IntersectRect(&placement.rcExclude, &pet, &work)) {
+            exclusion = &placement;
+            const RECT occupied = placement.rcExclude;
+            const int cascadeWidth = style.cascadeWidth();
+            const bool fitsLeft = cascadeWidth > 0 && occupied.left - work.left >= cascadeWidth;
+            const bool fitsRight = cascadeWidth > 0 && work.right - occupied.right >= cascadeWidth;
+            if (fitsLeft || fitsRight) {
+                const bool openLeft = fitsLeft && (!fitsRight || screenPt.x - occupied.left < occupied.right - screenPt.x);
+                flags &= ~TPM_RIGHTALIGN;
+                flags |= openLeft ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
+                screenPt.x = openLeft ? occupied.left : occupied.right;
+            } else {
+                flags |= TPM_VERTICAL;
+            }
+        }
+    }
+    const UINT cmd = TrackPopupMenuEx(menu, flags, screenPt.x, screenPt.y, menuOwner, exclusion);
     PostMessageW(menuOwner, WM_NULL, 0, 0);
     if (app.menuOwnerHwnd) {
         ShowWindow(menuOwner, SW_HIDE);
     }
     app.inContextMenu = false;
     DestroyMenu(menu);
+    if (petWasTopmost) assertTopmost(app);
 
     switch (cmd) {
         case CMD_TOGGLE_VISIBLE:
@@ -3267,10 +3254,6 @@ void showContextMenu(AppState& app, POINT screenPt) {
                 app.settings.overrideSkinIris = false;
                 app.settings.customSkin = app.skins.skins[cmd - CMD_SKIN_SELECT_BASE].id;
                 app.settings.saveToRegistry();
-            } else if (cmd >= CMD_SKIN_DELETE_BASE && cmd < CMD_SKIN_DELETE_BASE + CMD_SKIN_RANGE && cmd - CMD_SKIN_DELETE_BASE < app.skins.skins.size()) {
-                confirmDeleteSkin(app, app.skins.skins[cmd - CMD_SKIN_DELETE_BASE].id);
-            } else if (cmd >= CMD_SKIN_RENAME_BASE && cmd < CMD_SKIN_RENAME_BASE + CMD_SKIN_RANGE && cmd - CMD_SKIN_RENAME_BASE < app.skins.skins.size()) {
-                promptRenameSkin(app, app.skins.skins[cmd - CMD_SKIN_RENAME_BASE].id);
             } else if (cmd >= CMD_KB_SELECT_BASE && cmd < CMD_KB_SELECT_BASE + CMD_SKIN_RANGE && cmd - CMD_KB_SELECT_BASE < app.kbLibrary.skins.size()) {
                 app.settings.customKeyboard = app.kbLibrary.skins[cmd - CMD_KB_SELECT_BASE].id;
                 app.settings.saveToRegistry();
@@ -3450,7 +3433,7 @@ void tickAndRender(AppState& app) {
     curPose.rotationDeg10 = (int)std::lround(app.settings.rotationDeg * 10.0f);
     curPose.isEditMode = app.settings.isEditMode;
     curPose.showKeyOverlay = app.settings.showKeyBadges;
-    curPose.showStats = app.settings.showMouseBadges;
+    curPose.hasFloatingBadges = !app.isTucked && !app.physics.floatingKeycaps.empty();
     curPose.isEnglish = app.settings.isEnglish;
     curPose.isMusicPlaying = app.physics.isMusicPlaying;
     curPose.foregroundBlocksKeys = app.foregroundBlocksKeys;
@@ -3482,7 +3465,7 @@ void tickAndRender(AppState& app) {
     curPose.marquee20 = app.settings.keyboardMarquee ? (int)std::lround(app.physics.marqueePhase * 20.0f) : 0;
     if (app.settings.keyboardMarquee) curPose.marqueeMode = app.physics.effectiveMarqueeMode;
 
-    if (!app.forceRedraw && curPose == app.lastRenderedPose) {
+    if (!app.forceRedraw && !curPose.hasFloatingBadges && curPose == app.lastRenderedPose) {
         return;
     }
     app.lastRenderedPose = curPose;
@@ -4154,7 +4137,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
     app.settings.enableDragAnimation = true;
     app.settings.enableAnger = true;
-    app.settings.showMouseBadges = false;
     app.settings.showKeyLegends = true;
     app.settings.showKeyBadges = true;
     SkinLibrary::customDir() = utf8ToWide(app.settings.customSkinsDir);

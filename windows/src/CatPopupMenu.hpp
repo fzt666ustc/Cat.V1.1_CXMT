@@ -12,10 +12,10 @@
 // are owner-drawn, and the original strings and state stay attached to their native items.
 class CatPopupMenu {
 public:
-    enum class Icon { None, Payday, Stats, Visibility, Skin, Privacy, Settings, Restart, Quit };
+    enum class Icon { None, Bonus, Payday, Stats, Visibility, Skin, Privacy, Settings, Restart, Quit };
 
     CatPopupMenu(float dpiScale, bool dark, bool english, int workWidth)
-        : scale_(std::max(0.75f, dpiScale)),
+        : scale_(std::max(0.75f, dpiScale) * 0.85f),
           maxWidth_(std::max(px(144), std::min(px(464), workWidth - px(24)))),
           surface_(dark ? RGB(31, 34, 40) : RGB(249, 250, 252)),
           text_(dark ? RGB(240, 242, 247) : RGB(29, 34, 43)),
@@ -50,15 +50,19 @@ public:
         HDC dc = GetDC(nullptr);
         if (!dc) return;
         active_ = this;
-        styleItems(menu, iconForItem, dc);
+        styleItems(menu, iconForItem, dc, true);
         ReleaseDC(nullptr, dc);
+    }
+
+    int cascadeWidth() const {
+        return rootWidth_ > 0 ? rootWidth_ + submenuWidth_ + px(40) : 0;
     }
 
     static bool measure(MEASUREITEMSTRUCT* item) {
         if (!active_ || !item || item->CtlType != ODT_MENU || !item->itemData) return false;
         const auto& row = *reinterpret_cast<const Row*>(item->itemData);
         item->itemWidth = row.width;
-        item->itemHeight = active_->px(row.separator ? 10 : row.status ? 30 : 35);
+        item->itemHeight = active_->px(row.separator ? 10 : row.status ? 27 : 31);
         return true;
     }
 
@@ -81,6 +85,8 @@ private:
     std::deque<Row> rows_; // Stable item-data addresses throughout TrackPopupMenu.
     float scale_;
     int maxWidth_;
+    int rootWidth_ = 0;
+    int submenuWidth_ = 0;
     COLORREF surface_, text_, muted_, hover_, divider_, accent_;
     HFONT font_ = nullptr;
     HFONT smallFont_ = nullptr;
@@ -94,7 +100,7 @@ private:
     }
 
     template<typename IconForItem>
-    void styleItems(HMENU menu, const IconForItem& iconForItem, HDC dc) {
+    void styleItems(HMENU menu, const IconForItem& iconForItem, HDC dc, bool rootMenu) {
         MENUINFO surface{};
         surface.cbSize = sizeof(surface);
         surface.fMask = MIM_BACKGROUND;
@@ -108,7 +114,7 @@ private:
             item.fMask = MIIM_FTYPE | MIIM_ID | MIIM_STATE | MIIM_SUBMENU | MIIM_STRING;
             if (!GetMenuItemInfoW(menu, position, TRUE, &item)) continue;
 
-            if (item.hSubMenu) styleItems(item.hSubMenu, iconForItem, dc);
+            if (item.hSubMenu) styleItems(item.hSubMenu, iconForItem, dc, false);
             const bool separator = (item.fType & MFT_SEPARATOR) != 0;
             const bool status = (item.fState & MFS_DISABLED) != 0;
             std::wstring label;
@@ -130,9 +136,12 @@ private:
                 SelectObject(dc, old);
             }
 
+            const int minimumWidth = px(rootMenu ? (status ? 258 : 192) : 104);
             const int width = separator ? 0 : std::min(maxWidth_,
-                std::max(px(status ? 258 : 192), static_cast<int>(extent.cx) + px(64)));
-            rows_.push_back({std::move(label), iconForItem(menu, position, item), static_cast<UINT>(width),
+                std::max(minimumWidth, static_cast<int>(extent.cx) + px(64)));
+            int& widest = rootMenu ? rootWidth_ : submenuWidth_;
+            widest = std::max(widest, width);
+            rows_.push_back({std::move(label), iconForItem(menu, item), static_cast<UINT>(width),
                              status, separator});
             item.fMask = MIIM_FTYPE | MIIM_DATA;
             item.fType |= MFT_OWNERDRAW;
@@ -208,11 +217,28 @@ private:
         stroke.SetEndCap(Gdiplus::LineCapRound);
         stroke.SetLineJoin(Gdiplus::LineJoinRound);
         switch (icon) {
+            case Icon::Bonus: {
+                Gdiplus::GraphicsPath ingot;
+                ingot.AddBezier(-8.5f, -2.3f, -6.6f, -2.0f, -5.7f, 0.0f, -3.7f, 0.0f);
+                ingot.AddBezier(-3.7f, 0.0f, -3.4f, -5.4f, 3.4f, -5.4f, 3.7f, 0.0f);
+                ingot.AddBezier(3.7f, 0.0f, 5.7f, 0.0f, 6.6f, -2.0f, 8.5f, -2.3f);
+                ingot.AddBezier(8.5f, -2.3f, 8.0f, 3.7f, 4.2f, 5.0f, 0.0f, 5.0f);
+                ingot.AddBezier(0.0f, 5.0f, -4.2f, 5.0f, -8.0f, 3.7f, -8.5f, -2.3f);
+                ingot.CloseFigure();
+                graphics.DrawPath(&stroke, &ingot);
+                break;
+            }
             case Icon::Payday: {
                 Gdiplus::GraphicsPath note;
-                addRoundedRect(note, -7, -4.7f, 14, 9.4f, 1.8f);
+                addRoundedRect(note, -8.5f, -5.5f, 17.0f, 11.0f, 1.8f);
                 graphics.DrawPath(&stroke, &note);
-                graphics.DrawEllipse(&stroke, -2.2f, -2.2f, 4.4f, 4.4f);
+                const Gdiplus::PointF yuan[]{ {-2.2f, -2.9f}, {0.0f, -0.3f}, {2.2f, -2.9f} };
+                graphics.DrawLines(&stroke, yuan, ARRAYSIZE(yuan));
+                graphics.DrawLine(&stroke, 0.0f, -0.3f, 0.0f, 3.0f);
+                graphics.DrawLine(&stroke, -2.0f, 0.2f, 2.0f, 0.2f);
+                graphics.DrawLine(&stroke, -1.7f, 1.9f, 1.7f, 1.9f);
+                graphics.DrawLine(&stroke, -6.0f, -2.6f, -4.9f, -2.6f);
+                graphics.DrawLine(&stroke, 4.9f, 2.6f, 6.0f, 2.6f);
                 break;
             }
             case Icon::Stats:
@@ -238,15 +264,21 @@ private:
                 graphics.DrawArc(&stroke, -3.2f, -5.8f, 6.4f, 7.0f, 180.0f, 180.0f);
                 break;
             }
-            case Icon::Settings:
-                for (int i = -1; i <= 1; ++i) {
-                    const float rowY = 4.0f * i;
-                    const float knobX = 3.0f * i;
-                    graphics.DrawLine(&stroke, -7.0f, rowY, knobX - 2.0f, rowY);
-                    graphics.DrawLine(&stroke, knobX + 2.0f, rowY, 7.0f, rowY);
-                    graphics.DrawEllipse(&stroke, knobX - 2.0f, rowY - 2.0f, 4.0f, 4.0f);
+            case Icon::Settings: {
+                constexpr float toothAngle = 3.14159265f / 4.0f;
+                Gdiplus::PointF outline[32];
+                for (int tooth = 0; tooth < 8; ++tooth) {
+                    constexpr float offsets[]{ -0.32f, -0.17f, 0.17f, 0.32f };
+                    constexpr float radii[]{ 5.4f, 7.3f, 7.3f, 5.4f };
+                    for (int edge = 0; edge < 4; ++edge) {
+                        const float angle = tooth * toothAngle + offsets[edge];
+                        outline[tooth * 4 + edge] = {radii[edge] * std::cos(angle), radii[edge] * std::sin(angle)};
+                    }
                 }
+                graphics.DrawPolygon(&stroke, outline, ARRAYSIZE(outline));
+                graphics.DrawEllipse(&stroke, -2.15f, -2.15f, 4.3f, 4.3f);
                 break;
+            }
             case Icon::Restart:
                 graphics.DrawArc(&stroke, -6.0f, -6.0f, 12.0f, 12.0f, -36.0f, 291.0f);
                 graphics.DrawLine(&stroke, -1.0f, -5.8f, -4.0f, -5.8f);
