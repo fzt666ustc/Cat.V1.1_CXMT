@@ -52,6 +52,7 @@ IAudioMeterInformation : public IUnknown {
 #include "SkinLibrary.hpp"
 #include "SangouGreetings.hpp"
 #include "CimiWakeName.hpp"
+#include "MeetingVisibility.hpp"
 #include "SettingsAppearance.hpp"
 #include "CatPopupMenu.hpp"
 #include <limits>
@@ -226,6 +227,8 @@ struct RenderedPoseSnapshot {
     }
 };
 
+enum class ToastKind { OpeningGreeting, ScheduledGreeting, HourlyReport };
+
 struct AppState {
     HWND hwnd = nullptr;
     HWND menuOwnerHwnd = nullptr; // Non-NOACTIVATE helper window so TrackPopupMenu from tray NEVER fails!
@@ -255,6 +258,7 @@ struct AppState {
 
     bool isVisible = true;
     bool isTucked = false;
+    MeetingVisibility meetingVisibility;
     bool peekDragging = false;
     bool peekPlaced = false;
     bool peekPositionChosen = false;
@@ -272,7 +276,7 @@ struct AppState {
     uint64_t lastAnnouncedDayHour = 0;
     std::array<std::optional<DWORD>, 2> lastScheduledGreetingDay;
     std::wstring pendingHourlyGreeting;
-    bool openingToast = false;
+    ToastKind toastKind = ToastKind::OpeningGreeting;
     bool pendingOpeningToast = false;
     bool inputWarningShown = false;
     bool audioWarningShown = false;
@@ -824,13 +828,8 @@ void setPetVisible(AppState& app, bool visible, bool showHintBalloon = false) {
     }
 }
 
-/// Full self-repair after Win+L unlock, sleep/resume, display-mode changes (games switching
-/// resolution) or a rendering stall: clears stuck keys, re-registers Raw Input, rebuilds the
-/// layered-window buffer, restarts the frame timer and re-places the window on a visible monitor
-/// WITHOUT overwriting the user's saved position.
-
-void togglePeek(AppState& app) {
-    if (!app.hwnd) return;
+void setPeek(AppState& app, bool tucked) {
+    if (!app.hwnd || app.isTucked == tucked) return;
     if (GetCapture() == app.hwnd) ReleaseCapture();
     app.peekDragging = app.isDragging = app.isRotating = app.rButtonDown = false;
     app.activeResizeCorner = -1;
@@ -840,7 +839,7 @@ void togglePeek(AppState& app) {
     app.physics.setDragging(false);
     app.input.resetAllState();
     app.quietInput.resetAllState();
-    app.isTucked = !app.isTucked;
+    app.isTucked = tucked;
     if (app.isTucked) {
         app.peekMonitor = MonitorFromWindow(app.hwnd, MONITOR_DEFAULTTONEAREST);
         app.physics.prepareForPeek();
@@ -852,6 +851,15 @@ void togglePeek(AppState& app) {
     app.nextFrameTime = 0.0;
 }
 
+void togglePeek(AppState& app) {
+    app.meetingVisibility.manualChange();
+    setPeek(app, !app.isTucked);
+}
+
+/// Full self-repair after Win+L unlock, sleep/resume, display-mode changes (games switching
+/// resolution) or a rendering stall: clears stuck keys, re-registers Raw Input, rebuilds the
+/// layered-window buffer, restarts the frame timer and re-places the window on a visible monitor
+/// WITHOUT overwriting the user's saved position.
 void recoverAfterSystemEvent(AppState& app) {
     if (!app.hwnd) return;
     double now = nowSeconds();
@@ -991,6 +999,13 @@ void housekeeping(AppState& app) {
     }
 
     const bool effectivelyVisible = app.isVisible && !app.hiddenByFullscreen;
+    const bool canTuck = app.isVisible && !app.isTucked && !app.inContextMenu &&
+                         !app.isDragging && !app.isRotating && !app.settings.isEditMode;
+    const auto meetingChange = app.meetingVisibility.update(
+        now, app.settings.autoTuckInMeeting, app.physics.isMusicPlaying, canTuck);
+    if (meetingChange != MeetingVisibility::Change::None) {
+        setPeek(app, meetingChange == MeetingVisibility::Change::Tuck);
+    }
 
     // Rendering stalled for >2s while visible (e.g. the layered window lost its surface): self-heal.
     if (effectivelyVisible && app.lastRenderTime > 0.0 && now - app.lastRenderTime > 2.0) {
@@ -1852,7 +1867,8 @@ enum CtrlId : int {
     ID_PET_NAME,
     ID_PET_NAME_NOTE,
     ID_PRIVACY_NOTE,
-    ID_SAVE_PET_NAME
+    ID_SAVE_PET_NAME,
+    ID_CHK_MEETING_TUCK
 };
 
 std::wstring peekShortcutCaption(const AppState& app) {
@@ -1974,10 +1990,14 @@ void selectPrivacy(AppState& app, KeyboardPrivacy mode) {
     app.nextFrameTime = nowSeconds();
 }
 
-void startGreeting(AppState& app, std::wstring text, bool opening) {
+constexpr double toastDuration(ToastKind kind) {
+    return kind == ToastKind::HourlyReport ? 5.0 : 12.0;
+}
+
+void startGreeting(AppState& app, std::wstring text, ToastKind kind) {
     if (text.empty()) return;
     app.greeting = std::move(text);
-    app.openingToast = opening;
+    app.toastKind = kind;
     app.toastStartedAt = nowSeconds();
     app.forceRedraw = true;
     app.nextFrameTime = app.toastStartedAt;
@@ -2038,7 +2058,7 @@ std::wstring takeScheduledGreeting(AppState& app, const SYSTEMTIME& time,
 
 void showOpeningGreeting(AppState& app) {
     if (!app.settings.dailyGreetingEnabled) return;
-    if (!app.greeting.empty() && !app.openingToast) {
+    if (!app.greeting.empty() && app.toastKind != ToastKind::OpeningGreeting) {
         app.pendingOpeningToast = true;
         return;
     }
@@ -2055,7 +2075,7 @@ void showOpeningGreeting(AppState& app) {
     if (line.empty()) line = openingGreeting(date, app.settings.isEnglish, app.lastGreeting, app.settings.petName);
     if (line.empty()) return;
     rememberGreeting(app, line);
-    startGreeting(app, std::move(line), true);
+    startGreeting(app, std::move(line), ToastKind::OpeningGreeting);
 }
 
 std::wstring hourlyCaption(const SYSTEMTIME& time, bool english) {
@@ -2075,10 +2095,9 @@ bool updateGreeting(AppState& app, double now) {
     if (app.settings.hourlyAnnouncement && !app.isTucked && time.wMinute == 0 &&
         time.wSecond < 5 && hour != app.lastAnnouncedDayHour) {
         app.lastAnnouncedDayHour = hour;
-        // The lunch greeting already marks 13:00 when both switches are enabled.
-        if (!period) app.pendingHourlyGreeting = hourlyCaption(time, app.settings.isEnglish);
+        app.pendingHourlyGreeting = hourlyCaption(time, app.settings.isEnglish);
     }
-    if (!app.greeting.empty() && now - app.toastStartedAt < 5.0) return !app.isTucked;
+    if (!app.greeting.empty() && now - app.toastStartedAt < toastDuration(app.toastKind)) return !app.isTucked;
     const bool wasVisible = !app.greeting.empty() && !app.isTucked;
     app.greeting.clear();
     if (app.pendingOpeningToast && !app.isTucked) {
@@ -2090,11 +2109,12 @@ bool updateGreeting(AppState& app, double now) {
         if (!line.empty()) {
             rememberGreeting(app, line);
             if (app.isTucked) showTrayBalloon(app, L"Cat-CXMT", line.c_str());
-            else startGreeting(app, std::move(line), false);
+            else startGreeting(app, std::move(line), ToastKind::ScheduledGreeting);
         }
     }
     if (app.greeting.empty() && !app.pendingHourlyGreeting.empty() && !app.isTucked) {
-        if (app.settings.hourlyAnnouncement) startGreeting(app, std::move(app.pendingHourlyGreeting), false);
+        if (app.settings.hourlyAnnouncement)
+            startGreeting(app, std::move(app.pendingHourlyGreeting), ToastKind::HourlyReport);
         app.pendingHourlyGreeting.clear();
     }
     return wasVisible || !app.greeting.empty();
@@ -2104,13 +2124,14 @@ void drawGreeting(Gdiplus::Graphics& g, const AppState& app, double now) {
     using namespace Gdiplus;
     if (app.greeting.empty()) return;
     const auto age = now - app.toastStartedAt;
-    const float alpha = static_cast<float>(std::clamp(std::min(age / 0.4, (5.0 - age) / 0.4), 0.0, 1.0));
+    const float alpha = static_cast<float>(
+        std::clamp(std::min(age / 0.4, (toastDuration(app.toastKind) - age) / 0.4), 0.0, 1.0));
     if (alpha < 0.01f) return;
     Font font(L"Microsoft YaHei UI", 15, FontStyleBold, UnitPixel);
     StringFormat format;
     format.SetAlignment(StringAlignmentCenter);
     format.SetLineAlignment(StringAlignmentCenter);
-    const bool showClock = !app.openingToast;
+    const bool showClock = app.toastKind != ToastKind::OpeningGreeting;
     constexpr float clockSize = 12.0f;
     constexpr float clockGap = 8.0f;
     const float iconSpace = showClock ? clockSize + clockGap : 0.0f;
@@ -2298,6 +2319,7 @@ void rebuildCombosAndSync(AppState& app) {
     setChk(ID_CHK_TOPMOST, app.settings.alwaysOnTop);
     setChk(ID_CHK_AUTOHIDE_FS, app.settings.autoHideFullscreen);
     setChk(ID_CHK_AUTO_HEADPHONES, app.settings.autoHeadphonesOnMusic);
+    setChk(ID_CHK_MEETING_TUCK, app.settings.autoTuckInMeeting);
     setChk(ID_CHK_CLICKTHROUGH, app.settings.fullClickThrough);
     setChk(ID_CHK_GREETING, app.settings.dailyGreetingEnabled);
     setChk(ID_CHK_HOURLY, app.settings.hourlyAnnouncement);
@@ -2431,7 +2453,9 @@ void switchSettingsTab(AppState& app, int tab) {
         RECT client{}, bounds{};
         GetClientRect(app.settingsWnd, &client);
         GetWindowRect(app.settingsWnd, &bounds);
-        const int desiredClient = std::lround((app.settingsTab == 1 ? settings_appearance::height : 484) * app.settingsScale);
+        const int pageHeight = app.settingsTab == 1 ? settings_appearance::height
+            : app.settingsTab == 2 ? settings_appearance::systemHeight : 484;
+        const int desiredClient = std::lround(pageHeight * app.settingsScale);
         const int desiredHeight = bounds.bottom - bounds.top + desiredClient - (client.bottom - client.top);
         if (desiredHeight != bounds.bottom - bounds.top) {
             MONITORINFO monitorInfo{};
@@ -2784,6 +2808,12 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         app->settings.autoHeadphonesOnMusic = isChk(id);
                         if (!app->settings.autoHeadphonesOnMusic) app->physics.isMusicPlaying = false;
                         app->settings.saveToRegistry();
+                        app->nextHousekeepingTime = 0.0;
+                        break;
+                    case ID_CHK_MEETING_TUCK:
+                        app->settings.autoTuckInMeeting = isChk(id);
+                        app->settings.saveToRegistry();
+                        app->nextHousekeepingTime = 0.0;
                         break;
                     case ID_CHK_CLICKTHROUGH:
                         app->settings.fullClickThrough = isChk(id);
@@ -3053,10 +3083,11 @@ void showSettingsWindow(AppState& app) {
     toggle(2, tr(L"全屏应用时自动隐藏", L"Auto-Hide in Fullscreen"), 179, ID_CHK_AUTOHIDE_FS);
     toggle(2, tr(L"完全鼠标穿透（按住 Alt 拖动）", L"Full Click-Through (Alt)"), 223, ID_CHK_CLICKTHROUGH);
     toggle(2, tr(L"会议自动戴耳机", L"Meeting Headphones"), 284, ID_CHK_AUTO_HEADPHONES);
-    toggle(2, tr(L"整点猫头报时", L"Hourly Announcement"), 328, ID_CHK_HOURLY);
-    toggle(2, tr(L"祝福语猫头播报", L"Cat Greetings"), 372, ID_CHK_GREETING);
-    label(2, tr(L"语言 / Language", L"Language"), 416);
-    combo(2, 416, fieldW, ID_LANG_COMBO, {L"简体中文", L"English"});
+    toggle(2, tr(L"会议自动隐藏桌宠", L"Auto-Hide Pet During Meetings"), 328, ID_CHK_MEETING_TUCK);
+    toggle(2, tr(L"整点猫头报时", L"Hourly Announcement"), 372, ID_CHK_HOURLY);
+    toggle(2, tr(L"祝福语猫头播报", L"Cat Greetings"), 416, ID_CHK_GREETING);
+    label(2, tr(L"语言 / Language", L"Language"), 460);
+    combo(2, 460, fieldW, ID_LANG_COMBO, {L"简体中文", L"English"});
 
     settings_ui::rebuildCombosAndSync(app);
     switchSettingsTab(app, app.settingsTab);
@@ -3589,6 +3620,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_POWERBROADCAST:
             if (app && hwnd == app->hwnd &&
                 (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND)) {
+                app->meetingVisibility.resume(nowSeconds());
                 recoverAfterSystemEvent(*app);
             }
             return TRUE;

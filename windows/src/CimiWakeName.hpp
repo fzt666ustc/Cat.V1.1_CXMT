@@ -66,7 +66,7 @@ inline std::string quotedSkillName(std::wstring_view value) {
 }
 
 inline std::string skillDescription(std::wstring_view name, std::wstring_view defaultName) {
-    std::string result = u8"description: \"在 Windows 桌面端 CIMI 中唤醒 Cat.V1.2_CXMT 桌宠。用户仅发送「二狗」";
+    std::string result = u8"description: \"在 Windows 桌面端 CIMI 中唤醒 Cat.V1.3_CXMT 桌宠。用户仅发送「二狗」";
     if (name != defaultName) result += u8"或「" + quotedSkillName(name) + u8"」";
     return result + u8"时使用。也支持用户仅发送其在桌宠互动设置中保存的当前名字。\"";
 }

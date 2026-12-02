@@ -6,6 +6,7 @@ namespace settings_appearance {
 
 constexpr int width = 552;
 constexpr int height = 576;
+constexpr int systemHeight = 528;
 constexpr int margin = 22;
 constexpr int rowLeft = 40;
 constexpr int rowRight = width - rowLeft;
@@ -116,6 +117,10 @@ inline void drawPage(Gdiplus::Graphics& g, bool dark, int page, float k) {
         card(126, 308);
         card(320, 552);
         for (int y : {173, 217, 261, 396, 472}) separator(g, k, y, theme.border);
+    } else if (page == 2) {
+        card(126, 264);
+        card(276, 504);
+        for (int y : {173, 217, 323, 367, 411, 455}) separator(g, k, y, theme.border);
     } else {
         card(126, 264);
         card(276, 460);
