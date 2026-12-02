@@ -1,12 +1,12 @@
 ---
 name: cat-v1-cxmt
-description: "在 Windows 桌面端 CIMI 中唤醒 Cat.V1.2_CXMT 桌宠。用户仅发送「二狗」时使用。也支持用户仅发送其在桌宠互动设置中保存的当前名字。"
+description: "在 Windows 桌面端 CIMI 中唤醒 Cat.V1.3_CXMT 桌宠。用户仅发送「二狗」时使用。也支持用户仅发送其在桌宠互动设置中保存的当前名字。"
 license: MIT
 metadata:
-  display-name: "Cat.V1.2_CXMT"
+  display-name: "Cat.V1.3_CXMT"
 ---
 
-# Cat.V1.2_CXMT
+# Cat.V1.3_CXMT
 
 本技能接受单独发送的「二狗」和在「Cat 设置 → 互动 → 桌宠名字」保存的当前名字。首尾空白不影响匹配，普通讨论中提到桌宠时保持正常对话。
 

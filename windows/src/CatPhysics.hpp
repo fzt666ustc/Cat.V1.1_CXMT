@@ -59,6 +59,7 @@ struct CatSettings {
     bool obsHideDesktop = false;
     bool autoHideFullscreen = false;
     bool autoHeadphonesOnMusic = true;
+    bool autoTuckInMeeting = false;
     bool suppressAutoUpdatePrompt = false;
     int tabletMode = 2; // This edition always uses the mouse layout.
     bool flipHorizontal = false;
@@ -161,6 +162,7 @@ struct CatSettings {
         obsHideDesktop = false;
         autoHideFullscreen = readDword(L"AutoHideFullscreen", 0) != 0;
         autoHeadphonesOnMusic = readDword(L"AutoHeadphonesOnMusic", 1) != 0;
+        autoTuckInMeeting = readDword(L"AutoTuckInMeeting", 0) != 0;
         suppressAutoUpdatePrompt = readDword(L"SuppressAutoUpdatePrompt", 0) != 0;
         tabletMode = 2;
         flipHorizontal   = readDword(L"FlipHorizontal", 0) != 0;
@@ -256,6 +258,7 @@ struct CatSettings {
         writeDword(L"OBSHideDesktop", obsHideDesktop ? 1 : 0);
         writeDword(L"AutoHideFullscreen", autoHideFullscreen ? 1 : 0);
         writeDword(L"AutoHeadphonesOnMusic", autoHeadphonesOnMusic ? 1 : 0);
+        writeDword(L"AutoTuckInMeeting", autoTuckInMeeting ? 1 : 0);
         writeDword(L"SuppressAutoUpdatePrompt", suppressAutoUpdatePrompt ? 1 : 0);
         writeDword(L"TabletMode", (DWORD)tabletMode);
         writeDword(L"FlipHorizontal", flipHorizontal ? 1 : 0);
@@ -551,7 +554,7 @@ public:
 
     void clearKeyPresentation() {
         keyGlow.clear();
-        clearKeyboardBadges();
+        floatingKeycaps.clear();
         maskedKeys_.clear();
         sourceKeys_.clear();
         recentLeftKey_ = recentRightKey_ = PhysicalKey::None;
@@ -676,7 +679,7 @@ public:
     void triggerMouseClick(int button, bool isDown, const CatSettings& settings, bool douniSkin = false) {
         sleepiness = 0.0f;
         if (isDown) {
-            double now = nowSeconds();
+            updatePrivacy(settings.keyboardPrivacy);
             if (douniSkin) {
                 douniSlapTimer = 0.0f;
                 douniLeftRaise.target = 0.0f;
@@ -699,12 +702,14 @@ public:
             }
             pupilScale.target = 1.12f;
             earTwitch.velocity -= 2.2f;
-            const wchar_t* label = settings.isEnglish
-                ? (button == 0 ? L"LMB" : (button == 1 ? L"RMB" : L"MMB"))
-                : (button == 0 ? L"左键" : (button == 1 ? L"右键" : L"中键"));
-            const Pt offset = mouseOffset.point();
-            const Pt point{MouseBaseCenter.x + offset.x, MouseBaseCenter.y + offset.y - 6.0f};
-            spawnFloatingKeycap(label, point, now, true);
+            if (privacy_ == KeyboardPrivacy::Off) {
+                const wchar_t* label = settings.isEnglish
+                    ? (button == 0 ? L"LMB" : (button == 1 ? L"RMB" : L"MMB"))
+                    : (button == 0 ? L"左键" : (button == 1 ? L"右键" : L"中键"));
+                const Pt offset = mouseOffset.point();
+                const Pt point{MouseBaseCenter.x + offset.x, MouseBaseCenter.y + offset.y - 6.0f};
+                spawnFloatingKeycap(label, point, nowSeconds(), true);
+            }
         } else {
             if (button == 0) mousePressLeft.target = 0.0f;
             else if (button == 1) mousePressRight.target = 0.0f;
@@ -1534,17 +1539,12 @@ private:
     std::unordered_set<PhysicalKey> sourceKeys_;
     std::unordered_map<PhysicalKey, PhysicalKey> maskedKeys_;
 
-    void clearKeyboardBadges() {
-        floatingKeycaps.erase(std::remove_if(floatingKeycaps.begin(), floatingKeycaps.end(),
-            [](const FloatingKeycap& badge) { return !badge.isMouseBadge; }), floatingKeycaps.end());
-    }
-
     void updatePrivacy(KeyboardPrivacy privacy) {
         if (privacy == privacy_) return;
         const bool changesMapping = privacy == KeyboardPrivacy::High || privacy_ == KeyboardPrivacy::High;
         privacy_ = privacy;
         if (changesMapping) clearKeyPresentation();
-        else if (privacy != KeyboardPrivacy::Off) clearKeyboardBadges();
+        else if (privacy != KeyboardPrivacy::Off) floatingKeycaps.clear();
     }
 
     void updateMaskedKeys(const std::unordered_set<PhysicalKey>& held) {

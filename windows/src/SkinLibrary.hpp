@@ -28,7 +28,7 @@ inline std::string wideToUtf8(const std::wstring& w) {
 }
 
 struct SkinLibrary {
-    std::vector<SkinSpec> skins; // sorted by name
+    std::vector<SkinSpec> skins;
 
     static std::wstring baseDir() {
         wchar_t path[MAX_PATH] = {0};
@@ -98,9 +98,14 @@ struct SkinLibrary {
                     writeSkinFile(path, preset.json, false);
                 }
             }
+            if (!preset.displayName.empty() && skin.name == preset.oldDefaultName) {
+                // Keep the content ID so existing selections still find the skin.
+                skin.name = preset.displayName;
+            }
             bundledPaths.emplace(skin.id, path);
             skins.push_back(std::move(skin));
         }
+        const auto bundledCount = skins.size();
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW((storage + L"\\*.kurocat").c_str(), &fd);
         if (h != INVALID_HANDLE_VALUE) {
@@ -117,7 +122,9 @@ struct SkinLibrary {
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
-        std::sort(skins.begin(), skins.end(), [](const SkinSpec& a, const SkinSpec& b) { return a.name < b.name; });
+        const auto importedBegin = skins.begin() + bundledCount;
+        std::sort(importedBegin, skins.end(), [](const SkinSpec& a, const SkinSpec& b) { return a.name < b.name; });
+        std::rotate(skins.begin(), importedBegin, skins.end());
     }
 
     const SkinSpec* find(const std::string& id) const {

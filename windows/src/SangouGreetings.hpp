@@ -792,7 +792,7 @@ inline std::wstring chooseGreeting(Lines pool, bool english, std::wstring_view p
 } // namespace detail
 
 constexpr std::optional<GreetingPeriod> scheduledPeriod(int hour, int minute) {
-    if (hour == 13 && minute == 0) return GreetingPeriod::lunch;
+    if (hour == 13 && minute == 5) return GreetingPeriod::lunch;
     if (hour == 17 && minute == 30) return GreetingPeriod::evening;
     return std::nullopt;
 }
