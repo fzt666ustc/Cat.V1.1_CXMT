@@ -5,14 +5,15 @@
 namespace settings_appearance {
 
 constexpr int width = 552;
-constexpr int height = 576;
-constexpr int systemHeight = 528;
+constexpr int height = 783;
+constexpr int systemHeight = 572;
 constexpr int margin = 22;
 constexpr int rowLeft = 40;
 constexpr int rowRight = width - rowLeft;
 constexpr int fieldLeft = 178;
 constexpr int tabTop = 72;
 constexpr int tabHeight = 36;
+constexpr int petNameRowY = 613;
 
 struct Colors {
     COLORREF canvas;
@@ -115,12 +116,14 @@ inline void drawPage(Gdiplus::Graphics& g, bool dark, int page, float k) {
     };
     if (page == 1) {
         card(126, 308);
-        card(320, 552);
-        for (int y : {173, 217, 261, 396, 472}) separator(g, k, y, theme.border);
+        card(320, 517);
+        card(529, 761);
+        for (int y : {173, 217, 261, 361, 399, 437, 475, 605, 681})
+            separator(g, k, y, theme.border);
     } else if (page == 2) {
         card(126, 264);
-        card(276, 504);
-        for (int y : {173, 217, 323, 367, 411, 455}) separator(g, k, y, theme.border);
+        card(276, 548);
+        for (int y : {173, 217, 323, 367, 411, 455, 499}) separator(g, k, y, theme.border);
     } else {
         card(126, 264);
         card(276, 460);
@@ -145,10 +148,12 @@ inline void drawTrackbar(HWND hwnd, HDC dc, const RECT& client, float k, const C
         Gdiplus::Graphics g(target);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         rounded(g, start, y - 2.5f * k, end - start, 5 * k, 2.5f * k, theme.switchOff);
-        rounded(g, start, y - 2.5f * k, std::clamp(x, start, end) - start, 5 * k, 2.5f * k, theme.accent);
-        if (GetFocus() == hwnd)
+        if (IsWindowEnabled(hwnd))
+            rounded(g, start, y - 2.5f * k, std::clamp(x, start, end) - start, 5 * k, 2.5f * k, theme.accent);
+        if (GetFocus() == hwnd && IsWindowEnabled(hwnd))
             rounded(g, x - 10 * k, y - 10 * k, 20 * k, 20 * k, 10 * k, theme.card, theme.accent, 1.5f * k);
-        rounded(g, x - 7.5f * k, y - 7.5f * k, 15 * k, 15 * k, 7.5f * k, theme.card, theme.accent);
+        rounded(g, x - 7.5f * k, y - 7.5f * k, 15 * k, 15 * k, 7.5f * k, theme.card,
+                IsWindowEnabled(hwnd) ? theme.accent : theme.border);
     };
 
     // Present the card background, track and thumb as one frame during a drag.

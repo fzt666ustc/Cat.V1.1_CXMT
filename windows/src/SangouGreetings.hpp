@@ -797,6 +797,37 @@ constexpr std::optional<GreetingPeriod> scheduledPeriod(int hour, int minute) {
     return std::nullopt;
 }
 
+class HourlyAnnouncement {
+public:
+    void observe(CivilDay date, int hour, int minute, int second) {
+        const auto stamp = hourStamp(date, hour);
+        if (minute != 0 || second >= 5 || stamp == last_) return;
+        last_ = stamp;
+        pending_ = stamp;
+    }
+
+    bool take(CivilDay date, int hour, int minute) {
+        const bool current = minute == 0 && pending_ == hourStamp(date, hour);
+        dismiss();
+        return current;
+    }
+
+    void dismiss() { pending_ = 0; }
+
+    void skipOnRestore(CivilDay date, int hour, int minute) {
+        dismiss();
+        if (minute == 0) last_ = hourStamp(date, hour);
+    }
+
+private:
+    static constexpr std::int64_t hourStamp(CivilDay date, int hour) {
+        return (detail::ordinal(date) + 1) * 24 + hour;
+    }
+
+    std::int64_t last_ = 0;
+    std::int64_t pending_ = 0;
+};
+
 inline bool usesWeeklyOpeningGreeting(CivilDay date) {
     return detail::planFor(date).primary == detail::Occasion::dayOfWeek;
 }
@@ -807,9 +838,10 @@ inline std::wstring scheduledGreeting(CivilDay date, GreetingPeriod period, bool
 }
 
 inline std::wstring openingGreeting(CivilDay date, bool english, std::wstring_view previous = {},
-                                    std::wstring_view petName = L"二狗") {
+                                    std::wstring_view petName = L"二狗", std::optional<CivilDay> localDay = std::nullopt) {
     const auto plan = detail::planFor(date);
-    const auto pool = detail::linesFor(plan, date, GreetingPeriod::opening);
+    const auto lineDate = plan.primary == detail::Occasion::dayOfWeek ? localDay.value_or(date) : date;
+    const auto pool = detail::linesFor(plan, lineDate, GreetingPeriod::opening);
     const auto suffix = plan.secondary ? detail::secondaryCue(*plan.secondary, english) : L"";
     return detail::chooseGreeting(pool, english, previous, petName, suffix);
 }

@@ -124,7 +124,6 @@ struct SkinLibrary {
         }
         const auto importedBegin = skins.begin() + bundledCount;
         std::sort(importedBegin, skins.end(), [](const SkinSpec& a, const SkinSpec& b) { return a.name < b.name; });
-        std::rotate(skins.begin(), importedBegin, skins.end());
     }
 
     const SkinSpec* find(const std::string& id) const {
@@ -156,29 +155,18 @@ struct SkinLibrary {
         return true;
     }
 
-    bool remove(const std::string& id) {
-        if (id.size() != 16 || id.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
-        bool ok = DeleteFileW((dir() + L"\\" + utf8ToWide(id) + L".kurocat").c_str()) != FALSE;
-        reload();
-        return ok;
+    bool canDelete(const std::string& id) const {
+        if (id.size() != 16 || id.find_first_not_of("0123456789abcdef") != std::string::npos
+            || bundledPaths.count(id) != 0 || find(id) == nullptr) return false;
+        const DWORD attrs = GetFileAttributesW((dir() + L"\\" + utf8ToWide(id) + L".kurocat").c_str());
+        return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
     }
 
-    std::vector<std::string> removeMany(const std::vector<std::string>& ids, std::vector<std::string>* failedOut = nullptr) {
-        std::vector<std::string> removed;
-        if (failedOut) failedOut->clear();
-        for (const auto& id : ids) {
-            if (id.size() != 16 || id.find_first_not_of("0123456789abcdef") != std::string::npos) {
-                if (failedOut) failedOut->push_back(id);
-                continue;
-            }
-            if (DeleteFileW((dir() + L"\\" + utf8ToWide(id) + L".kurocat").c_str()) != FALSE) {
-                removed.push_back(id);
-            } else if (failedOut) {
-                failedOut->push_back(id);
-            }
-        }
+    bool remove(const std::string& id) {
+        if (!canDelete(id)) return false;
+        if (!DeleteFileW((dir() + L"\\" + utf8ToWide(id) + L".kurocat").c_str())) return false;
         reload();
-        return removed;
+        return true;
     }
 
     // Disambiguates duplicate skin names with a short hash suffix so users never confuse them.

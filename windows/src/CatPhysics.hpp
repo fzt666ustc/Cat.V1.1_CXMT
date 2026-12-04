@@ -60,6 +60,12 @@ struct CatSettings {
     bool autoHideFullscreen = false;
     bool autoHeadphonesOnMusic = true;
     bool autoTuckInMeeting = false;
+    bool autoMuteInMeeting = true;
+    bool alwaysHunt = false;
+    int keySoundProfile = 0;
+    int keySoundVolume = 60;
+    int purrMode = 0;
+    int purrVolume = 55;
     bool suppressAutoUpdatePrompt = false;
     int tabletMode = 2; // This edition always uses the mouse layout.
     bool flipHorizontal = false;
@@ -163,6 +169,12 @@ struct CatSettings {
         autoHideFullscreen = readDword(L"AutoHideFullscreen", 0) != 0;
         autoHeadphonesOnMusic = readDword(L"AutoHeadphonesOnMusic", 1) != 0;
         autoTuckInMeeting = readDword(L"AutoTuckInMeeting", 0) != 0;
+        autoMuteInMeeting = readDword(L"AutoMuteInMeeting", 1) != 0;
+        alwaysHunt = readDword(L"AlwaysHunt", 0) != 0;
+        keySoundProfile = static_cast<int>(std::min(readDword(L"KeySoundProfile", 0), DWORD{4}));
+        keySoundVolume = static_cast<int>(std::min(readDword(L"KeySoundVolume", 60), DWORD{100}));
+        purrMode = static_cast<int>(std::min(readDword(L"PurrMode", 0), DWORD{2}));
+        purrVolume = static_cast<int>(std::min(readDword(L"PurrVolume", 55), DWORD{100}));
         suppressAutoUpdatePrompt = readDword(L"SuppressAutoUpdatePrompt", 0) != 0;
         tabletMode = 2;
         flipHorizontal   = readDword(L"FlipHorizontal", 0) != 0;
@@ -259,6 +271,12 @@ struct CatSettings {
         writeDword(L"AutoHideFullscreen", autoHideFullscreen ? 1 : 0);
         writeDword(L"AutoHeadphonesOnMusic", autoHeadphonesOnMusic ? 1 : 0);
         writeDword(L"AutoTuckInMeeting", autoTuckInMeeting ? 1 : 0);
+        writeDword(L"AutoMuteInMeeting", autoMuteInMeeting ? 1 : 0);
+        writeDword(L"AlwaysHunt", alwaysHunt ? 1 : 0);
+        writeDword(L"KeySoundProfile", keySoundProfile);
+        writeDword(L"KeySoundVolume", keySoundVolume);
+        writeDword(L"PurrMode", purrMode);
+        writeDword(L"PurrVolume", purrVolume);
         writeDword(L"SuppressAutoUpdatePrompt", suppressAutoUpdatePrompt ? 1 : 0);
         writeDword(L"TabletMode", (DWORD)tabletMode);
         writeDword(L"FlipHorizontal", flipHorizontal ? 1 : 0);
@@ -299,6 +317,8 @@ struct CatSettings {
             writeDword(L"HasPos", 1);
             writeDword(L"PosX", (DWORD)posX);
             writeDword(L"PosY", (DWORD)posY);
+        } else {
+            writeDword(L"HasPos", 0);
         }
         RegCloseKey(hKey);
     }
@@ -879,7 +899,8 @@ public:
 
         // 2. Sleepy idle detection (+ cute yawn right before drifting off to sleep!)
         double lastAny = std::max(engine.lastKeyActivityTime, std::max(engine.lastMouseMoveTime, lastPetTime_));
-        double idleSec = !peeking && lastAny > 0.0 ? (now - lastAny) : 0.0;
+        const bool alwaysHunt = !peeking && !isMusicPlaying && settings.alwaysHunt;
+        double idleSec = !peeking && !isMusicPlaying && !alwaysHunt && lastAny > 0.0 ? (now - lastAny) : 0.0;
         if (activeKeys.empty() && idleSec > 42.0 && !isYawning_ && !hasYawnedThisIdle_) {
             isYawning_ = true;
             hasYawnedThisIdle_ = true;
@@ -923,7 +944,11 @@ public:
         // 2b. Fast Mouse Movement -> Hunting Mode (big round boba pupils + low crouch!)
         // Sustained > 10s of rapid mouse shaking -> Dizzy spiral eyes & slump beside keyboard!
         float mouseSpeed = peeking ? 0.0f : std::hypot(engine.mouseVelocity.x, engine.mouseVelocity.y);
-        if (!isScruffDragging_ && dizzyTimer_ <= 0.0f && mouseSpeed > 1500.0f && petHeadIntensity < 0.25f && petBodyIntensity < 0.25f) {
+        if (alwaysHunt) {
+            huntIntensity.target = 1.0f;
+            fastMouseDuration_ = 0.0f;
+            dizzyTimer_ = 0.0f;
+        } else if (!isScruffDragging_ && dizzyTimer_ <= 0.0f && mouseSpeed > 1500.0f && petHeadIntensity < 0.25f && petBodyIntensity < 0.25f) {
             float boost = std::min(1.0f, (mouseSpeed - 1500.0f) / 1800.0f);
             huntIntensity.target = std::min(1.0f, huntIntensity.target + (0.40f + boost * 1.25f) * dt);
             sleepiness = 0.0f;
@@ -933,7 +958,7 @@ public:
         huntIntensity.step(dt, 85.0f, 16.0f);
         float hunt = std::clamp(huntIntensity.value, 0.0f, 1.0f);
 
-        if (!isScruffDragging_ && dizzyTimer_ <= 0.0f && hunt > 0.42f) {
+        if (!alwaysHunt && !isScruffDragging_ && dizzyTimer_ <= 0.0f && hunt > 0.42f) {
             fastMouseDuration_ += dt;
             if (fastMouseDuration_ >= 10.0f) {
                 dizzyTimer_ = 6.0f;
@@ -1196,10 +1221,11 @@ public:
         }
         if (douniSkin || beagleSkin) {
             // Deliberate petting threshold for Douni; Beagle stays at desk showing Pose 2 happy blush on pet and curls to Pose 4 on sleep
-            bool wantsLoaf = beagleSkin
+            bool comfortable = beagleSkin
                 ? (!isScruffDragging_ && scruff < 0.08f && (lie > 0.45f || sleepiness > 0.48f))
                 : (!isScruffDragging_ && scruff < 0.08f && dizzy < 0.15f && hunt < 0.22f
                     && (petHeadIntensity > 0.30f || isCurrentlyPetting_ || petBodyIntensity > 0.35f || sleepiness > 0.48f));
+            bool wantsLoaf = comfortable && !isMeetingOvertime;
             douniLoafBlend.target = (!beagleSkin && wantsLoaf) ? 1.0f : 0.0f;
             douniLoafBlend.step(dt, 52.0f, 13.5f);
             bool typingNow = (douniSlapTimer > 0.04f || !activeKeys.empty());
@@ -1441,19 +1467,13 @@ public:
             musicPhase += dt * 5.86f;
             if (musicPhase > 6283.18f) musicPhase -= 6283.18f;
         }
-        float musicRhythm = musicIntensity * (1.0f - std::min(1.0f, sleepiness * 1.1f)) *
-                            (1.0f - std::min(1.0f, scruffDrag.value * 1.2f)) *
-                            (1.0f - std::min(1.0f, dizzyIntensity.value * 1.4f)) *
-                            (1.0f - std::min(1.0f, angerIntensity.value * 0.8f));
-        float musicNod = std::fabs(std::sin(musicPhase)) * 0.14f * musicRhythm;
-        float musicSway = std::sin(musicPhase * 0.5f) * 0.068f * musicRhythm;
 
         if (sleepiness > 0.45f) {
             headYaw.target = 0.0f;
             headPitch.target = 0.45f * sleepiness * (1.0f - 0.35f * classicSleepBlend);
         } else {
             headYaw.target = std::clamp(lookX, -1.0f, 1.0f);
-            headPitch.target = std::clamp(lookY + musicNod, -1.0f, 1.0f);
+            headPitch.target = std::clamp(lookY, -1.0f, 1.0f);
         }
         float headStiff = 88.0f + hunt * 75.0f;
         float headDamp  = 14.5f + hunt * 4.5f;
@@ -1461,7 +1481,7 @@ public:
         headPitch.step(dt, headStiff, headDamp);
 
         if (now - lastPetTime_ > 0.28) {
-            headTilt.target = bodyTilt.target * 0.45f + headYaw.value * (0.11f + hunt * 0.05f) - headYaw.value * headPitch.value * 0.04f + lie * 0.12f * (1.0f - 0.5f * classicSleepBlend) + musicSway;
+            headTilt.target = bodyTilt.target * 0.45f + headYaw.value * (0.11f + hunt * 0.05f) - headYaw.value * headPitch.value * 0.04f + lie * 0.12f * (1.0f - 0.5f * classicSleepBlend);
         }
         headTilt.step(dt, 130.0f, 16.0f);
 

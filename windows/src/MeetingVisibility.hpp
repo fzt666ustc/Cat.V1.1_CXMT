@@ -1,45 +1,92 @@
 #pragma once
+#include <algorithm>
+
+class MeetingAudioTimeline {
+public:
+    void update(double now, bool externalOutput) {
+        if (silenceSince_ >= 0 && now - silenceSince_ >= endDelay) {
+            *this = {};
+        }
+        if (externalOutput) {
+            const bool prevWasOutput = (lastSampleAt_ >= 0 && lastOutputAt_ == lastSampleAt_);
+            const double step = lastSampleAt_ < 0 ? 0.0
+                : prevWasOutput ? std::max(0.0, now - lastSampleAt_)
+                                : std::clamp(now - lastSampleAt_, 0.0, 0.25);
+            silenceSince_ = -1;
+            lastOutputAt_ = now;
+            if (outputSince_ < 0) {
+                outputSince_ = now;
+                activeDuration_ = 0.0;
+            } else {
+                activeDuration_ += step;
+            }
+            if (!meetingActive() && now - outputSince_ >= activationDelay &&
+                activeDuration_ >= minActiveForMeeting) {
+                meetingSince_ = now;
+            }
+        } else {
+            if (meetingActive() && silenceSince_ < 0) silenceSince_ = now;
+            if (outputSince_ >= 0 && lastOutputAt_ >= 0 &&
+                now - lastOutputAt_ >= pauseGrace) {
+                outputSince_ = -1;
+                activeDuration_ = 0.0;
+            }
+        }
+        lastSampleAt_ = now;
+    }
+
+    bool meetingActive() const { return meetingSince_ >= 0; }
+    bool headphonesOn() const { return meetingActive() && outputSince_ >= 0; }
+    bool shouldAutoTuck(double now) const {
+        return headphonesOn() && now - outputSince_ >= tuckDelay &&
+               activeDuration_ >= minActiveForTuck;
+    }
+    bool overtime(double now) const { return headphonesOn() && now - meetingSince_ >= overtimeDelay; }
+
+private:
+    static constexpr double activationDelay = 1.5;
+    static constexpr double minActiveForMeeting = 1.0;
+    static constexpr double tuckDelay = 3.0;
+    static constexpr double minActiveForTuck = 2.0;
+    static constexpr double pauseGrace = 1.5;
+    static constexpr double endDelay = 10.0;
+    static constexpr double overtimeDelay = 3600.0;
+
+    double outputSince_ = -1;
+    double lastOutputAt_ = -1;
+    double lastSampleAt_ = -1;
+    double activeDuration_ = 0.0;
+    double meetingSince_ = -1;
+    double silenceSince_ = -1;
+};
 
 class MeetingVisibility {
 public:
     enum class Change { None, Tuck, Restore };
 
-    Change update(double now, bool enabled, bool headphonesOn, bool canTuck) {
-        if (!headphonesOn) {
-            headphonesSince_ = -1.0;
-            manuallyChanged_ = false;
-            return releaseAutoTuck();
-        }
-        if (headphonesSince_ < 0.0) headphonesSince_ = now;
+    Change update(bool enabled, bool meetingActive, bool shouldAutoTuck, bool tucked, bool canChange) {
+        if (!meetingActive) manuallyChanged_ = false;
+        if ((!enabled || !meetingActive) && state_ == State::AutoTucked) state_ = State::PendingRestore;
 
-        if (!enabled) return releaseAutoTuck();
-        if (canTuck && !autoTucked_ && !manuallyChanged_ &&
-            now - headphonesSince_ >= tuckDelay) {
-            autoTucked_ = true;
+        if (!canChange) return Change::None;
+        if (state_ == State::PendingRestore) {
+            state_ = State::Idle;
+            return Change::Restore;
+        }
+        if (enabled && shouldAutoTuck && !tucked && state_ == State::Idle && !manuallyChanged_) {
+            state_ = State::AutoTucked;
             return Change::Tuck;
         }
         return Change::None;
     }
 
-    void manualChange() {
-        autoTucked_ = false;
-        manuallyChanged_ = headphonesSince_ >= 0.0;
-    }
-
-    void resume(double now) {
-        if (headphonesSince_ >= 0.0) headphonesSince_ = now;
+    void manualChange(bool meetingActive) {
+        state_ = State::Idle;
+        manuallyChanged_ = meetingActive;
     }
 
 private:
-    static constexpr double tuckDelay = 5.0;
-
-    Change releaseAutoTuck() {
-        const bool wasTucked = autoTucked_;
-        autoTucked_ = false;
-        return wasTucked ? Change::Restore : Change::None;
-    }
-
-    double headphonesSince_ = -1.0;
-    bool autoTucked_ = false;
+    enum class State { Idle, AutoTucked, PendingRestore };
+    State state_ = State::Idle;
     bool manuallyChanged_ = false;
 };

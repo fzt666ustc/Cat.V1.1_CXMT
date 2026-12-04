@@ -40,7 +40,7 @@ function Find-CimiAncestor {
 }
 
 if ($env:OS -ne 'Windows_NT') {
-    throw 'Cat.V1.3_CXMT needs a local interactive Windows desktop session.'
+    throw 'Cat.V1.5_CXMT needs a local interactive Windows desktop session.'
 }
 $launcherSession = (Get-Process -Id $PID).SessionId
 if ($launcherSession -eq 0) {
@@ -93,11 +93,11 @@ try {
 }
 $startupWait = if ($waitForLaunch) { 11000 } else { 1750 }
 $exited = $pet.WaitForExit($startupWait)
-if ($waitForLaunch -and !$exited) { throw 'Cat.V1.3_CXMT did not confirm startup.' }
+if ($waitForLaunch -and !$exited) { throw 'Cat.V1.5_CXMT did not confirm startup.' }
 if ($exited -and $pet.ExitCode -ne 0) {
     if ($pet.ExitCode -eq 4) { throw 'The message does not match a configured wake name.' }
-    if ($pet.ExitCode -eq 2) { throw 'Run Cat.V1.3_CXMT in the signed-in Windows desktop session.' }
+    if ($pet.ExitCode -eq 2) { throw 'Run Cat.V1.5_CXMT in the signed-in Windows desktop session.' }
     if ($pet.ExitCode -eq 5) { throw 'Windows blocked Cat.exe. Ask company IT to approve this exact executable.' }
-    throw "Cat.V1.3_CXMT could not start (exit code $($pet.ExitCode))."
+    throw "Cat.V1.5_CXMT could not start (exit code $($pet.ExitCode))."
 }
-Write-Output 'Cat.V1.3_CXMT launched.'
+Write-Output 'Cat.V1.5_CXMT launched.'
