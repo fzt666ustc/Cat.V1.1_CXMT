@@ -31,8 +31,24 @@ public:
 
     void setMeetingMuted(bool muted) {
         if (meetingMuted_.exchange(muted) == muted) return;
-        if (muted) pause();
-        wake_.notify_all();
+        if (muted) {
+            pause();
+            wake_.notify_all();
+            return;
+        }
+        float target = 0.0f, gain = 0.0f;
+        {
+            std::lock_guard<std::mutex> lock(cfgMutex_);
+            target = (purrMode_ == keysound::PurrMode::Off) ? 0.0f : lastPurrTarget_;
+            gain = (purrMode_ == keysound::PurrMode::Off) ? 0.0f : purrGain_;
+        }
+        mixer_.setPurr(target, gain);
+        if (target > 1e-4f && gain > 1e-5f) wakeAudio();
+        else wake_.notify_all();
+    }
+
+    bool isHoldingDevice() const {
+        return holdingDevice_.load(std::memory_order_relaxed);
     }
 
     void pause() {
@@ -64,7 +80,6 @@ public:
     // Drive continuous purr envelope from cat mood values.
     void updatePurrMood(float petIntensity, float sleepiness, float lieIntensity,
                         float angerIntensity, float dizzyIntensity, float scruffDizzyIntensity) {
-        if (meetingMuted_) return;
         float target, gain;
         {
             std::lock_guard<std::mutex> lock(cfgMutex_);
@@ -73,6 +88,7 @@ public:
             lastPurrTarget_ = target;
             gain = purrGain_;
         }
+        if (meetingMuted_) return;
         mixer_.setPurr(target, gain);
         if (target > 1e-4f && gain > 1e-5f) wakeAudio();
     }
@@ -175,8 +191,10 @@ private:
             fmt.nBlockAlign = 2;
             fmt.nAvgBytesPerSec = keysound::kSampleRate * 2;
             HWAVEOUT wo = nullptr;
+            holdingDevice_.store(true, std::memory_order_relaxed);
             if (!done || waveOutOpen(&wo, WAVE_MAPPER, &fmt, reinterpret_cast<DWORD_PTR>(done), 0,
                                      CALLBACK_EVENT) != MMSYSERR_NOERROR) {
+                holdingDevice_.store(false, std::memory_order_relaxed);
                 // Transient device failure (e.g. audio device switch / unplugged headphones):
                 // drop stale keystrokes and retry after a short backoff instead of silencing forever.
                 mixer_.clearVoices();
@@ -224,6 +242,7 @@ private:
             waveOutReset(wo);
             for (int i = 0; i < preparedCount; ++i) waveOutUnprepareHeader(wo, &hdr[i], sizeof(WAVEHDR));
             waveOutClose(wo);
+            holdingDevice_.store(false, std::memory_order_relaxed);
             if (writeFailed) {
                 mixer_.clearVoices();
                 std::unique_lock<std::mutex> lock(threadMutex_);
@@ -248,6 +267,7 @@ private:
     std::thread thread_;
     bool stop_ = false;
     std::atomic<bool> meetingMuted_{false};
+    std::atomic<bool> holdingDevice_{false};
     bool hasPreviewRelease_ = false;
     std::chrono::steady_clock::time_point previewReleaseAt_{};
 };

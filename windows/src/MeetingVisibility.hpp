@@ -4,10 +4,17 @@
 class MeetingAudioTimeline {
 public:
     void update(double now, bool externalOutput) {
-        if (silenceSince_ >= 0 && now - silenceSince_ >= endDelay) {
+        update(now, externalOutput, externalOutput);
+    }
+
+    void update(double now, bool audibleOutput, bool sessionActive) {
+        if (audibleOutput) sessionActive = true;
+
+        const double curEndDelay = (meetingActive() && sessionActive) ? sessionEndDelay : endDelay;
+        if (silenceSince_ >= 0 && now - silenceSince_ >= curEndDelay) {
             *this = {};
         }
-        if (externalOutput) {
+        if (audibleOutput) {
             const bool prevWasOutput = (lastSampleAt_ >= 0 && lastOutputAt_ == lastSampleAt_);
             const double step = lastSampleAt_ < 0 ? 0.0
                 : prevWasOutput ? std::max(0.0, now - lastSampleAt_)
@@ -26,8 +33,9 @@ public:
             }
         } else {
             if (meetingActive() && silenceSince_ < 0) silenceSince_ = now;
+            const double curPauseGrace = (meetingActive() && sessionActive) ? sessionPauseGrace : pauseGrace;
             if (outputSince_ >= 0 && lastOutputAt_ >= 0 &&
-                now - lastOutputAt_ >= pauseGrace) {
+                now - lastOutputAt_ >= curPauseGrace) {
                 outputSince_ = -1;
                 activeDuration_ = 0.0;
             }
@@ -49,7 +57,9 @@ private:
     static constexpr double tuckDelay = 3.0;
     static constexpr double minActiveForTuck = 2.0;
     static constexpr double pauseGrace = 1.5;
+    static constexpr double sessionPauseGrace = 12.0;
     static constexpr double endDelay = 10.0;
+    static constexpr double sessionEndDelay = 30.0;
     static constexpr double overtimeDelay = 3600.0;
 
     double outputSince_ = -1;

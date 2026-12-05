@@ -339,6 +339,7 @@ struct AppState {
     double nextFrameTime = 0.0;
     double lastRenderTime = 0.0;
     double nextHousekeepingTime = 0.0;
+    double nextMeetingUpdateTime = 0.0;
     double pendingTopmostTime = 0.0;
     int ulwFailures = 0;
     bool isElevated = false;
@@ -985,6 +986,7 @@ void updateMeetingPresentation(AppState& app, double now) {
 
 void pollMeetingAudio(AppState& app) {
     const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool comReady = SUCCEEDED(comResult) || comResult == RPC_E_CHANGED_MODE;
     MeetingAudioTimeline timeline;
     uint32_t previousGeneration = 0;
     std::unique_lock<std::mutex> lock(app.audioThreadMu);
@@ -998,9 +1000,11 @@ void pollMeetingAudio(AppState& app) {
         }
 
         lock.unlock();
-        const auto sample = SUCCEEDED(comResult) ? meeting_audio::sampleExternalPlayback() : meeting_audio::Sample{};
+        const auto sample = comReady
+            ? meeting_audio::sampleExternalPlayback(app.keySound.isHoldingDevice())
+            : meeting_audio::Sample{};
         const double now = nowSeconds();
-        timeline.update(now, sample.playing);
+        timeline.update(now, sample.playing, sample.sessionActive);
         unsigned flags = 0;
         if (timeline.meetingActive()) flags |= MeetingActive;
         if (timeline.headphonesOn()) flags |= MeetingHeadphones;
@@ -3750,6 +3754,10 @@ void renderIfDue(AppState& app) {
         return;
     }
     double now = nowSeconds();
+    if (now >= app.nextMeetingUpdateTime) {
+        app.nextMeetingUpdateTime = now + 0.20;
+        updateMeetingPresentation(app, now);
+    }
     if (now < app.nextFrameTime) return;
     double interval = desiredFrameInterval(app, now);
     app.nextFrameTime = (now - app.nextFrameTime < interval) ? app.nextFrameTime + interval
