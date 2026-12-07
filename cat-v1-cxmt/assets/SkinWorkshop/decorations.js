@@ -739,6 +739,7 @@
       rotation: 0,
       w: 58,
       h: 102,
+      pendant: { mode: 'topRing', hingeY: 0.16, slide: 5.6 },
       draw(ctx) {
         ctx.save();
         // Blade
@@ -1014,6 +1015,7 @@
       rotation: 0,
       w: 500,
       h: 216,
+      pendant: { mode: 'collarSplit', splitY: 0.3889, slide: 6.4 },
       draw(ctx, w) {
         ctx.save();
         const cx = w / 2;
@@ -1459,6 +1461,7 @@
           offsetY: def.offsetY,
           scale: def.scale,
           rotation: def.rotation,
+          pendant: def.pendant ? Object.assign({}, def.pendant) : undefined,
           png: rendered.png,
           dataUrl: rendered.dataUrl,
           width: rendered.width,
@@ -2170,6 +2173,14 @@
       }
     });
 
+    const tagJumpRingY = tagShape === 'fish' ? 37
+      : tagShape === 'bone' ? 40
+      : tagShape === 'heart' ? 34
+      : (tagShape === 'catHead' || tagShape === 'cloud' || tagShape === 'lock' || tagShape === 'chip') ? 22
+      : 24;
+    const pendant = isTagOnly
+      ? { mode: 'topRing', hingeY: Math.round((tagJumpRingY / h) * 10000) / 10000, slide: 5.6 }
+      : { mode: 'collarSplit', splitY: Math.round((84 / h) * 10000) / 10000, slide: 6.4 };
     const styleMeta = NAMETAG_STYLES.find((s) => s.id === style) || NAMETAG_STYLES[0];
     const tagShapeMeta = NAMETAG_TAG_SHAPES.find((s) => s.id === tagShape) || NAMETAG_TAG_SHAPES[0];
     const labelPrefix = isTagOnly && tagShape !== 'pill' ? tagShapeMeta.label : styleMeta.label;
@@ -2177,6 +2188,7 @@
       _label: `${labelPrefix} · ${label}`,
       _customNameTag: true,
       _nameTagConfig: { text: label, subtitle: badgeSub, style, tagShape, theme: theme.id, strapScale },
+      pendant,
       png: rendered.png,
       dataUrl: rendered.dataUrl,
       width: rendered.width,

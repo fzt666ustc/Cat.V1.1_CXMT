@@ -1,19 +1,27 @@
 #pragma once
 
 #include <commctrl.h>
+#include <algorithm>
+#include <cmath>
+#include <string>
 
 namespace settings_appearance {
 
-constexpr int width = 552;
-constexpr int height = 783;
-constexpr int systemHeight = 572;
-constexpr int margin = 22;
-constexpr int rowLeft = 40;
-constexpr int rowRight = width - rowLeft;
-constexpr int fieldLeft = 178;
-constexpr int tabTop = 72;
-constexpr int tabHeight = 36;
-constexpr int petNameRowY = 613;
+// Unified Apple-HIG-inspired geometry in 96-DPI design units (DIPs).
+// Sized so both Chinese and long English labels fit comfortably with zero clipping
+// and Tab 1 fits cleanly even on 1080p screens at 150% DPI scaling.
+constexpr int width = 580;
+constexpr int appearanceHeight = 458;
+constexpr int height = 718;          // Tab 1 (Interaction) height
+constexpr int systemHeight = 584;    // Tab 2 (System) height
+constexpr int margin = 20;
+constexpr int rowLeft = 36;
+constexpr int rowRight = width - rowLeft;   // 544
+constexpr int fieldLeft = 208;              // 160 DIP label column + 12 DIP gutter
+constexpr int fieldWidth = rowRight - fieldLeft; // 336 DIP control column
+constexpr int tabTop = 58;
+constexpr int tabHeight = 32;
+constexpr int petNameRowY = 549;
 
 struct Colors {
     COLORREF canvas;
@@ -21,13 +29,16 @@ struct Colors {
     COLORREF group;
     COLORREF field;
     COLORREF hover;
+    COLORREF pressed;
     COLORREF border;
     COLORREF text;
     COLORREF muted;
     COLORREF accent;
+    COLORREF accentHover;
     COLORREF accentText;
     COLORREF switchOff;
     COLORREF danger;
+    COLORREF dangerHover;
 };
 
 inline Colors colors(bool dark) {
@@ -38,22 +49,26 @@ inline Colors colors(bool dark) {
         const COLORREF bg = GetSysColor(COLOR_WINDOW);
         const COLORREF text = GetSysColor(COLOR_WINDOWTEXT);
         const COLORREF highlight = GetSysColor(COLOR_HIGHLIGHT);
-        return {bg, bg, bg, bg, bg, text, text, text, highlight,
-                GetSysColor(COLOR_HIGHLIGHTTEXT), bg, text};
+        const COLORREF highlightText = GetSysColor(COLOR_HIGHLIGHTTEXT);
+        return {bg, bg, bg, bg, highlight, highlight, text, text, text,
+                highlight, highlight, highlightText, bg, text, highlight};
     }
+    // Light mode: warm desk-paper canvas, warm-white cards, deep slate text (14.2:1),
+    // muted slate (5.8:1), and CXMT Blue accent (7.1:1 with white).
+    // Dark mode: calm charcoal base, elevated card surface, softened off-white text (13.5:1).
     return dark
-        ? Colors{RGB(25, 26, 31), RGB(35, 37, 44), RGB(45, 47, 55),
-                 RGB(47, 49, 58), RGB(57, 60, 72), RGB(63, 66, 77),
-                 RGB(246, 247, 250), RGB(174, 181, 194), RGB(164, 192, 255),
-                 RGB(13, 31, 73), RGB(70, 74, 85), RGB(255, 155, 160)}
-        : Colors{RGB(246, 247, 250), RGB(255, 255, 255), RGB(233, 236, 242),
-                 RGB(241, 243, 247), RGB(228, 234, 245), RGB(215, 221, 231),
-                 RGB(26, 31, 42), RGB(87, 96, 112), RGB(42, 92, 191),
-                 RGB(255, 255, 255), RGB(223, 227, 236), RGB(163, 41, 50)};
+        ? Colors{RGB(27, 28, 32), RGB(36, 38, 44), RGB(45, 48, 56),
+                 RGB(48, 51, 60), RGB(58, 63, 76), RGB(69, 76, 94), RGB(62, 66, 78),
+                 RGB(242, 240, 236), RGB(167, 173, 184), RGB(91, 150, 247),
+                 RGB(115, 166, 250), RGB(15, 27, 51), RGB(74, 78, 91), RGB(248, 132, 132), RGB(74, 42, 46)}
+        : Colors{RGB(247, 245, 240), RGB(251, 249, 245), RGB(238, 234, 226),
+                 RGB(243, 240, 234), RGB(230, 239, 252), RGB(211, 227, 250), RGB(226, 221, 212),
+                 RGB(35, 39, 47), RGB(94, 100, 112), RGB(29, 86, 184),
+                 RGB(23, 72, 158), RGB(255, 255, 255), RGB(214, 210, 202), RGB(190, 48, 52), RGB(252, 236, 236)};
 }
 
-inline Gdiplus::Color gdip(COLORREF value) {
-    return Gdiplus::Color(255, GetRValue(value), GetGValue(value), GetBValue(value));
+inline Gdiplus::Color gdip(COLORREF value, BYTE alpha = 255) {
+    return Gdiplus::Color(alpha, GetRValue(value), GetGValue(value), GetBValue(value));
 }
 
 inline void fill(HDC dc, const RECT& rect, COLORREF color) {
@@ -108,30 +123,41 @@ inline void separator(Gdiplus::Graphics& g, float scale, int y, COLORREF color) 
 inline void drawPage(Gdiplus::Graphics& g, bool dark, int page, float k) {
     const Colors theme = colors(dark);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    rounded(g, margin * k, tabTop * k, (width - 2 * margin) * k, tabHeight * k, 12 * k, theme.group);
+    // Segmented control capsule for Appearance / Interaction / System tabs
+    rounded(g, margin * k + 0.5f, tabTop * k + 0.5f, (width - 2 * margin) * k - 1.0f,
+            tabHeight * k - 1.0f, 10 * k, theme.group, theme.border, 1.0f);
 
     const auto card = [&](int top, int bottom) {
-        rounded(g, margin * k + 0.5f, top * k + 0.5f, (width - 2 * margin) * k - 1,
-                (bottom - top) * k - 1, 14 * k, theme.card, theme.border);
+        rounded(g, margin * k + 0.5f, top * k + 0.5f, (width - 2 * margin) * k - 1.0f,
+                (bottom - top) * k - 1.0f, 12 * k, theme.card, theme.border, 1.0f);
     };
     if (page == 1) {
-        card(126, 308);
-        card(320, 517);
-        card(529, 761);
-        for (int y : {173, 217, 261, 361, 399, 437, 475, 605, 681})
+        card(104, 270);
+        card(280, 474);
+        card(484, 700);
+        for (int y : {148, 188, 230, 320, 360, 396, 436, 543, 600, 640}) {
             separator(g, k, y, theme.border);
+        }
     } else if (page == 2) {
-        card(126, 264);
-        card(276, 548);
-        for (int y : {173, 217, 323, 367, 411, 455, 499}) separator(g, k, y, theme.border);
+        card(104, 234);
+        card(246, 564);
+        for (int y : {148, 190, 290, 332, 374, 416, 458, 517}) {
+            separator(g, k, y, theme.border);
+        }
     } else {
-        card(126, 264);
-        card(276, 460);
-        for (int y : {173, 217, 323, 367, 411}) separator(g, k, y, theme.border);
+        card(104, 242);
+        card(254, 438);
+        for (int y : {150, 196, 300, 344, 390}) {
+            separator(g, k, y, theme.border);
+        }
     }
 }
 
-enum class Control : UINT_PTR { Switch = 1, Combo, Edit, Trackbar, SliderValue };
+enum class Control : UINT_PTR { Switch = 1, Combo, Edit, Trackbar, SliderValue, ValuePill, HoverOnly };
+
+inline bool isControlHovered(HWND hwnd) {
+    return GetPropW(hwnd, L"CatCtrlHover") != nullptr;
+}
 
 inline void drawTrackbar(HWND hwnd, HDC dc, const RECT& client, float k, const Colors& theme) {
     if (client.right <= 0 || client.bottom <= 0) return;
@@ -139,24 +165,50 @@ inline void drawTrackbar(HWND hwnd, HDC dc, const RECT& client, float k, const C
     SendMessageW(hwnd, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&channel));
     SendMessageW(hwnd, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
     const float y = client.bottom / 2.0f;
-    const float x = (thumb.left + thumb.right) / 2.0f;
     const float start = static_cast<float>(channel.left);
     const float end = static_cast<float>(std::max(channel.left, channel.right));
+    // Compute thumb center directly from logical range/pos so rapid drag never lags behind TBM_GETTHUMBRECT.
+    const LRESULT minPos = SendMessageW(hwnd, TBM_GETRANGEMIN, 0, 0);
+    const LRESULT maxPos = SendMessageW(hwnd, TBM_GETRANGEMAX, 0, 0);
+    const LRESULT curPos = SendMessageW(hwnd, TBM_GETPOS, 0, 0);
+    float x = (thumb.left + thumb.right) / 2.0f;
+    if (maxPos > minPos && end > start) {
+        const float frac = std::clamp(static_cast<float>(curPos - minPos) / static_cast<float>(maxPos - minPos), 0.0f, 1.0f);
+        const float pad = 8.0f * k;
+        const float trackStart = start + pad;
+        const float trackEnd = std::max(trackStart, end - pad);
+        x = trackStart + (trackEnd - trackStart) * frac;
+    }
+
+    const bool enabled = IsWindowEnabled(hwnd) != FALSE;
+    const bool focused = GetFocus() == hwnd;
+    const bool hovered = isControlHovered(hwnd);
+    const bool dragging = GetCapture() == hwnd;
 
     const auto drawFrame = [&](HDC target) {
         fill(target, client, theme.card);
         Gdiplus::Graphics g(target);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        rounded(g, start, y - 2.5f * k, end - start, 5 * k, 2.5f * k, theme.switchOff);
-        if (IsWindowEnabled(hwnd))
-            rounded(g, start, y - 2.5f * k, std::clamp(x, start, end) - start, 5 * k, 2.5f * k, theme.accent);
-        if (GetFocus() == hwnd && IsWindowEnabled(hwnd))
-            rounded(g, x - 10 * k, y - 10 * k, 20 * k, 20 * k, 10 * k, theme.card, theme.accent, 1.5f * k);
-        rounded(g, x - 7.5f * k, y - 7.5f * k, 15 * k, 15 * k, 7.5f * k, theme.card,
-                IsWindowEnabled(hwnd) ? theme.accent : theme.border);
+        const float trackH = 4.5f * k;
+        rounded(g, start, y - trackH * 0.5f, end - start, trackH, trackH * 0.5f, theme.switchOff);
+        if (enabled) {
+            rounded(g, start, y - trackH * 0.5f, std::clamp(x, start, end) - start,
+                    trackH, trackH * 0.5f, dragging ? theme.accentHover : theme.accent);
+        }
+        if ((focused || dragging) && enabled) {
+            rounded(g, x - 10.5f * k, y - 10.5f * k, 21.0f * k, 21.0f * k, 10.5f * k,
+                    theme.hover, theme.accent, 1.4f * k);
+        }
+        const float r = (dragging ? 7.8f : hovered ? 7.6f : 7.2f) * k;
+        // Soft drop ring + crisp white/card thumb with accent border
+        Gdiplus::SolidBrush thumbFill(gdip(theme.card));
+        g.FillEllipse(&thumbFill, x - r, y - r, r * 2.0f, r * 2.0f);
+        Gdiplus::Pen thumbOutline(gdip(enabled ? (dragging ? theme.accentHover : theme.accent) : theme.border),
+                                  (dragging || hovered ? 1.8f : 1.4f) * k);
+        g.DrawEllipse(&thumbOutline, x - r, y - r, r * 2.0f, r * 2.0f);
     };
 
-    // Present the card background, track and thumb as one frame during a drag.
+    // Single atomic offscreen blit eliminates drag ghosting on Windows 10/11.
     const HDC buffer = CreateCompatibleDC(dc);
     const HBITMAP bitmap = buffer ? CreateCompatibleBitmap(dc, client.right, client.bottom) : nullptr;
     if (bitmap) {
@@ -187,27 +239,43 @@ inline void drawControl(HWND hwnd, HDC dc, bool dark, float k, Control kind) {
         drawText(dc, font, value, rc, theme.muted, DT_RIGHT);
         return;
     }
-    const bool enabled = IsWindowEnabled(hwnd);
+    const bool enabled = IsWindowEnabled(hwnd) != FALSE;
     const bool focused = GetFocus() == hwnd;
-    const int padding = std::lround(12 * k);
+    const bool hovered = isControlHovered(hwnd);
+    const int padding = std::lround(11 * k);
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+    if (kind == Control::ValuePill) {
+        rounded(g, 0.75f, 0.75f, rc.right - 1.5f, rc.bottom - 1.5f, 8 * k,
+                theme.field, theme.border, 1.0f);
+        wchar_t caption[128]{};
+        GetWindowTextW(hwnd, caption, ARRAYSIZE(caption));
+        rc.left += padding;
+        rc.right -= padding;
+        drawText(dc, font, caption, rc, theme.text, DT_LEFT);
+        return;
+    }
 
     if (kind == Control::Switch) {
         const bool on = SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
         const float trackW = 38 * k, trackH = 22 * k;
-        const float x = rc.right - trackW - 1 * k;
-        const float y = (rc.bottom - trackH) / 2;
-        if (focused)
+        const float x = rc.right - trackW - 2 * k;
+        const float y = (rc.bottom - trackH) / 2.0f;
+        if (focused) {
             rounded(g, x - 3 * k, y - 3 * k, trackW + 6 * k, trackH + 6 * k, 13 * k,
                     theme.card, theme.accent, 1.5f * k);
-        rounded(g, x, y, trackW, trackH, 11 * k, on ? theme.accent : theme.switchOff,
-                on ? CLR_INVALID : theme.border);
+        }
+        const COLORREF trackFill = on
+            ? (hovered && enabled ? theme.accentHover : theme.accent)
+            : (hovered && enabled ? theme.hover : theme.switchOff);
+        rounded(g, x, y, trackW, trackH, 11 * k, trackFill,
+                on ? CLR_INVALID : (hovered && enabled ? theme.accent : theme.border), 1.0f);
         const float knob = 16 * k, inset = 3 * k;
         const float knobX = on ? x + trackW - knob - inset : x + inset;
         Gdiplus::SolidBrush knobFill(gdip(on ? theme.accentText : theme.card));
         g.FillEllipse(&knobFill, knobX, y + inset, knob, knob);
-        Gdiplus::Pen knobOutline(gdip(on ? theme.accent : theme.border));
+        Gdiplus::Pen knobOutline(gdip(on ? theme.accent : theme.border), 1.0f);
         g.DrawEllipse(&knobOutline, knobX, y + inset, knob, knob);
         wchar_t caption[160]{};
         GetWindowTextW(hwnd, caption, ARRAYSIZE(caption));
@@ -216,25 +284,27 @@ inline void drawControl(HWND hwnd, HDC dc, bool dark, float k, Control kind) {
         return;
     }
 
+    // Unified ComboBox surface
     const bool open = SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0) != FALSE;
+    const COLORREF bg = !enabled ? theme.card : open ? theme.card : hovered ? theme.hover : theme.field;
+    const COLORREF borderCol = (focused || open) ? theme.accent : (hovered && enabled) ? theme.accent : theme.border;
     rounded(g, 0.75f, 0.75f, rc.right - 1.5f, rc.bottom - 1.5f, 8 * k,
-            enabled ? theme.field : theme.card, (focused || open) ? theme.accent : theme.border,
-            (focused || open) ? 1.5f * k : 1.0f);
-    const float centerX = rc.right - 17 * k;
+            bg, borderCol, (focused || open) ? 1.5f * k : 1.0f);
+    const float centerX = rc.right - 16 * k;
     const float centerY = rc.bottom / 2.0f;
     const float sign = open ? -1.0f : 1.0f;
-    Gdiplus::Pen chevron(gdip(enabled ? theme.muted : theme.border), 1.6f * k);
+    Gdiplus::Pen chevron(gdip(enabled ? ((focused || open || hovered) ? theme.accent : theme.muted) : theme.border), 1.6f * k);
     chevron.SetStartCap(Gdiplus::LineCapRound);
     chevron.SetEndCap(Gdiplus::LineCapRound);
     chevron.SetLineJoin(Gdiplus::LineJoinRound);
     const Gdiplus::PointF tips[] = {
-        {centerX - 4 * k, centerY - sign * 2 * k},
-        {centerX, centerY + sign * 2 * k},
-        {centerX + 4 * k, centerY - sign * 2 * k}
+        {centerX - 3.8f * k, centerY - sign * 2.0f * k},
+        {centerX, centerY + sign * 2.0f * k},
+        {centerX + 3.8f * k, centerY - sign * 2.0f * k}
     };
     g.DrawLines(&chevron, tips, ARRAYSIZE(tips));
     rc.left += padding;
-    rc.right -= std::lround(33 * k);
+    rc.right -= std::lround(30 * k);
     const auto value = comboCaption(hwnd, SendMessageW(hwnd, CB_GETCURSEL, 0, 0));
     drawText(dc, font, value.c_str(), rc, enabled ? theme.text : theme.muted, DT_LEFT);
 }

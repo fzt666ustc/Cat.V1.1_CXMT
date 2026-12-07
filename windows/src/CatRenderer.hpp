@@ -3636,10 +3636,119 @@ private:
         drawStripMeshPartTexture(g, tex, samples, partwarp::TAIL_UV);
     }
 
+    static bool resolveNeckPendant(const SkinDecoration& d, Gdiplus::Bitmap* img,
+                                   SkinPendantMode& modeOut, float& splitOut, float& slideOut) {
+        if (d.anchor != SkinAnchorPoint::Neck || !img) return false;
+        if (d.pendantMode != SkinPendantMode::None) {
+            modeOut = d.pendantMode;
+            splitOut = d.pendantSplitY;
+            slideOut = d.pendantSlide;
+            return true;
+        }
+        if (d.legacyPendantResolved >= 0) {
+            if (d.legacyPendantResolved == 0) return false;
+            modeOut = static_cast<SkinPendantMode>(d.legacyPendantResolved);
+            splitOut = d.legacyPendantSplitY;
+            slideOut = d.legacyPendantSlide;
+            return true;
+        }
+
+        // Strict geometry + alpha-silhouette verification for legacy workshop-exported name tags
+        // so genuine old name tags still swing while ordinary chest stickers NEVER falsely split/swing.
+        d.legacyPendantResolved = 0;
+        const UINT bw = img->GetWidth();
+        const UINT bh = img->GetHeight();
+        auto alphaRatio = [&](int x0, int y0, int x1, int y1, int step) -> float {
+            int total = 0, opaque = 0;
+            for (int y = y0; y <= y1; y += step) {
+                for (int x = x0; x <= x1; x += step) {
+                    if (x < 0 || y < 0 || x >= (int)bw || y >= (int)bh) continue;
+                    Gdiplus::Color px;
+                    if (img->GetPixel(x, y, &px) == Gdiplus::Ok) {
+                        ++total;
+                        if (px.GetAlpha() > 24) ++opaque;
+                    }
+                }
+            }
+            return total > 0 ? (float)opaque / (float)total : 0.0f;
+        };
+
+        if (bw == 500 && bh == 216) {
+            // Workshop collar / bow / badge / wafer-collar: 500x216 with transparent outer top corners,
+            // empty bottom-left & bottom-right quadrants, upper strap wings on both sides (works down to
+            // sleek cat strapScale=0.85 where halfTop=132), and centered pendant.
+            const float topLeftCorner = alphaRatio(0, 0, 10, 10, 2);
+            const float topRightCorner = alphaRatio(489, 0, 499, 10, 2);
+            const float botLeftQuad = alphaRatio(0, 118, 115, 215, 6);
+            const float botRightQuad = alphaRatio(385, 118, 499, 215, 6);
+            const float leftWing = alphaRatio(125, 20, 225, 82, 5);
+            const float rightWing = alphaRatio(275, 20, 375, 82, 5);
+            const float lowerCenter = alphaRatio(155, 100, 345, 192, 6);
+            if (topLeftCorner < 0.01f && topRightCorner < 0.01f &&
+                botLeftQuad < 0.01f && botRightQuad < 0.01f &&
+                leftWing > 0.08f && rightWing > 0.08f && lowerCenter > 0.18f) {
+                d.legacyPendantResolved = static_cast<int8_t>(SkinPendantMode::CollarSplit);
+                d.legacyPendantSplitY = 84.0f / 216.0f;
+                d.legacyPendantSlide = 6.4f;
+            }
+        } else if (bw == 260 && bh == 148) {
+            // Workshop standalone hanging tag (all 8 shapes): 260x148 with transparent top corners/shoulders,
+            // narrow top-center jump-ring (transparent on left/right flanks beside the ring), and centered body.
+            const float topLeftCorner = alphaRatio(0, 0, 16, 16, 2);
+            const float topRightCorner = alphaRatio(243, 0, 259, 16, 2);
+            const float leftShoulder = alphaRatio(18, 4, 42, 18, 3);
+            const float rightShoulder = alphaRatio(218, 4, 242, 18, 3);
+            const float bodyCenter = alphaRatio(60, 56, 200, 118, 6);
+            int ringTopY = -1;
+            for (int y = 6; y <= 36; ++y) {
+                Gdiplus::Color px;
+                if (img->GetPixel(130, y, &px) == Gdiplus::Ok && px.GetAlpha() > 120) {
+                    ringTopY = y;
+                    break;
+                }
+            }
+            bool narrowTopRing = false;
+            if (ringTopY >= 6 && ringTopY <= 34) {
+                Gdiplus::Color fl, fr;
+                const int probeY = std::min(44, ringTopY + 4);
+                const bool flOk = img->GetPixel(95, probeY, &fl) == Gdiplus::Ok && fl.GetAlpha() <= 24;
+                const bool frOk = img->GetPixel(165, probeY, &fr) == Gdiplus::Ok && fr.GetAlpha() <= 24;
+                narrowTopRing = flOk && frOk;
+            }
+            if (topLeftCorner < 0.01f && topRightCorner < 0.01f &&
+                leftShoulder < 0.02f && rightShoulder < 0.02f &&
+                bodyCenter > 0.40f && narrowTopRing) {
+                d.legacyPendantResolved = static_cast<int8_t>(SkinPendantMode::TopRing);
+                d.legacyPendantSplitY = std::clamp((ringTopY + 14.0f) / 148.0f, 0.10f, 0.30f);
+                d.legacyPendantSlide = 5.6f;
+            }
+        } else if (bw == 58 && bh == 102) {
+            // Workshop built-in necktie: 58x102 with transparent top & bottom corners, centered knot + blade.
+            const float topLeft = alphaRatio(0, 0, 10, 10, 2);
+            const float topRight = alphaRatio(47, 0, 57, 10, 2);
+            const float botLeft = alphaRatio(0, 86, 12, 101, 2);
+            const float botRight = alphaRatio(45, 86, 57, 101, 2);
+            const float centerSpine = alphaRatio(23, 12, 35, 88, 4);
+            if (topLeft < 0.01f && topRight < 0.01f &&
+                botLeft < 0.01f && botRight < 0.01f && centerSpine > 0.65f) {
+                d.legacyPendantResolved = static_cast<int8_t>(SkinPendantMode::TopRing);
+                d.legacyPendantSplitY = 0.16f;
+                d.legacyPendantSlide = 5.6f;
+            }
+        }
+
+        if (d.legacyPendantResolved == 0) return false;
+        modeOut = static_cast<SkinPendantMode>(d.legacyPendantResolved);
+        splitOut = d.legacyPendantSplitY;
+        slideOut = d.legacyPendantSlide;
+        return true;
+    }
+
     static void drawDecorations(Gdiplus::Graphics& g, float seatX, float seatY, Pt head, const CatPhysics& physics, const SkinSpec& skin,
                                 const Pt* neckOverride = nullptr, const Pt* tailTipOverride = nullptr, int anchorMask = 0xF) {
         using namespace Gdiplus;
         float yawRad = physics.headYaw.value * kurorig::YawPerUnit, pitchRad = physics.headPitch.value * kurorig::PitchPerUnit;
+        const bool isHiddenBaseBody = skin.palette.body.set && skin.palette.body.a < 0.05;
         for (const SkinDecoration& d : skin.decorations) {
             if ((anchorMask & anchorBit(d.anchor)) == 0) continue;
             Bitmap* img = decorationBitmap(d);
@@ -3660,13 +3769,30 @@ private:
                     if (neckOverride) {
                         at = PointF(neckOverride->x + d.offsetX, neckOverride->y + d.offsetY);
                         rot = 0.0f;
-                    } else {
+                    } else if (isHiddenBaseBody) {
                         PointF baseNeck = bodyPoint({0.0f, -64.0f}, skin, seatX, seatY, physics);
                         float minChinNeckY = head.y + 36.0f * skin.shape.headScale;
                         float chinDrop = std::max(0.0f, minChinNeckY - baseNeck.Y);
                         PointF rawPt = bodyPoint({d.offsetX, -64.0f + d.offsetY}, skin, seatX, seatY, physics);
                         at = PointF(rawPt.X, rawPt.Y + chinDrop);
                         rot = physics.bodyTilt.value;
+                    } else {
+                        // Exact match to Workshop renderer.js anatomical neck anchor (70% head throat + 30% upper torso)
+                        PointF baseNeck = bodyPoint({0.0f, -64.0f}, skin, seatX, seatY, physics);
+                        const float hs = skin.shape.headScale;
+                        const float cH = std::cos(physics.headTilt.value), sH = std::sin(physics.headTilt.value);
+                        const float neckShift = physics.headYaw.value * 3.0f * 0.4f;
+                        const float throatX = head.x + (neckShift * cH - 36.0f * sH) * hs;
+                        const float throatY = head.y + (neckShift * sH + 36.0f * cH) * hs;
+                        const float anchorX = throatX * 0.70f + baseNeck.X * 0.30f;
+                        const float anchorY = std::max(throatY, baseNeck.Y);
+                        const float neckRot = physics.bodyTilt.value * 0.72f + physics.headTilt.value * 0.28f;
+                        const float cN = std::cos(neckRot), sN = std::sin(neckRot);
+                        const float ox = d.offsetX * skin.shape.bodyWidth;
+                        const float oy = d.offsetY * physics.bodySquash.value;
+                        at = PointF(anchorX + ox * cN - oy * sN, anchorY + ox * sN + oy * cN);
+                        rot = neckRot;
+                        kx = 1.0f - (1.0f - std::cos(yawRad)) * 0.05f;
                     }
                     break;
                 case SkinAnchorPoint::TailTip: {
@@ -3685,12 +3811,80 @@ private:
             }
             float scale = 0.5f * d.scale; // stickers are authored at 2x: 1 image px = 0.5 canvas units
             float w = (float)img->GetWidth(), h = (float)img->GetHeight();
+            const float sx = scale * kx;
+            const float sy = scale * ky;
             GraphicsState st = g.Save();
             g.TranslateTransform(at.X, at.Y);
             g.RotateTransform(rot * RadToDeg + d.rotation);
-            g.ScaleTransform(scale * kx, scale * ky);
+            g.ScaleTransform(sx, sy);
             g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-            g.DrawImage(img, RectF(-w * 0.5f, -h * 0.5f, w, h));
+            g.SetPixelOffsetMode(PixelOffsetModeHalf);
+
+            SkinPendantMode pendantMode = SkinPendantMode::None;
+            float splitRatio = 0.0f, slideUnits = 0.0f;
+            if (!isHiddenBaseBody && resolveNeckPendant(d, img, pendantMode, splitRatio, slideUnits)) {
+                ImageAttributes attrs;
+                attrs.SetWrapMode(WrapModeTileFlipXY);
+                const float pendulum = physics.neckPendulumAngle;
+                if (pendantMode == SkinPendantMode::CollarSplit) {
+                    const float splitPx = std::round(h * splitRatio);
+                    const float halfW = w * 0.5f;
+                    const float slidePxX = std::clamp((std::sin(yawRad) * slideUnits) / std::max(0.08f, sx),
+                                                      -halfW * 0.28f, halfW * 0.28f);
+                    const float leftScaleX = (halfW + slidePxX) / halfW;
+                    const float rightScaleX = (halfW - slidePxX) / halfW;
+
+                    // Left half of collar/lanyard: [-halfW .. slidePxX]
+                    {
+                        GraphicsState ls = g.Save();
+                        g.TranslateTransform(slidePxX, -h * 0.5f);
+                        g.ScaleTransform(leftScaleX, 1.0f);
+                        g.DrawImage(img, RectF(-halfW, 0.0f, halfW, splitPx),
+                                    0.0f, 0.0f, halfW, splitPx, UnitPixel, &attrs);
+                        g.Restore(ls);
+                    }
+                    // Right half of collar/lanyard: [slidePxX .. +halfW]
+                    {
+                        GraphicsState rs = g.Save();
+                        g.TranslateTransform(slidePxX, -h * 0.5f);
+                        g.ScaleTransform(rightScaleX, 1.0f);
+                        g.DrawImage(img, RectF(0.0f, 0.0f, halfW, splitPx),
+                                    halfW, 0.0f, halfW, splitPx, UnitPixel, &attrs);
+                        g.Restore(rs);
+                    }
+                    // Swinging pendant hinged at (slidePxX, -h * 0.5f + splitPx) under gravity & inertia
+                    {
+                        const float gravityComp = -rot * 0.85f;
+                        const float yawDrape = -std::sin(yawRad) * 0.055f;
+                        const float swingRot = std::clamp(gravityComp + yawDrape + pendulum, -0.48f, 0.48f);
+                        const float pendantKx = std::max(0.84f, std::cos(yawRad * 0.76f));
+                        GraphicsState ps = g.Save();
+                        g.TranslateTransform(slidePxX, -h * 0.5f + splitPx);
+                        g.RotateTransform(swingRot * RadToDeg);
+                        g.ScaleTransform(pendantKx, 1.0f);
+                        g.DrawImage(img, RectF(-halfW, 0.0f, w, h - splitPx),
+                                    0.0f, splitPx, w, h - splitPx, UnitPixel, &attrs);
+                        g.Restore(ps);
+                    }
+                } else {
+                    // TopRing: standalone hanging tag or necktie pivoting from top ring/knot
+                    const float hingePx = h * splitRatio;
+                    const float slidePxX = (std::sin(yawRad) * slideUnits) / std::max(0.08f, sx);
+                    const float gravityComp = -rot * 0.84f;
+                    const float yawDrape = -std::sin(yawRad) * 0.06f;
+                    const float swingRot = std::clamp(gravityComp + yawDrape + pendulum, -0.48f, 0.48f);
+                    const float pendantKx = std::max(0.83f, std::cos(yawRad * 0.78f));
+                    GraphicsState ps = g.Save();
+                    g.TranslateTransform(slidePxX, -h * 0.5f + hingePx);
+                    g.RotateTransform(swingRot * RadToDeg);
+                    g.ScaleTransform(pendantKx, 1.0f);
+                    g.DrawImage(img, RectF(-w * 0.5f, -hingePx, w, h),
+                                0.0f, 0.0f, w, h, UnitPixel, &attrs);
+                    g.Restore(ps);
+                }
+            } else {
+                g.DrawImage(img, RectF(-w * 0.5f, -h * 0.5f, w, h));
+            }
             g.Restore(st);
         }
     }

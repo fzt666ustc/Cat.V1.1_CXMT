@@ -47,6 +47,7 @@ using std::max;
 #include "KeySoundPlayer.hpp"
 #include "SettingsAppearance.hpp"
 #include "CatPopupMenu.hpp"
+#include "WindowsStartup.hpp"
 #include <limits>
 
 #pragma comment(lib, "user32.lib")
@@ -204,6 +205,7 @@ struct RenderedPoseSnapshot {
     int anger100 = 0, dizzy100 = 0, hunt100 = 0, scruff100 = 0;
     int sparkleCount = 0, zzzCount = 0, noteCount = 0;
     int music100 = 0, musicPhase20 = 0, marquee20 = 0;
+    int neckPendulum1000 = 0;
     KeyboardMarqueeMode marqueeMode = KeyboardMarqueeMode::Sweep;
 
     bool operator==(const RenderedPoseSnapshot& o) const {
@@ -233,6 +235,7 @@ struct RenderedPoseSnapshot {
                anger100 == o.anger100 && dizzy100 == o.dizzy100 && hunt100 == o.hunt100 && scruff100 == o.scruff100 &&
                sparkleCount == o.sparkleCount && zzzCount == o.zzzCount && noteCount == o.noteCount &&
                music100 == o.music100 && musicPhase20 == o.musicPhase20 &&
+               neckPendulum1000 == o.neckPendulum1000 &&
                marquee20 == o.marquee20 && marqueeMode == o.marqueeMode;
     }
 };
@@ -244,8 +247,10 @@ struct AppState {
     HWND menuOwnerHwnd = nullptr; // Non-NOACTIVATE helper window so TrackPopupMenu from tray NEVER fails!
     HICON trayIcon = nullptr;
     NOTIFYICONDATAW nid = {};
+    bool trayIconRegistered = false;
 
     CatSettings settings;
+    windows_startup::Result startupStatus;
     InputEngine input;
     CatPhysics physics;
     SkinLibrary skins;
@@ -555,8 +560,10 @@ int startCatForSkill() {
     return static_cast<int>(exitCode);
 }
 
-void fillTrayTipText(wchar_t* buffer, size_t capacity) {
-    wcsncpy_s(buffer, capacity, L"Cat-CXMT", _TRUNCATE);
+void fillTrayTipText(wchar_t* buffer, size_t capacity, bool english = false) {
+    wcsncpy_s(buffer, capacity,
+              english ? L"Cat-CXMT \u00B7 Desktop Pet" : L"Cat-CXMT \u00B7 \u684C\u9762\u5BA0\u7269",
+              _TRUNCATE);
 }
 
 void registerTrayIcon(AppState& app) {
@@ -568,17 +575,16 @@ void registerTrayIcon(AppState& app) {
     app.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     app.nid.uCallbackMessage = WM_TRAYICON;
     app.nid.hIcon = app.trayIcon;
-    fillTrayTipText(app.nid.szTip, sizeof(app.nid.szTip) / sizeof(app.nid.szTip[0]));
-    if (!Shell_NotifyIconW(NIM_ADD, &app.nid)) {
-        Shell_NotifyIconW(NIM_MODIFY, &app.nid);
-    }
+    fillTrayTipText(app.nid.szTip, sizeof(app.nid.szTip) / sizeof(app.nid.szTip[0]), app.settings.isEnglish);
+    app.trayIconRegistered = (Shell_NotifyIconW(NIM_ADD, &app.nid) != FALSE)
+        || (Shell_NotifyIconW(NIM_MODIFY, &app.nid) != FALSE);
 }
 
 void updateTrayTip(AppState& app) {
     if (!app.nid.hWnd || !IsWindow(app.nid.hWnd)) return;
     NOTIFYICONDATAW tipNid = app.nid;
     tipNid.uFlags = NIF_TIP;
-    fillTrayTipText(tipNid.szTip, sizeof(tipNid.szTip) / sizeof(tipNid.szTip[0]));
+    fillTrayTipText(tipNid.szTip, sizeof(tipNid.szTip) / sizeof(tipNid.szTip[0]), app.settings.isEnglish);
     if (!Shell_NotifyIconW(NIM_MODIFY, &tipNid)) {
         registerTrayIcon(app);
     } else {
@@ -593,7 +599,7 @@ void ensureTrayIcon(AppState& app) {
     }
     NOTIFYICONDATAW mod = app.nid;
     mod.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-    fillTrayTipText(mod.szTip, sizeof(mod.szTip) / sizeof(mod.szTip[0]));
+    fillTrayTipText(mod.szTip, sizeof(mod.szTip) / sizeof(mod.szTip[0]), app.settings.isEnglish);
     if (!Shell_NotifyIconW(NIM_MODIFY, &mod)) {
         registerTrayIcon(app);
     } else {
@@ -732,6 +738,9 @@ LaunchRequest parseLaunchArguments() {
     } else if (!hasWakeMessage && count == 2 && wcscmp(args[1], L"--preview") == 0) {
         result.valid = true;
         result.arguments = L"--preview";
+    } else if (!hasWakeMessage && count == 2 && wcscmp(args[1], L"--autostart") == 0) {
+        result.valid = true;
+        result.arguments = L"--autostart";
     } else if (!hasWakeMessage && (count == 2 || count == 4) && wcscmp(args[1], L"--skill") == 0) {
         if (count == 4 && wcscmp(args[2], L"--ready-for") == 0) {
             result.startupNotifyPid = parseProcessId(args[3]);
@@ -911,6 +920,7 @@ void togglePeek(AppState& app) {
 /// WITHOUT overwriting the user's saved position.
 void recoverAfterSystemEvent(AppState& app) {
     if (!app.hwnd) return;
+    if (!app.trayIconRegistered) registerTrayIcon(app);
     double now = nowSeconds();
     app.input.resetAllState();
     app.input.registerRawInput(app.hwnd);
@@ -1028,6 +1038,7 @@ void housekeeping(AppState& app) {
     if (now < app.nextHousekeepingTime) return;
     app.nextHousekeepingTime = now + 0.5;
     if (!app.hwnd) return;
+    if (!app.trayIconRegistered) registerTrayIcon(app);
 
     if (!app.input.isRawInputRegistered && !app.inputWarningShown) {
         app.inputWarningShown = true;
@@ -1224,7 +1235,7 @@ void importDroppedFiles(AppState& app, HDROP drop) {
     }
 }
 
-static constexpr wchar_t kOfflineWorkshopVersion[] = L"20261204l";
+static constexpr wchar_t kOfflineWorkshopVersion[] = L"20261207a";
 
 static std::wstring buildWorkshopFileUrl(const std::wstring& localPath, const wchar_t* versionQuery) {
     std::wstring p = localPath;
@@ -1633,26 +1644,180 @@ void showDressingRoom(AppState& app) {
 
 void refreshSettingsWindow(AppState& app);
 
+namespace settings_ui {
+bool isWindowsDarkMode();
+void applyDwmDarkTitleBar(HWND hwnd, bool dark);
+}
+
 struct RenameDialogState {
     std::wstring value;
     bool accepted = false;
     bool done = false;
+    bool dark = false;
+    bool allowEmpty = false;
+    float scale = 1.0f;
     HWND editHwnd = nullptr;
+    HWND okBtn = nullptr;
+    HWND cancelBtn = nullptr;
+    HFONT titleFont = nullptr;
+    HFONT hintFont = nullptr;
+    HFONT bodyFont = nullptr;
+    HFONT boldFont = nullptr;
+    HBRUSH bgBrush = nullptr;
+    HBRUSH fieldBrush = nullptr;
 };
 
-static LRESULT CALLBACK RenameSkinDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    auto* st = (RenameDialogState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+static LRESULT CALLBACK renameBtnHoverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                           UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCDESTROY) {
+        RemovePropW(hwnd, L"CatCtrlHover");
+        RemoveWindowSubclass(hwnd, renameBtnHoverProc, id);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (msg == WM_MOUSEMOVE) {
+        if (!GetPropW(hwnd, L"CatCtrlHover")) {
+            SetPropW(hwnd, L"CatCtrlHover", reinterpret_cast<HANDLE>(1));
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tme);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    } else if (msg == WM_MOUSELEAVE) {
+        RemovePropW(hwnd, L"CatCtrlHover");
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static bool renameHasNonBlankText(HWND edit) {
+    if (!edit) return false;
+    wchar_t buf[128]{};
+    GetWindowTextW(edit, buf, ARRAYSIZE(buf));
+    for (const wchar_t* p = buf; *p; ++p) {
+        if (!std::iswspace(*p)) return true;
+    }
+    return false;
+}
+
+static LRESULT CALLBACK RenameDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* st = reinterpret_cast<RenameDialogState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
         case WM_NCCREATE: {
-            auto* cs = (CREATESTRUCTW*)lParam;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return TRUE;
+        }
+        case WM_ERASEBKGND:
+            if (st && st->bgBrush) {
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                FillRect(reinterpret_cast<HDC>(wParam), &rc, st->bgBrush);
+                return TRUE;
+            }
+            break;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hwnd, &ps);
+            if (st) {
+                using namespace settings_appearance;
+                const auto theme = colors(st->dark);
+                const float k = st->scale;
+                RECT client{};
+                GetClientRect(hwnd, &client);
+                fill(hdc, client, theme.canvas);
+                Gdiplus::Graphics g(hdc);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                const bool editing = GetFocus() == st->editHwnd;
+                rounded(g, 20.0f * k + 0.5f, 62.0f * k + 0.5f, 324.0f * k - 1.0f, 34.0f * k - 1.0f,
+                        8.0f * k, theme.field, editing ? theme.accent : theme.border,
+                        editing ? 1.5f * k : 1.0f);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_CTLCOLORSTATIC:
+            if (st) {
+                const auto theme = settings_appearance::colors(st->dark);
+                HDC dc = reinterpret_cast<HDC>(wParam);
+                const int cid = GetDlgCtrlID(reinterpret_cast<HWND>(lParam));
+                SetBkMode(dc, TRANSPARENT);
+                SetBkColor(dc, theme.canvas);
+                SetTextColor(dc, cid == 1003 ? theme.muted : theme.text);
+                return reinterpret_cast<LRESULT>(st->bgBrush);
+            }
+            break;
+        case WM_CTLCOLOREDIT:
+            if (st) {
+                const auto theme = settings_appearance::colors(st->dark);
+                HDC dc = reinterpret_cast<HDC>(wParam);
+                SetBkMode(dc, OPAQUE);
+                SetBkColor(dc, theme.field);
+                SetTextColor(dc, theme.text);
+                return reinterpret_cast<LRESULT>(st->fieldBrush);
+            }
+            break;
+        case WM_DRAWITEM: {
+            const auto* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+            if (!st || !item || item->CtlType != ODT_BUTTON) break;
+            using namespace settings_appearance;
+            const auto theme = colors(st->dark);
+            const float k = st->scale;
+            RECT r = item->rcItem;
+            fill(item->hDC, r, theme.canvas);
+            const bool primary = item->CtlID == IDOK;
+            const bool disabled = (item->itemState & ODS_DISABLED) != 0;
+            const bool selected = (item->itemState & ODS_SELECTED) != 0;
+            const bool focused = (item->itemState & ODS_FOCUS) != 0;
+            const bool hovered = isControlHovered(item->hwndItem);
+
+            COLORREF bg = theme.card;
+            COLORREF fg = theme.text;
+            COLORREF border = focused ? theme.accent : theme.border;
+            if (disabled) {
+                bg = primary ? theme.switchOff : theme.canvas;
+                fg = theme.muted;
+                border = theme.border;
+            } else if (primary) {
+                bg = selected ? theme.accentHover : hovered ? theme.accentHover : theme.accent;
+                fg = theme.accentText;
+                border = focused ? theme.text : bg;
+            } else {
+                bg = selected ? theme.pressed : hovered ? theme.hover : theme.card;
+                fg = theme.text;
+                border = (focused || hovered) ? theme.accent : theme.border;
+            }
+            {
+                Gdiplus::Graphics g(item->hDC);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                rounded(g, r.left + 0.75f, r.top + 0.75f, r.right - r.left - 1.5f,
+                        r.bottom - r.top - 1.5f, 8.0f * k, bg, border,
+                        focused ? 1.5f * k : 1.0f);
+            }
+            wchar_t caption[64]{};
+            GetWindowTextW(item->hwndItem, caption, ARRAYSIZE(caption));
+            r.left += static_cast<LONG>(std::lround(6 * k));
+            r.right -= static_cast<LONG>(std::lround(6 * k));
+            drawText(item->hDC, primary ? st->boldFont : st->bodyFont, caption, r, fg, DT_CENTER);
             return TRUE;
         }
         case WM_COMMAND: {
-            int id = LOWORD(wParam);
+            const int id = LOWORD(wParam);
+            const int code = HIWORD(wParam);
+            if (id == 1001 && st) {
+                if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (code == EN_CHANGE && !st->allowEmpty && st->okBtn) {
+                    const BOOL canSave = renameHasNonBlankText(st->editHwnd) ? TRUE : FALSE;
+                    if (IsWindowEnabled(st->okBtn) != canSave) {
+                        EnableWindow(st->okBtn, canSave);
+                        InvalidateRect(st->okBtn, nullptr, FALSE);
+                    }
+                }
+                return 0;
+            }
             if (id == IDOK && st) {
-                wchar_t buf[128] = {};
-                GetWindowTextW(st->editHwnd, buf, 127);
+                if (!st->allowEmpty && !renameHasNonBlankText(st->editHwnd)) return 0;
+                wchar_t buf[128]{};
+                GetWindowTextW(st->editHwnd, buf, ARRAYSIZE(buf));
                 st->value = buf;
                 st->accepted = true;
                 st->done = true;
@@ -1671,106 +1836,231 @@ static LRESULT CALLBACK RenameSkinDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LP
             if (st) { st->accepted = false; st->done = true; }
             DestroyWindow(hwnd);
             return 0;
+        case WM_DESTROY:
+            if (st) st->done = true;
+            return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-bool promptRenameSkin(AppState& app, const std::string& id) {
-    const SkinSpec* s = app.skins.find(id);
-    if (!s) return false;
-    static bool reg = false;
-    const wchar_t* clsName = L"KuroCatRenameSkinDlg";
+bool promptRenameDialog(HWND owner, bool english, const wchar_t* title, const wchar_t* prompt,
+                        const wchar_t* hint, std::wstring& value, int maxLength, bool allowEmpty) {
+    static bool registered = false;
+    constexpr const wchar_t* clsName = L"KuroCatRenameModalDlg";
     HINSTANCE inst = GetModuleHandleW(nullptr);
-    if (!reg) {
-        WNDCLASSW wc = {};
-        wc.lpfnWndProc = RenameSkinDlgProc;
+    if (!registered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = RenameDlgProc;
         wc.hInstance = inst;
         wc.lpszClassName = clsName;
-        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.hbrBackground = nullptr;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        RegisterClassW(&wc);
-        reg = true;
+        registered = RegisterClassExW(&wc) != 0;
     }
-    bool en = app.settings.isEnglish;
-    RenameDialogState st;
-    st.value = utf8ToWide(s->name);
 
-    // Layout is authored in 96-dpi design units and scaled by the system DPI. A fixed 360x150 window
-    // left less client height than the caption + button row need at 125/150/200 % scaling, so the
-    // Save/Cancel row was clipped by the bottom edge (app.manifest is PerMonitorV2).
-    HDC screenDc = GetDC(nullptr);
-    float scale = GetDeviceCaps(screenDc, LOGPIXELSY) / 96.0f;
-    ReleaseDC(nullptr, screenDc);
-    auto px = [scale](int v) { return (int)std::lround(v * scale); };
-    const int clientW = px(360), clientH = px(124);   // label + edit + button row + bottom margin
-    const DWORD dlgStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    const DWORD dlgExStyle = WS_EX_TOPMOST | WS_EX_DLGMODALFRAME;
-    RECT frame = {0, 0, clientW, clientH};
-    AdjustWindowRectEx(&frame, dlgStyle, FALSE, dlgExStyle);   // rough size; corrected below
-    int w = frame.right - frame.left, h = frame.bottom - frame.top;
-    int sx = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
-    int sy = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
+    const HMONITOR monitor = owner && IsWindow(owner)
+        ? MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST)
+        : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO monitorInfo{};
+    monitorInfo.cbSize = sizeof(monitorInfo);
+    RECT work{};
+    if (GetMonitorInfoW(monitor, &monitorInfo)) work = monitorInfo.rcWork;
+    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+
+    const float scale = std::max(0.85f, monitorDpiScale(monitor));
+    const auto px = [scale](int v) { return static_cast<int>(std::lround(v * scale)); };
+
+    RenameDialogState st;
+    st.value = value;
+    st.dark = settings_ui::isWindowsDarkMode();
+    st.allowEmpty = allowEmpty;
+    st.scale = scale;
+
+    const auto theme = settings_appearance::colors(st.dark);
+    st.bgBrush = CreateSolidBrush(theme.canvas);
+    st.fieldBrush = CreateSolidBrush(theme.field);
+    const wchar_t* face = english ? L"Segoe UI" : L"Microsoft YaHei UI";
+    const auto makeFont = [&](int size, int weight) {
+        return CreateFontW(-px(size), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_SWISS, face);
+    };
+    st.titleFont = makeFont(14, FW_SEMIBOLD);
+    st.hintFont = makeFont(12, FW_NORMAL);
+    st.bodyFont = makeFont(14, FW_NORMAL);
+    st.boldFont = makeFont(14, FW_SEMIBOLD);
+
+    const int clientW = px(364);
+    const int clientH = px(158);
+    const DWORD dlgStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    const DWORD dlgExStyle = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+    RECT frame{0, 0, clientW, clientH};
+    AdjustWindowRectEx(&frame, dlgStyle, FALSE, dlgExStyle);
+    const int roughW = frame.right - frame.left;
+    const int roughH = frame.bottom - frame.top;
+
     HWND dlg = CreateWindowExW(
-        dlgExStyle,
-        clsName,
-        en ? L"Rename Skin" : L"重命名皮肤",
-        dlgStyle,
-        sx, sy, w, h,
-        app.settingsWnd ? app.settingsWnd : app.menuOwnerHwnd,
-        nullptr, inst, &st
-    );
-    if (!dlg) return false;
+        dlgExStyle, clsName, title, dlgStyle,
+        work.left + (work.right - work.left - roughW) / 2,
+        work.top + (work.bottom - work.top - roughH) / 2,
+        roughW, roughH, owner, nullptr, inst, &st);
+    if (!dlg) {
+        if (st.bgBrush) DeleteObject(st.bgBrush);
+        if (st.fieldBrush) DeleteObject(st.fieldBrush);
+        for (HFONT f : {st.titleFont, st.hintFont, st.bodyFont, st.boldFont}) if (f) DeleteObject(f);
+        return false;
+    }
+
+    settings_ui::applyDwmDarkTitleBar(dlg, st.dark);
     {
-        // AdjustWindowRectEx ignores the monitor DPI, so the caption + frame can be taller than it
-        // assumed and eat the client area. Measure what we actually got and grow to fit.
-        RECT cr = {}, wr = {};
+        RECT cr{}, wr{};
         GetClientRect(dlg, &cr);
         GetWindowRect(dlg, &wr);
-        int addW = std::max(0, clientW - (int)cr.right), addH = std::max(0, clientH - (int)cr.bottom);
-        int ww = (wr.right - wr.left) + addW, wh = (wr.bottom - wr.top) + addH;
-        SetWindowPos(dlg, nullptr, (GetSystemMetrics(SM_CXSCREEN) - ww) / 2, (GetSystemMetrics(SM_CYSCREEN) - wh) / 2,
-                     ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
-        ShowWindow(dlg, SW_SHOWNORMAL);
+        const int addW = std::max(0, clientW - static_cast<int>(cr.right));
+        const int addH = std::max(0, clientH - static_cast<int>(cr.bottom));
+        const int ww = (wr.right - wr.left) + addW;
+        const int wh = (wr.bottom - wr.top) + addH;
+        int targetX = work.left + (work.right - work.left - ww) / 2;
+        int targetY = work.top + (work.bottom - work.top - wh) / 2;
+        if (owner && IsWindow(owner) && IsWindowVisible(owner)) {
+            RECT ownerRc{};
+            if (GetWindowRect(owner, &ownerRc)) {
+                targetX = (ownerRc.left + ownerRc.right - ww) / 2;
+                targetY = (ownerRc.top + ownerRc.bottom - wh) / 2;
+            }
+        }
+        targetX = std::clamp(targetX, static_cast<int>(work.left),
+                             static_cast<int>(std::max(work.left, work.right - ww)));
+        targetY = std::clamp(targetY, static_cast<int>(work.top),
+                             static_cast<int>(std::max(work.top, work.bottom - wh)));
+        SetWindowPos(dlg, HWND_TOP, targetX, targetY, ww, wh, SWP_NOACTIVATE);
     }
 
-    HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-    HWND lbl = CreateWindowExW(0, L"STATIC",
-        en ? L"Enter a new skin name (max 40 chars):" : L"请输入新的皮肤名称（最多 40 字）：",
-        WS_CHILD | WS_VISIBLE, px(18), px(16), px(316), px(20), dlg, nullptr, inst, nullptr);
-    st.editHwnd = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", st.value.c_str(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, px(18), px(42), px(316), px(26), dlg, (HMENU)1001, inst, nullptr);
-    HWND okBtn = CreateWindowExW(0, L"BUTTON", en ? L"Save" : L"保存",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, px(174), px(80), px(76), px(26), dlg, (HMENU)IDOK, inst, nullptr);
-    HWND cancelBtn = CreateWindowExW(0, L"BUTTON", en ? L"Cancel" : L"取消",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, px(258), px(80), px(76), px(26), dlg, (HMENU)IDCANCEL, inst, nullptr);
-    for (HWND c : {lbl, st.editHwnd, okBtn, cancelBtn}) SendMessageW(c, WM_SETFONT, (WPARAM)font, TRUE);
-    SendMessageW(st.editHwnd, EM_SETLIMITTEXT, 40, 0);
-    SendMessageW(st.editHwnd, EM_SETSEL, 0, -1);
-    SetForegroundWindow(dlg);
-    SetFocus(st.editHwnd);
+    HWND promptLbl = CreateWindowExW(0, L"STATIC", prompt, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+        px(20), px(16), px(324), px(20), dlg, reinterpret_cast<HMENU>(1002), inst, nullptr);
+    HWND hintLbl = CreateWindowExW(0, L"STATIC", hint, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS,
+        px(20), px(38), px(324), px(18), dlg, reinterpret_cast<HMENU>(1003), inst, nullptr);
+    st.editHwnd = CreateWindowExW(0, L"EDIT", st.value.c_str(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+        px(30), px(70), px(304), px(20), dlg, reinterpret_cast<HMENU>(1001), inst, nullptr);
+    st.cancelBtn = CreateWindowExW(0, L"BUTTON", english ? L"Cancel" : L"\u53D6\u6D88",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        px(166), px(112), px(84), px(30), dlg, reinterpret_cast<HMENU>(IDCANCEL), inst, nullptr);
+    st.okBtn = CreateWindowExW(0, L"BUTTON", english ? L"Save" : L"\u4FDD\u5B58",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        px(260), px(112), px(84), px(30), dlg, reinterpret_cast<HMENU>(IDOK), inst, nullptr);
 
-    MSG m;
-    while (!st.done && GetMessageW(&m, nullptr, 0, 0) > 0) {
-        if (m.message == WM_KEYDOWN && m.wParam == VK_RETURN) {
-            PostMessageW(dlg, WM_COMMAND, IDOK, 0);
-            continue;
-        }
-        if (m.message == WM_KEYDOWN && m.wParam == VK_ESCAPE) {
-            PostMessageW(dlg, WM_COMMAND, IDCANCEL, 0);
-            continue;
+    SendMessageW(promptLbl, WM_SETFONT, reinterpret_cast<WPARAM>(st.titleFont), TRUE);
+    SendMessageW(hintLbl, WM_SETFONT, reinterpret_cast<WPARAM>(st.hintFont), TRUE);
+    SendMessageW(st.editHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(st.bodyFont), TRUE);
+    SendMessageW(st.cancelBtn, WM_SETFONT, reinterpret_cast<WPARAM>(st.bodyFont), TRUE);
+    SendMessageW(st.okBtn, WM_SETFONT, reinterpret_cast<WPARAM>(st.boldFont), TRUE);
+    if (st.cancelBtn) SetWindowSubclass(st.cancelBtn, renameBtnHoverProc, 1, 0);
+    if (st.okBtn) SetWindowSubclass(st.okBtn, renameBtnHoverProc, 2, 0);
+    if (st.editHwnd) {
+        SendMessageW(st.editHwnd, EM_SETLIMITTEXT, static_cast<WPARAM>(maxLength), 0);
+        SendMessageW(st.editHwnd, EM_SETSEL, 0, -1);
+    }
+    if (!allowEmpty && st.okBtn && !renameHasNonBlankText(st.editHwnd)) {
+        EnableWindow(st.okBtn, FALSE);
+    }
+
+    const bool disabledOwner = owner && IsWindow(owner) && IsWindowEnabled(owner);
+    if (disabledOwner) EnableWindow(owner, FALSE);
+    ShowWindow(dlg, SW_SHOWNORMAL);
+    SetForegroundWindow(dlg);
+    if (st.editHwnd) {
+        SetFocus(st.editHwnd);
+        SendMessageW(st.editHwnd, EM_SETSEL, 0, -1);
+    }
+
+    MSG m{};
+    BOOL messageResult = TRUE;
+    while (!st.done && (messageResult = GetMessageW(&m, nullptr, 0, 0)) > 0) {
+        if (m.message == WM_KEYDOWN && (m.hwnd == dlg || IsChild(dlg, m.hwnd))) {
+            if (m.wParam == VK_ESCAPE) {
+                PostMessageW(dlg, WM_COMMAND, IDCANCEL, 0);
+                continue;
+            }
+            if (m.wParam == VK_RETURN) {
+                const bool onCancel = GetFocus() == st.cancelBtn;
+                PostMessageW(dlg, WM_COMMAND, onCancel ? IDCANCEL : IDOK, 0);
+                continue;
+            }
         }
         if (!IsDialogMessageW(dlg, &m)) {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
     }
-    if (!st.accepted) return false;
 
-    std::string newNameUtf8 = wideToUtf8(st.value);
+    if (IsWindow(dlg)) DestroyWindow(dlg);
+    if (disabledOwner && IsWindow(owner)) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
+    if (st.bgBrush) DeleteObject(st.bgBrush);
+    if (st.fieldBrush) DeleteObject(st.fieldBrush);
+    for (HFONT f : {st.titleFont, st.hintFont, st.bodyFont, st.boldFont}) if (f) DeleteObject(f);
+    if (messageResult == 0) PostQuitMessage(static_cast<int>(m.wParam));
+
+    if (!st.accepted) return false;
+    value = std::move(st.value);
+    return true;
+}
+
+bool promptRenamePet(AppState& app) {
+    const bool en = app.settings.isEnglish;
+    HWND owner = app.settingsWnd && IsWindow(app.settingsWnd) ? app.settingsWnd : app.menuOwnerHwnd;
+    std::wstring nextName = app.settings.petName;
+    if (!promptRenameDialog(
+            owner, en,
+            en ? L"Rename Pet" : L"\u91CD\u547D\u540D\u684C\u5BA0",
+            en ? L"Pet Name" : L"\u684C\u5BA0\u540D\u5B57",
+            en ? L"Up to 16 chars \u00B7 Leave blank for \u4E8C\u72D7; syncs CIMI on save"
+               : L"\u6700\u591A 16 \u5B57 \u00B7 \u7559\u7A7A\u6062\u590D\u300C\u4E8C\u72D7\u300D\uFF0C\u4FDD\u5B58\u540E\u540C\u6B65 CIMI \u53E3\u4EE4",
+            nextName, static_cast<int>(CatSettings::maxPetNameLength), /*allowEmpty=*/true)) {
+        return false;
+    }
+
+    if (!app.settings.setPetName(nextName)) {
+        MessageBoxW(owner, en ? L"Could not save the pet name." : L"\u684C\u5BA0\u540D\u5B57\u4FDD\u5B58\u5931\u8D25\u3002",
+                    L"Cat", MB_OK | MB_ICONWARNING);
+        return false;
+    }
+    const auto sync = cimi::syncInstalledSkillName(app.settings.petName, CatSettings::defaultPetName);
+    refreshSettingsWindow(app);
+    if (sync == cimi::SkillSync::failed) {
+        MessageBoxW(owner,
+            en ? L"The name was saved, but the installed CIMI skill description could not be updated. You can still say \u4E8C\u72D7."
+               : L"\u540D\u5B57\u5DF2\u4FDD\u5B58\uFF0CCIMI \u7684\u6280\u80FD\u63CF\u8FF0\u6682\u65F6\u672A\u80FD\u66F4\u65B0\u3002\u4ECD\u53EF\u7528\u300C\u4E8C\u72D7\u300D\u5524\u9192\u3002",
+            L"Cat", MB_OK | MB_ICONINFORMATION);
+    }
+    return true;
+}
+
+bool promptRenameSkin(AppState& app, std::string id) {
+    const SkinSpec* s = app.skins.find(id);
+    if (!s) return false;
+    const bool en = app.settings.isEnglish;
+    HWND owner = app.settingsWnd && IsWindow(app.settingsWnd) ? app.settingsWnd : app.menuOwnerHwnd;
+    std::wstring nextName = utf8ToWide(s->name);
+    if (!promptRenameDialog(
+            owner, en,
+            en ? L"Rename Skin" : L"\u91CD\u547D\u540D\u76AE\u80A4",
+            en ? L"Skin Name" : L"\u76AE\u80A4\u540D\u79F0",
+            en ? L"Up to 40 chars \u00B7 Updates the skin list right away"
+               : L"\u6700\u591A 40 \u5B57 \u00B7 \u4FDD\u5B58\u540E\u7ACB\u5373\u66F4\u65B0\u76AE\u80A4\u5217\u8868\u540D\u79F0",
+            nextName, 40, /*allowEmpty=*/false)) {
+        return false;
+    }
+
+    std::string newNameUtf8 = wideToUtf8(nextName);
     std::string newId, err;
     if (!app.skins.rename(id, newNameUtf8, newId, err)) {
-        MessageBoxW(app.menuOwnerHwnd, utf8ToWide(err).c_str(),
-                    en ? L"Rename Failed" : L"重命名失败", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+        MessageBoxW(owner, utf8ToWide(err).c_str(),
+                    en ? L"Rename Failed" : L"\u91CD\u547D\u540D\u5931\u8D25", MB_OK | MB_ICONWARNING);
         return false;
     }
     if (app.settings.customSkin == id) {
@@ -1888,7 +2178,27 @@ enum CtrlId : int {
     ID_KEY_SOUND_VALUE,
     ID_PURR_MODE,
     ID_PURR_VOLUME,
-    ID_PURR_VALUE
+    ID_PURR_VALUE,
+    ID_HEADER_TITLE,
+    ID_LBL_COAT,
+    ID_LBL_KB,
+    ID_LBL_EYE,
+    ID_LBL_ROT,
+    ID_LBL_SCALE,
+    ID_LBL_TYPING_LIMB,
+    ID_LBL_MARQUEE_MODE,
+    ID_LBL_KEY_SOUND,
+    ID_LBL_KEY_SOUND_VOL,
+    ID_LBL_PURR_MODE,
+    ID_LBL_PURR_VOL,
+    ID_LBL_PEEK_SHORTCUT,
+    ID_LBL_PET_NAME,
+    ID_LBL_PRIVACY,
+    ID_LBL_LANG,
+    ID_CHK_MOUSE_BUBBLES,
+    ID_PET_NAME_VAL,
+    ID_BTN_RENAME_PET,
+    ID_AUTOSTART_NOTE
 };
 
 std::wstring peekShortcutCaption(const AppState& app) {
@@ -2004,10 +2314,33 @@ void selectPrivacy(AppState& app, KeyboardPrivacy mode) {
     if (mode == app.settings.keyboardPrivacy) return;
     app.settings.keyboardPrivacy = mode;
     app.physics.clearKeyPresentation();
+    app.physics.clearMouseBubbles();
     app.settings.saveToRegistry();
     if (app.settingsWnd) SendMessageW(GetDlgItem(app.settingsWnd, ID_PRIVACY_COMBO), CB_SETCURSEL, static_cast<WPARAM>(mode), 0);
     app.forceRedraw = true;
     app.nextFrameTime = nowSeconds();
+}
+
+void refreshAutoStartStatus(AppState& app) {
+    const auto live = windows_startup::queryStatus(windows_startup::currentExecutablePath());
+    if (!(app.settings.launchAtStartup != live.isEffectivelyEnabled() &&
+          (app.startupStatus.status == windows_startup::Status::BlockedByPolicy ||
+           app.startupStatus.status == windows_startup::Status::Failed))) {
+        app.startupStatus = live;
+    }
+}
+
+void syncAutoStartControls(const AppState& app) {
+    if (!app.settingsWnd || !IsWindow(app.settingsWnd)) return;
+    if (HWND chk = GetDlgItem(app.settingsWnd, ID_CHK_AUTOSTART)) {
+        SendMessageW(chk, BM_SETCHECK, app.settings.launchAtStartup ? BST_CHECKED : BST_UNCHECKED, 0);
+        InvalidateRect(chk, nullptr, FALSE);
+    }
+    if (HWND note = GetDlgItem(app.settingsWnd, ID_AUTOSTART_NOTE)) {
+        const std::wstring desc = windows_startup::statusDescription(app.startupStatus, app.settings.isEnglish);
+        SetWindowTextW(note, desc.c_str());
+        InvalidateRect(note, nullptr, TRUE);
+    }
 }
 
 constexpr double toastDuration(ToastKind kind) {
@@ -2246,7 +2579,173 @@ void syncSoundSettings(HWND hwnd, const CatSettings& settings) {
     sync(ID_PURR_MODE, ID_PURR_VOLUME, ID_PURR_VALUE, settings.purrMode, settings.purrVolume);
 }
 
-void rebuildCombosAndSync(AppState& app) {
+void rebuildCombosAndSync(AppState& app, bool skipLangCombo = false);
+
+void repopulateCombo(HWND combo, std::initializer_list<const wchar_t*> options, int sel) {
+    if (!combo) return;
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    for (const wchar_t* option : options) {
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(option));
+    }
+    SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(sel), 0);
+    InvalidateRect(combo, nullptr, FALSE);
+}
+
+void refreshSettingsFonts(AppState& app) {
+    HWND hwnd = app.settingsWnd;
+    if (!hwnd || !IsWindow(hwnd)) return;
+    const float k = app.settingsScale;
+    const auto px = [k](int value) { return static_cast<int>(std::lround(value * k)); };
+    const wchar_t* face = app.settings.isEnglish ? L"Segoe UI" : L"Microsoft YaHei UI";
+    const auto makeFont = [&](int size, int weight) {
+        return CreateFontW(-px(size), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_SWISS, face);
+    };
+    HFONT newFont = makeFont(14, FW_NORMAL);
+    HFONT newBold = makeFont(14, FW_SEMIBOLD);
+    HFONT newTitle = makeFont(15, FW_SEMIBOLD);
+    HFONT newSub = makeFont(12, FW_NORMAL);
+    if (!newFont || !newBold || !newTitle || !newSub) {
+        if (newFont) DeleteObject(newFont);
+        if (newBold) DeleteObject(newBold);
+        if (newTitle) DeleteObject(newTitle);
+        if (newSub) DeleteObject(newSub);
+        return;
+    }
+    HFONT oldFont = app.settingsFont;
+    HFONT oldBold = app.settingsBoldFont;
+    HFONT oldTitle = app.settingsTitleFont;
+    HFONT oldSub = app.settingsSubFont;
+    app.settingsFont = newFont;
+    app.settingsBoldFont = newBold;
+    app.settingsTitleFont = newTitle;
+    app.settingsSubFont = newSub;
+
+    for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        const int cid = GetDlgCtrlID(child);
+        HFONT targetFont = app.settingsFont;
+        if (cid == ID_HEADER_TITLE) targetFont = app.settingsTitleFont;
+        else if (cid == ID_HEADER_SUB || cid == ID_PEEK_SHORTCUT_NOTE || cid == ID_PET_NAME_NOTE ||
+                 cid == ID_PRIVACY_NOTE || cid == ID_AUTOSTART_NOTE) {
+            targetFont = app.settingsSubFont;
+        }
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(targetFont), FALSE);
+    }
+    if (oldFont) DeleteObject(oldFont);
+    if (oldBold) DeleteObject(oldBold);
+    if (oldTitle) DeleteObject(oldTitle);
+    if (oldSub) DeleteObject(oldSub);
+}
+
+void refreshSettingsLanguage(AppState& app, bool fromLangCombo = false) {
+    HWND hwnd = app.settingsWnd;
+    if (!hwnd || !IsWindow(hwnd)) return;
+    HWND prevFocus = GetFocus();
+    const bool en = app.settings.isEnglish;
+    const auto tr = [&](const wchar_t* zh, const wchar_t* eng) -> const wchar_t* { return en ? eng : zh; };
+    const auto setText = [&](int id, const wchar_t* caption) {
+        if (HWND ctl = GetDlgItem(hwnd, id)) SetWindowTextW(ctl, caption);
+    };
+
+    app.settingsUpdating = true;
+    SetWindowTextW(hwnd, tr(L"Cat \u8BBE\u7F6E", L"Cat Settings"));
+    setText(ID_HEADER_TITLE, tr(L"Cat \u8BBE\u7F6E", L"Cat Settings"));
+    setText(ID_TAB_0, tr(L"\u5916\u89C2", L"Appearance"));
+    setText(ID_TAB_1, tr(L"\u4E92\u52A8", L"Interaction"));
+    setText(ID_TAB_2, tr(L"\u7CFB\u7EDF", L"System"));
+
+    // Tab 0
+    setText(ID_LBL_COAT, tr(L"\u732B\u54AA\u76AE\u80A4", L"Cat Skin"));
+    setText(ID_BTN_RENAME_SKIN, tr(L"\u6539\u540D\u2026", L"Rename\u2026"));
+    setText(ID_BTN_DELETE_SKIN, tr(L"\u5220\u9664", L"Delete"));
+    setText(ID_LBL_KB, tr(L"\u952E\u76D8\u914D\u8272", L"Keyboard"));
+    setText(ID_LBL_EYE, tr(L"\u77B3\u8272", L"Eye Color"));
+    setText(ID_BTN_EDIT_MODE, tr(L"\u6846\u9009\u8C03\u6574", L"Edit Box"));
+    setText(ID_CHK_OUTLINE, tr(L"\u767D\u8272\u5916\u63CF\u8FB9\uFF08\u8D34\u7EB8\u98CE\uFF09", L"White Sticker Outline"));
+    setText(ID_CHK_FLIP, tr(L"\u6C34\u5E73\u955C\u50CF\u7FFB\u8F6C", L"Flip Horizontal"));
+    setText(ID_LBL_ROT, tr(L"\u65CB\u8F6C\u89D2\u5EA6", L"Rotation"));
+    setText(ID_BTN_ROT_ZERO, tr(L"\u56DE\u6B63 0\u00B0", L"Reset 0\u00B0"));
+    setText(ID_LBL_SCALE, tr(L"\u684C\u5BA0\u5927\u5C0F", L"Scale"));
+    setText(ID_BTN_RESET_POS, tr(L"\u91CD\u7F6E\u4F4D\u7F6E", L"Reset"));
+
+    // Tab 1
+    setText(ID_LBL_TYPING_LIMB, tr(L"\u591A\u952E\u6253\u5B57\u65B9\u5F0F", L"Multi-Key Typing"));
+    int limbIdx = app.settings.footEasterEgg
+        ? (app.settings.tailEasterEgg ? 0 : 1)
+        : (app.settings.tailEasterEgg ? 2 : 3);
+    repopulateCombo(GetDlgItem(hwnd, ID_TYPING_LIMB_COMBO), {
+        tr(L"\u540E\u811A + \u5C3E\u5DF4\uFF083 \u952E\u540E\u811A / 4 \u952E\u5C3E\u5DF4\uFF09", L"Hind Foot + Tail (3-Key / 4-Key)"),
+        tr(L"\u4EC5\u540E\u811A\u6253\u5B57", L"3rd Hind Foot Only"),
+        tr(L"\u4EC5\u5C3E\u5DF4\u6253\u5B57", L"Tail Typing Only"),
+        tr(L"\u4EC5\u4E24\u53EA\u524D\u722A\u6253\u5B57", L"Two Front Paws Only")
+    }, limbIdx);
+    setText(ID_CHK_MARQUEE, tr(L"\u952E\u76D8\u8DD1\u9A6C\u706F\u6D41\u5149", L"Keyboard RGB Marquee"));
+    setText(ID_LBL_MARQUEE_MODE, tr(L"\u8DD1\u9A6C\u706F\u6A21\u5F0F", L"Marquee Mode"));
+    repopulateCombo(GetDlgItem(hwnd, ID_MARQUEE_MODE), {
+        tr(L"\u5FAA\u73AF\u64AD\u653E\u5168\u90E8\uFF08\u81EA\u52A8\u8F6E\u6362\uFF09", L"Cycle All (Auto-Rotate)"),
+        tr(L"\u5355\u5411\u626B\u63CF\uFF08\u5DE6 \u2192 \u53F3\uFF0C\u539F\u7248\uFF09", L"Single Sweep (Left \u2192 Right)"),
+        tr(L"\u5FAA\u73AF\u73AF\u7ED5\uFF08\u65E0\u7F1D\u8854\u63A5\uFF09", L"Loop Wrap (Seamless)"),
+        tr(L"\u6D9F\u6F2A\u6269\u6563\uFF08\u4E2D\u5FC3\u5411\u4E24\u4FA7\uFF09", L"Ripple (Centre \u2192 Edges)")
+    }, (static_cast<int>(app.settings.marqueeMode) + 1) % 4);
+    setText(ID_CHK_LEVEL_KEYBOARD, tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard"));
+    setText(ID_CHK_ALWAYS_HUNT, tr(L"\u59CB\u7EC8\u4FDD\u6301\u72E9\u730E\u59FF\u6001", L"Always Stay in Hunting Pose"));
+    setText(ID_LBL_KEY_SOUND, tr(L"\u952E\u76D8\u97F3\u6548", L"Keyboard Sound"));
+    repopulateCombo(GetDlgItem(hwnd, ID_KEY_SOUND), {
+        tr(L"\u5173\u95ED", L"Off"),
+        tr(L"\u7EA2\u8F74\uFF08\u7EBF\u6027 \u00B7 \u6C89\u7A33\uFF09", L"Linear (Red Switch)"),
+        tr(L"\u8336\u8F74\uFF08\u6BB5\u843D \u00B7 \u6E29\u6DA6\uFF09", L"Tactile (Brown Switch)"),
+        tr(L"\u9752\u8F74\uFF08\u6E05\u8106 \u00B7 \u5494\u54D2\uFF09", L"Clicky (Blue Switch)"),
+        tr(L"\u9EBB\u5C06\u97F3\uFF08\u539A\u6DA6 \u00B7 \u54AF\u54D2\uFF09", L"Mahjong (Marbly Thock)")
+    }, app.settings.keySoundProfile);
+    setText(ID_LBL_KEY_SOUND_VOL, tr(L"\u97F3\u6548\u97F3\u91CF", L"Sound Volume"));
+    setText(ID_LBL_PURR_MODE, tr(L"\u547C\u565C\u58F0", L"Cat Purring"));
+    repopulateCombo(GetDlgItem(hwnd, ID_PURR_MODE), {
+        tr(L"\u5173\u95ED", L"Off"),
+        tr(L"\u6478\u5934\u4E0E\u7761\u89C9", L"Pet & Sleep"),
+        tr(L"\u5E38\u9A7B\u767D\u566A\u97F3\uFF08\u751F\u6C14\uFF0F\u7729\u6655\u505C\u6B62\uFF09", L"Always White Noise")
+    }, app.settings.purrMode);
+    setText(ID_LBL_PURR_VOL, tr(L"\u547C\u565C\u97F3\u91CF", L"Purr Volume"));
+    setText(ID_LBL_PEEK_SHORTCUT, tr(L"\u9690\u85CF\u6A21\u5F0F\u5FEB\u6377\u952E", L"Hide Mode Shortcut"));
+    setText(ID_PEEK_SHORTCUT_RESET, tr(L"\u6062\u590D\u9ED8\u8BA4", L"Reset"));
+    setText(ID_LBL_PET_NAME, tr(L"\u684C\u5BA0\u540D\u5B57", L"Pet Name"));
+    setText(ID_BTN_RENAME_PET, tr(L"\u6539\u540D\u2026", L"Rename\u2026"));
+    setText(ID_PET_NAME_NOTE, tr(L"\u5728 CIMI \u547C\u53EB\u81EA\u5B9A\u4E49\u540D\u5B57\u6216\u300C\u4E8C\u72D7\u300D\uFF0C\u684C\u5BA0\u90FD\u4F1A\u51FA\u73B0\u3002",
+                                 L"Say your custom name or \u4E8C\u72D7 in CIMI to wake Cat."));
+    setText(ID_LBL_PRIVACY, tr(L"\u9632\u7AA5\u6A21\u5F0F", L"Privacy Mode"));
+    repopulateCombo(GetDlgItem(hwnd, ID_PRIVACY_COMBO), {
+        tr(L"\u5173\u95ED\uFF1A\u6B63\u5E38\u663E\u793A\u6309\u952E", L"Off: Show actual keys"),
+        tr(L"\u4F4E\uFF1A\u9690\u85CF\u6309\u952E\u5B57\u7B26", L"Low: Hide key labels"),
+        tr(L"\u9AD8\uFF1A\u663E\u793A\u6A21\u62DF\u6309\u952E", L"High: Simulate keys")
+    }, static_cast<int>(app.settings.keyboardPrivacy));
+    setText(ID_CHK_MOUSE_BUBBLES, tr(L"\u663E\u793A\u9F20\u6807\u6309\u952E\u6C14\u6CE1", L"Show Mouse Click Bubbles"));
+    setText(ID_PRIVACY_NOTE, tr(L"Cat \u5728\u672C\u673A\u8FD0\u884C\uFF0C\u65E0\u9700\u8054\u7F51\uFF0C\u4E5F\u4E0D\u4F1A\u4FDD\u5B58\u4F60\u7684\u8F93\u5165\u5185\u5BB9\u3002",
+                                L"Cat works offline on this device and never saves what you type."));
+
+    // Tab 2
+    setText(ID_CHK_TOPMOST, tr(L"\u5168\u5C4F\u5E94\u7528\u4E0A\u65B9\u7F6E\u9876\u663E\u793A", L"Always On Top"));
+    setText(ID_CHK_AUTOHIDE_FS, tr(L"\u5168\u5C4F\u5E94\u7528\u65F6\u81EA\u52A8\u9690\u85CF", L"Auto-Hide in Fullscreen"));
+    setText(ID_CHK_CLICKTHROUGH, tr(L"\u5B8C\u5168\u9F20\u6807\u7A7F\u900F\uFF08\u6309\u4F4F Alt \u62D6\u52A8\uFF09", L"Full Click-Through (Alt)"));
+    setText(ID_CHK_AUTO_HEADPHONES, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u6234\u8033\u673A", L"Meeting Headphones"));
+    setText(ID_CHK_MEETING_TUCK, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u9690\u85CF\u684C\u5BA0", L"Auto-Hide Pet During Meetings"));
+    setText(ID_CHK_MEETING_MUTE, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u5173\u95ED\u97F3\u6548", L"Mute Cat Sounds During Meetings"));
+    setText(ID_CHK_HOURLY, tr(L"\u6574\u70B9\u732B\u5934\u62A5\u65F6", L"Hourly Announcement"));
+    setText(ID_CHK_GREETING, tr(L"\u795D\u798F\u8BED\u732B\u5934\u64AD\u62A5", L"Cat Greetings"));
+    setText(ID_CHK_AUTOSTART, tr(L"\u5F00\u673A\u81EA\u52A8\u542F\u52A8", L"Launch at Windows Sign-In"));
+    setText(ID_LBL_LANG, tr(L"\u8BED\u8A00 / Language", L"Language"));
+
+    refreshSettingsFonts(app);
+    rebuildCombosAndSync(app, fromLangCombo);
+    app.settingsUpdating = false;
+    app.forceRedraw = true;
+    app.nextFrameTime = 0.0;
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    if (prevFocus && IsWindow(prevFocus) && IsWindowVisible(prevFocus) && GetFocus() != prevFocus) {
+        SetFocus(prevFocus);
+    }
+}
+
+void rebuildCombosAndSync(AppState& app, bool skipLangCombo) {
     HWND hwnd = app.settingsWnd;
     if (!hwnd) return;
     app.settingsUpdating = true;
@@ -2365,14 +2864,26 @@ void rebuildCombosAndSync(AppState& app) {
     setChk(ID_CHK_CLICKTHROUGH, app.settings.fullClickThrough);
     setChk(ID_CHK_GREETING, app.settings.dailyGreetingEnabled);
     setChk(ID_CHK_HOURLY, app.settings.hourlyAnnouncement);
+    setChk(ID_CHK_MOUSE_BUBBLES, app.settings.showMouseClickBubbles);
+    if (HWND nameVal = GetDlgItem(hwnd, ID_PET_NAME_VAL)) {
+        SetWindowTextW(nameVal, app.settings.petName.c_str());
+        InvalidateRect(nameVal, nullptr, FALSE);
+    }
     SendMessageW(GetDlgItem(hwnd, ID_PRIVACY_COMBO), CB_SETCURSEL, (WPARAM)app.settings.keyboardPrivacy, 0);
     syncPeekShortcutControls(app);
+    syncAutoStartControls(app);
 
     int limbIdx = app.settings.footEasterEgg
         ? (app.settings.tailEasterEgg ? 0 : 1)
         : (app.settings.tailEasterEgg ? 2 : 3);
     SendMessageW(GetDlgItem(hwnd, ID_TYPING_LIMB_COMBO), CB_SETCURSEL, (WPARAM)limbIdx, 0);
-    SendMessageW(GetDlgItem(hwnd, ID_LANG_COMBO), CB_SETCURSEL, (WPARAM)(app.settings.isEnglish ? 1 : 0), 0);
+    if (!skipLangCombo) {
+        HWND langCb = GetDlgItem(hwnd, ID_LANG_COMBO);
+        const WPARAM targetLang = static_cast<WPARAM>(app.settings.isEnglish ? 1 : 0);
+        if (langCb && SendMessageW(langCb, CB_GETCURSEL, 0, 0) != static_cast<LRESULT>(targetLang)) {
+            SendMessageW(langCb, CB_SETCURSEL, targetLang, 0);
+        }
+    }
 
     if (HWND hDir = GetDlgItem(hwnd, ID_SKINS_DIR_PATH)) {
         SetWindowTextW(hDir, SkinLibrary::dir().c_str());
@@ -2496,7 +3007,7 @@ void switchSettingsTab(AppState& app, int tab) {
         GetClientRect(app.settingsWnd, &client);
         GetWindowRect(app.settingsWnd, &bounds);
         const int pageHeight = app.settingsTab == 1 ? settings_appearance::height
-            : app.settingsTab == 2 ? settings_appearance::systemHeight : 484;
+            : app.settingsTab == 2 ? settings_appearance::systemHeight : settings_appearance::appearanceHeight;
         const int desiredClientW = static_cast<int>(std::lround(settings_appearance::width * app.settingsScale));
         const int desiredClientH = static_cast<int>(std::lround(pageHeight * app.settingsScale));
         const int desiredWidth = bounds.right - bounds.left + desiredClientW - (client.right - client.left);
@@ -2524,10 +3035,22 @@ LRESULT CALLBACK settingsControlPaintProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     const auto* app = reinterpret_cast<const AppState*>(context);
     const auto kind = static_cast<settings_appearance::Control>(id);
     if (msg == WM_NCDESTROY) {
+        RemovePropW(hwnd, L"CatCtrlHover");
         RemoveWindowSubclass(hwnd, settingsControlPaintProc, id);
         return DefSubclassProc(hwnd, msg, wp, lp);
     }
-    if (kind != settings_appearance::Control::Edit) {
+    if (msg == WM_MOUSEMOVE) {
+        if (!GetPropW(hwnd, L"CatCtrlHover")) {
+            SetPropW(hwnd, L"CatCtrlHover", reinterpret_cast<HANDLE>(1));
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tme);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    } else if (msg == WM_MOUSELEAVE) {
+        RemovePropW(hwnd, L"CatCtrlHover");
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    if (kind != settings_appearance::Control::Edit && kind != settings_appearance::Control::HoverOnly) {
         if (msg == WM_ERASEBKGND) return TRUE;
         if (msg == WM_PAINT || msg == WM_PRINTCLIENT) {
             PAINTSTRUCT paint{};
@@ -2538,9 +3061,15 @@ LRESULT CALLBACK settingsControlPaintProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         }
     }
     const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
-    if (kind == settings_appearance::Control::Trackbar &&
-        (msg == TBM_SETPOS || msg == TBM_SETRANGEMIN || msg == TBM_SETRANGEMAX))
-        InvalidateRect(hwnd, nullptr, FALSE);
+    if (!IsWindow(hwnd)) return result;
+    if (kind == settings_appearance::Control::Trackbar) {
+        if ((msg == WM_MOUSEMOVE && GetCapture() == hwnd) ||
+            msg == TBM_SETPOS || msg == TBM_SETRANGEMIN || msg == TBM_SETRANGEMAX ||
+            msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_KEYDOWN || msg == WM_KEYUP) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+            UpdateWindow(hwnd);
+        }
+    }
     switch (msg) {
         case WM_SETFOCUS:
         case WM_KILLFOCUS:
@@ -2582,20 +3111,22 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 return TRUE;
             }
             break;
+        case WM_NOTIFY:
+            if (const auto* nm = reinterpret_cast<const NMHDR*>(lParam); nm && nm->code == NM_CUSTOMDRAW) {
+                using namespace settings_ui;
+                const UINT_PTR cid = nm->idFrom;
+                if (cid == ID_ROT_SCROLL || cid == ID_SCALE_SCROLL ||
+                    cid == ID_KEY_SOUND_VOLUME || cid == ID_PURR_VOLUME) {
+                    return CDRF_SKIPDEFAULT;
+                }
+            }
+            break;
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC hdc = BeginPaint(hwnd, &ps);
             if (app) {
-                using namespace settings_appearance;
                 Gdiplus::Graphics g(hdc);
-                const float k = app->settingsScale;
-                drawPage(g, app->settingsDark, app->settingsTab, k);
-                if (app->settingsTab == 1) {
-                    const auto theme = colors(app->settingsDark);
-                    const bool editing = GetFocus() == GetDlgItem(hwnd, settings_ui::ID_PET_NAME);
-                    rounded(g, fieldLeft * k + 0.5f, petNameRowY * k + 0.5f, 242 * k - 1, 30 * k - 1, 8 * k,
-                            theme.field, editing ? theme.accent : theme.border, editing ? 1.5f * k : 1.0f);
-                }
+                settings_appearance::drawPage(g, app->settingsDark, app->settingsTab, app->settingsScale);
             }
             EndPaint(hwnd, &ps);
             return 0;
@@ -2611,8 +3142,12 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 const HWND ctl = reinterpret_cast<HWND>(lParam);
                 const int cid = ctl ? GetDlgCtrlID(ctl) : 0;
                 const bool muted = cid == ID_HEADER_SUB || cid == ID_PET_NAME_NOTE || cid == ID_PEEK_SHORTCUT_NOTE
-                    || cid == ID_PRIVACY_NOTE || cid == ID_SCALE_VAL || cid == ID_ROT_VAL
+                    || cid == ID_PRIVACY_NOTE || cid == ID_AUTOSTART_NOTE || cid == ID_SCALE_VAL || cid == ID_ROT_VAL
                     || cid == ID_KEY_SOUND_VALUE || cid == ID_PURR_VALUE;
+                const bool warnAutoStart = cid == ID_AUTOSTART_NOTE &&
+                    (app->startupStatus.status == windows_startup::Status::BlockedByPolicy ||
+                     app->startupStatus.status == windows_startup::Status::DisabledByTaskManager ||
+                     app->startupStatus.status == windows_startup::Status::Failed);
                 RECT rc{};
                 if (ctl) GetWindowRect(ctl, &rc);
                 MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&rc), 2);
@@ -2621,14 +3156,14 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 const COLORREF background = field ? theme.field : header ? theme.canvas : theme.card;
                 SetBkMode(dc, field ? OPAQUE : TRANSPARENT);
                 SetBkColor(dc, background);
-                SetTextColor(dc, muted ? theme.muted : theme.text);
+                SetTextColor(dc, warnAutoStart ? theme.danger : muted ? theme.muted : theme.text);
                 SetDCBrushColor(dc, background);
                 return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
             }
             break;
         case WM_MEASUREITEM:
             if (auto* item = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam); item && app && item->CtlType == ODT_COMBOBOX) {
-                item->itemHeight = static_cast<UINT>(std::lround(24 * app->settingsScale));
+                item->itemHeight = static_cast<UINT>(std::lround(26 * app->settingsScale));
                 return TRUE;
             }
             break;
@@ -2648,6 +3183,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     app->keySound.configurePurr(settings.purrMode, settings.purrVolume);
                 }
                 InvalidateRect(slider, nullptr, FALSE);
+                UpdateWindow(slider);
                 HWND value = GetDlgItem(hwnd, id == ID_KEY_SOUND_VOLUME ? ID_KEY_SOUND_VALUE : ID_PURR_VALUE);
                 SetWindowTextW(value, (std::to_wstring(pos) + L"%").c_str());
                 if (LOWORD(wParam) != TB_THUMBTRACK) settings.saveToRegistry();
@@ -2660,6 +3196,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             if (id != ID_SCALE_SCROLL && id != ID_ROT_SCROLL) return 0;
             // The native update region only covers the native knob, not our larger one.
             InvalidateRect(slider, nullptr, FALSE);
+            UpdateWindow(slider);
             int pos = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
             if (id == settings_ui::ID_SCALE_SCROLL) {
                 app->settings.scale = static_cast<float>(pos) / 100.0f;
@@ -2702,12 +3239,12 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 if (highlight) {
                     Gdiplus::Graphics g(item->hDC);
                     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-                    rounded(g, r.left + 3 * k, r.top + 1 * k, r.right - r.left - 6 * k,
-                            r.bottom - r.top - 2 * k, 6 * k, theme.accent);
+                    rounded(g, r.left + 4 * k, r.top + 1.5f * k, r.right - r.left - 8 * k,
+                            r.bottom - r.top - 3 * k, 6 * k, theme.accent);
                 }
                 const auto text = comboCaption(item->hwndItem, static_cast<LRESULT>(static_cast<int>(item->itemID)));
                 r.left += std::lround(12 * k);
-                r.right -= std::lround(7 * k);
+                r.right -= std::lround(8 * k);
                 drawText(item->hDC, app->settingsFont, text.c_str(), r, highlight ? theme.accentText : theme.text, DT_LEFT);
                 return TRUE;
             }
@@ -2716,26 +3253,49 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             const auto id = static_cast<int>(item->CtlID);
             const bool tab = id >= ID_TAB_0 && id <= ID_TAB_2;
             const bool currentTab = tab && id - ID_TAB_0 == app->settingsTab;
-            const bool primary = id == ID_SAVE_PET_NAME;
+            const bool destructive = id == ID_BTN_DELETE_SKIN;
             const bool disabled = (item->itemState & ODS_DISABLED) != 0;
+            const bool hovered = isControlHovered(item->hwndItem);
             fill(item->hDC, r, tab ? theme.group : theme.card);
 
-            const COLORREF bg = disabled ? theme.canvas : primary ? theme.accent
-                : selected ? theme.hover : currentTab ? theme.card : theme.field;
-            const COLORREF fg = disabled || (tab && !currentTab) ? theme.muted
-                : primary ? theme.accentText : theme.text;
-            const COLORREF outline = focused && !disabled ? theme.accent : theme.border;
-            if (!tab || currentTab || focused || selected) {
+            COLORREF bg = theme.field;
+            COLORREF fg = theme.text;
+            COLORREF outline = focused && !disabled ? theme.accent : theme.border;
+            if (disabled) {
+                bg = theme.canvas;
+                fg = theme.muted;
+                outline = theme.border;
+            } else if (tab) {
+                if (currentTab) {
+                    bg = theme.card;
+                    fg = theme.text;
+                    outline = focused ? theme.accent : theme.border;
+                } else {
+                    bg = selected ? theme.pressed : hovered ? theme.hover : theme.group;
+                    fg = hovered || selected ? theme.text : theme.muted;
+                    outline = focused ? theme.accent : CLR_INVALID;
+                }
+            } else if (destructive) {
+                bg = selected ? theme.dangerHover : hovered ? theme.dangerHover : theme.field;
+                fg = (selected || hovered) ? theme.danger : theme.text;
+                outline = (selected || hovered || focused) ? theme.danger : theme.border;
+            } else {
+                bg = selected ? theme.pressed : hovered ? theme.hover : theme.field;
+                fg = theme.text;
+                outline = (focused || hovered || selected) ? theme.accent : theme.border;
+            }
+            if (!tab || currentTab || focused || selected || hovered) {
                 Gdiplus::Graphics g(item->hDC);
                 g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
                 rounded(g, r.left + 0.75f, r.top + 0.75f, r.right - r.left - 1.5f,
-                        r.bottom - r.top - 1.5f, 8 * k, bg, outline, focused ? 1.5f * k : 1.0f);
+                        r.bottom - r.top - 1.5f, (tab ? 7.5f : 8.0f) * k, bg, outline,
+                        focused ? 1.5f * k : 1.0f);
             }
             wchar_t caption[160]{};
             GetWindowTextW(item->hwndItem, caption, ARRAYSIZE(caption));
             r.left += std::lround(5 * k);
             r.right -= std::lround(5 * k);
-            drawText(item->hDC, primary || currentTab ? app->settingsBoldFont : app->settingsFont,
+            drawText(item->hDC, currentTab ? app->settingsBoldFont : app->settingsFont,
                      caption, r, fg, DT_CENTER);
             return TRUE;
         }
@@ -2804,8 +3364,9 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         kuro_i18n::currentLanguage() = newEn ? kuro_i18n::LANG_EN : kuro_i18n::LANG_ZH;
                         app->settings.saveToRegistry();
                         updateTrayTip(*app);
-                        DestroyWindow(hwnd);
-                        showSettingsWindow(*app);
+                        // Refresh every label and control in-place without destroying the window
+                        // inside COMBOBOX's CBN_SELCHANGE notification stack.
+                        refreshSettingsLanguage(*app, true);
                     }
                 }
                 return 0;
@@ -2950,25 +3511,34 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         app->settings.hourlyAnnouncement = isChk(id);
                         app->settings.saveToRegistry();
                         break;
-                    case ID_SAVE_PET_NAME: {
-                        wchar_t name[CatSettings::maxPetNameLength + 1]{};
-                        GetDlgItemTextW(hwnd, ID_PET_NAME, name, ARRAYSIZE(name));
-                        if (app->settings.setPetName(name)) {
-                            SetDlgItemTextW(hwnd, ID_PET_NAME, app->settings.petName.c_str());
-                            const auto sync = cimi::syncInstalledSkillName(app->settings.petName, CatSettings::defaultPetName);
-                            if (sync == cimi::SkillSync::failed) {
-                                MessageBoxW(hwnd,
-                                    app->settings.isEnglish
-                                        ? L"The name was saved, but the installed CIMI skill description could not be updated. You can still say 二狗."
-                                        : L"名字已保存，CIMI 的技能描述暂时未能更新。仍可用「二狗」唤醒。",
-                                    L"Cat", MB_OK | MB_ICONINFORMATION);
-                            }
-                        } else {
-                            MessageBoxW(hwnd, app->settings.isEnglish ? L"Could not save the pet name." : L"桌宠名字保存失败。",
-                                        L"Cat", MB_OK | MB_ICONWARNING);
+                    case ID_CHK_MOUSE_BUBBLES:
+                        app->settings.showMouseClickBubbles = isChk(id);
+                        if (!app->settings.showMouseClickBubbles) {
+                            app->physics.clearMouseBubbles();
                         }
+                        app->settings.saveToRegistry();
+                        app->forceRedraw = true;
+                        app->nextFrameTime = 0.0;
+                        break;
+                    case ID_CHK_AUTOSTART: {
+                        const bool want = isChk(id);
+                        const auto path = windows_startup::currentExecutablePath();
+                        const windows_startup::RegistryBackend registry;
+                        const LONG saved = registry.writePreference(want);
+                        if (saved == ERROR_SUCCESS) {
+                            app->settings.launchAtStartup = want;
+                            app->startupStatus = windows_startup::applyPreference(want, path, registry);
+                        } else {
+                            const auto live = windows_startup::queryStatus(path, registry);
+                            app->startupStatus = {windows_startup::Status::Failed,
+                                static_cast<DWORD>(saved), live.actualEnabled};
+                        }
+                        settings_ui::syncAutoStartControls(*app);
                         break;
                     }
+                    case ID_BTN_RENAME_PET:
+                        promptRenamePet(*app);
+                        break;
                     case ID_PEEK_SHORTCUT:
                         app->recordingPeekHotkey = !app->recordingPeekHotkey;
                         if (app->recordingPeekHotkey) SetFocus(GetDlgItem(hwnd, ID_PEEK_SHORTCUT));
@@ -2983,7 +3553,14 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         }
         case WM_ACTIVATE:
-            if (app && LOWORD(wParam) == WA_INACTIVE) settings_ui::cancelPeekShortcutRecording(*app);
+            if (app) {
+                if (LOWORD(wParam) == WA_INACTIVE) {
+                    settings_ui::cancelPeekShortcutRecording(*app);
+                } else {
+                    settings_ui::refreshAutoStartStatus(*app);
+                    settings_ui::syncAutoStartControls(*app);
+                }
+            }
             break;
         case WM_SYSCOMMAND:
             if (app && app->recordingPeekHotkey && (wParam & 0xfff0) == SC_KEYMENU) return 0;
@@ -3010,6 +3587,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
 void showSettingsWindow(AppState& app) {
     if (app.settingsWnd && IsWindow(app.settingsWnd)) {
+        settings_ui::refreshAutoStartStatus(app);
         refreshSettingsWindow(app);
         ShowWindow(app.settingsWnd, SW_SHOWNORMAL);
         SetForegroundWindow(app.settingsWnd);
@@ -3053,23 +3631,26 @@ void showSettingsWindow(AppState& app) {
     app.settingsScale = k;
     const auto px = [k](int value) { return static_cast<int>(std::lround(value * k)); };
 
+    settings_ui::refreshAutoStartStatus(app);
+
     app.settingsDark = isWindowsDarkMode();
     app.settingsBgBrush = CreateSolidBrush(colors(app.settingsDark).canvas);
+    const wchar_t* face = app.settings.isEnglish ? L"Segoe UI" : L"Microsoft YaHei UI";
     const auto font = [&](int size, int weight) {
         return CreateFontW(-px(size), 0, 0, 0, weight, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            DEFAULT_PITCH | FF_SWISS, face);
     };
     app.settingsFont = font(14, FW_NORMAL);
     app.settingsBoldFont = font(14, FW_SEMIBOLD);
-    app.settingsTitleFont = font(18, FW_SEMIBOLD);
+    app.settingsTitleFont = font(15, FW_SEMIBOLD);
     app.settingsSubFont = font(12, FW_NORMAL);
 
     const auto tr = [&](const wchar_t* zh, const wchar_t* en) { return app.settings.isEnglish ? en : zh; };
     const int winW = px(width) + frameW;
     const int winH = px(height) + frameH;
     HWND win = CreateWindowExW(WS_EX_CONTROLPARENT, SETTINGS_WINDOW_CLASS,
-        tr(L"Cat 设置", L"Cat Settings"), style, work.left + (workW - winW) / 2,
+        tr(L"Cat \u8BBE\u7F6E", L"Cat Settings"), style, work.left + (workW - winW) / 2,
         work.top + (workH - winH) / 2, winW, winH, nullptr, nullptr, inst, nullptr);
     if (!win) {
         for (auto* handle : { &app.settingsFont, &app.settingsBoldFont, &app.settingsTitleFont, &app.settingsSubFont }) {
@@ -3095,18 +3676,22 @@ void showSettingsWindow(AppState& app) {
         }
         return control;
     };
-    const auto label = [&](int page, const wchar_t* caption, int y) {
-        add(page, L"STATIC", caption, SS_LEFT | SS_NOPREFIX, rowLeft, y + 6, fieldLeft - rowLeft - 12, 23);
-    };
-    const auto note = [&](int page, const wchar_t* caption, int y, int id) {
-        add(page, L"STATIC", caption, SS_LEFT | SS_NOPREFIX, rowLeft, y, rowRight - rowLeft, 30, id, app.settingsSubFont);
-    };
-    const auto button = [&](int page, const wchar_t* caption, int x, int y, int w, int id) {
-        return add(page, L"BUTTON", caption, BS_OWNERDRAW | WS_TABSTOP, x, y, w, 30, id);
-    };
     const auto skinControl = [&](HWND control, Control type) {
         if (control) SetWindowSubclass(control, settingsControlPaintProc, static_cast<UINT_PTR>(type),
                                        reinterpret_cast<DWORD_PTR>(&app));
+    };
+    const auto label = [&](int page, const wchar_t* caption, int y, int id = 0, int rowH = 30) {
+        add(page, L"STATIC", caption, SS_LEFT | SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS,
+            rowLeft, y, fieldLeft - rowLeft - 12, rowH, id);
+    };
+    const auto note = [&](int page, const wchar_t* caption, int y, int id, int h = 18) {
+        add(page, L"STATIC", caption, SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS,
+            rowLeft, y, rowRight - rowLeft, h, id, app.settingsSubFont);
+    };
+    const auto button = [&](int page, const wchar_t* caption, int x, int y, int w, int id, int h = 30) {
+        const HWND control = add(page, L"BUTTON", caption, BS_OWNERDRAW | WS_TABSTOP, x, y, w, h, id);
+        skinControl(control, Control::HoverOnly);
+        return control;
     };
     const auto combo = [&](int page, int y, int w, int id, std::initializer_list<const wchar_t*> options = {}) {
         const auto control = add(page, L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
@@ -3114,129 +3699,146 @@ void showSettingsWindow(AppState& app) {
         if (control) {
             skinControl(control, Control::Combo);
             SendMessageW(control, CB_SETITEMHEIGHT, 0, px(26));
-            SendMessageW(control, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), px(26));
+            SendMessageW(control, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), px(24));
             for (const wchar_t* caption : options) SendMessageW(control, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(caption));
         }
         return control;
     };
-    const auto toggle = [&](int page, const wchar_t* caption, int y, int id) {
+    const auto toggle = [&](int page, const wchar_t* caption, int y, int id, int h = 30) {
         const auto control = add(page, L"BUTTON", caption, BS_AUTOCHECKBOX | WS_TABSTOP,
-                                 rowLeft, y, rowRight - rowLeft, 31, id);
+                                 rowLeft, y, rowRight - rowLeft, h, id);
         skinControl(control, Control::Switch);
     };
     const auto slider = [&](const wchar_t* caption, int y, int id, int valId, int buttonId,
-                            int lower, int upper, const wchar_t* buttonText) {
-        label(0, caption, y);
+                            int lower, int upper, const wchar_t* buttonText, int labelId = 0) {
+        label(0, caption, y, labelId, 30);
         const HWND track = add(0, TRACKBAR_CLASSW, L"", TBS_NOTICKS | WS_TABSTOP,
-                               fieldLeft, y, 194, 30, id);
+                               fieldLeft, y, 188, 30, id);
         skinControl(track, Control::Trackbar);
         SendMessageW(track, TBM_SETRANGEMIN, FALSE, lower);
         SendMessageW(track, TBM_SETRANGEMAX, TRUE, upper);
         SendMessageW(track, TBM_SETLINESIZE, 0, id == ID_SCALE_SCROLL ? 2 : 1);
         SendMessageW(track, TBM_SETPAGESIZE, 0, id == ID_SCALE_SCROLL ? 10 : 15);
-        const HWND value = add(0, L"STATIC", L"", SS_RIGHT | SS_NOPREFIX, 378, y + 4, 42, 23, valId);
+        const HWND value = add(0, L"STATIC", L"", SS_RIGHT | SS_NOPREFIX, 400, y + 4, 46, 22, valId);
         skinControl(value, Control::SliderValue);
-        button(0, buttonText, 427, y, rowRight - 427, buttonId);
+        button(0, buttonText, 454, y, rowRight - 454, buttonId, 30);
     };
-
-    const auto audioSlider = [&](const wchar_t* caption, int y, int id, int valueId) {
-        label(1, caption, y);
+    const auto audioSlider = [&](const wchar_t* caption, int y, int id, int valueId, int labelId = 0) {
+        label(1, caption, y, labelId, 26);
         const HWND track = add(1, TRACKBAR_CLASSW, L"", TBS_NOTICKS | WS_TABSTOP,
-                               fieldLeft, y, rowRight - fieldLeft - 58, 28, id);
+                               fieldLeft, y, 282, 26, id);
         skinControl(track, Control::Trackbar);
         SendMessageW(track, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
         SendMessageW(track, TBM_SETLINESIZE, 0, 1);
         SendMessageW(track, TBM_SETPAGESIZE, 0, 10);
         const HWND value = add(1, L"STATIC", L"", SS_RIGHT | SS_NOPREFIX,
-                               rowRight - 52, y + 4, 46, 22, valueId);
+                               496, y + 2, 48, 22, valueId);
         skinControl(value, Control::SliderValue);
     };
 
-    add(-1, L"STATIC", tr(L"Cat 设置", L"Cat Settings"), SS_LEFT, margin, 20, width - 2 * margin, 25, 0, app.settingsTitleFont);
-    add(-1, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, margin, 47, width - 2 * margin, 18,
-        ID_HEADER_SUB, app.settingsSubFont);
+    // Compact Apple-HIG header
+    add(-1, L"STATIC", tr(L"Cat \u8BBE\u7F6E", L"Cat Settings"), SS_LEFT | SS_NOPREFIX,
+        margin, 14, width - 2 * margin, 21, ID_HEADER_TITLE, app.settingsTitleFont);
+    add(-1, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX,
+        margin, 36, width - 2 * margin, 16, ID_HEADER_SUB, app.settingsSubFont);
 
-    const int tabWidth = (width - 2 * margin - 8) / 3;
-    const wchar_t* tabs[] = { tr(L"外观", L"Appearance"), tr(L"互动", L"Interaction"), tr(L"系统", L"System") };
+    const int tabWidth = (width - 2 * margin - 6) / 3;
+    const wchar_t* tabs[] = { tr(L"\u5916\u89C2", L"Appearance"), tr(L"\u4E92\u52A8", L"Interaction"), tr(L"\u7CFB\u7EDF", L"System") };
     for (int tab = 0; tab < 3; ++tab)
-        button(-1, tabs[tab], margin + 4 + tab * tabWidth, tabTop + 3, tabWidth, ID_TAB_0 + tab);
+        button(-1, tabs[tab], margin + 3 + tab * tabWidth, tabTop + 3, tabWidth, ID_TAB_0 + tab, tabHeight - 6);
 
     const int fieldW = rowRight - fieldLeft;
-    label(0, tr(L"猫咪皮肤", L"Cat Skin"), 135);
-    combo(0, 135, fieldW - 134, ID_COAT_COMBO);
-    button(0, tr(L"改名", L"Rename"), rowRight - 126, 135, 62, ID_BTN_RENAME_SKIN);
-    button(0, tr(L"删除", L"Delete"), rowRight - 58, 135, 58, ID_BTN_DELETE_SKIN);
-    label(0, tr(L"键盘配色", L"Keyboard"), 179);
-    combo(0, 179, fieldW, ID_KB_COMBO);
-    label(0, tr(L"瞳色", L"Eye Color"), 223);
-    combo(0, 223, 242, ID_EYE_COMBO);
-    button(0, tr(L"框选调整", L"Edit Box"), 427, 223, rowRight - 427, ID_BTN_EDIT_MODE);
-    toggle(0, tr(L"白色外描边（贴纸风）", L"White Sticker Outline"), 284, ID_CHK_OUTLINE);
-    toggle(0, tr(L"水平镜像翻转", L"Flip Horizontal"), 328, ID_CHK_FLIP);
-    slider(tr(L"旋转角度", L"Rotation"), 372, ID_ROT_SCROLL, ID_ROT_VAL, ID_BTN_ROT_ZERO, -180, 180,
-           tr(L"回正 0°", L"Reset 0°"));
-    slider(tr(L"桌宠大小", L"Scale"), 416, ID_SCALE_SCROLL, ID_SCALE_VAL, ID_BTN_RESET_POS, 45, 200,
-           tr(L"重置位置", L"Reset"));
 
-    label(1, tr(L"多键打字方式", L"Multi-Key Typing"), 135);
-    combo(1, 135, fieldW, ID_TYPING_LIMB_COMBO, {
-        tr(L"后脚 + 尾巴（3 键后脚 / 4 键尾巴）", L"Hind Foot + Tail (3-Key / 4-Key)"),
-        tr(L"仅后脚打字", L"3rd Hind Foot Only"), tr(L"仅尾巴打字", L"Tail Typing Only"), tr(L"仅两只前爪打字", L"Two Front Paws Only")
+    // Tab 0 — Appearance
+    label(0, tr(L"\u732B\u54AA\u76AE\u80A4", L"Cat Skin"), 112, ID_LBL_COAT);
+    combo(0, 112, 188, ID_COAT_COMBO);
+    button(0, tr(L"\u6539\u540D\u2026", L"Rename\u2026"), 404, 112, 72, ID_BTN_RENAME_SKIN);
+    button(0, tr(L"\u5220\u9664", L"Delete"), 482, 112, rowRight - 482, ID_BTN_DELETE_SKIN);
+    label(0, tr(L"\u952E\u76D8\u914D\u8272", L"Keyboard"), 158, ID_LBL_KB);
+    combo(0, 158, fieldW, ID_KB_COMBO);
+    label(0, tr(L"\u77B3\u8272", L"Eye Color"), 204, ID_LBL_EYE);
+    combo(0, 204, 238, ID_EYE_COMBO);
+    button(0, tr(L"\u6846\u9009\u8C03\u6574", L"Edit Box"), 454, 204, rowRight - 454, ID_BTN_EDIT_MODE);
+
+    toggle(0, tr(L"\u767D\u8272\u5916\u63CF\u8FB9\uFF08\u8D34\u7EB8\u98CE\uFF09", L"White Sticker Outline"), 262, ID_CHK_OUTLINE);
+    toggle(0, tr(L"\u6C34\u5E73\u955C\u50CF\u7FFB\u8F6C", L"Flip Horizontal"), 307, ID_CHK_FLIP);
+    slider(tr(L"\u65CB\u8F6C\u89D2\u5EA6", L"Rotation"), 352, ID_ROT_SCROLL, ID_ROT_VAL, ID_BTN_ROT_ZERO, -180, 180,
+           tr(L"\u56DE\u6B63 0\u00B0", L"Reset 0\u00B0"), ID_LBL_ROT);
+    slider(tr(L"\u684C\u5BA0\u5927\u5C0F", L"Scale"), 399, ID_SCALE_SCROLL, ID_SCALE_VAL, ID_BTN_RESET_POS, 45, 200,
+           tr(L"\u91CD\u7F6E\u4F4D\u7F6E", L"Reset"), ID_LBL_SCALE);
+
+    // Tab 1 — Interaction
+    label(1, tr(L"\u591A\u952E\u6253\u5B57\u65B9\u5F0F", L"Multi-Key Typing"), 111, ID_LBL_TYPING_LIMB);
+    combo(1, 111, fieldW, ID_TYPING_LIMB_COMBO, {
+        tr(L"\u540E\u811A + \u5C3E\u5DF4\uFF083 \u952E\u540E\u811A / 4 \u952E\u5C3E\u5DF4\uFF09", L"Hind Foot + Tail (3-Key / 4-Key)"),
+        tr(L"\u4EC5\u540E\u811A\u6253\u5B57", L"3rd Hind Foot Only"),
+        tr(L"\u4EC5\u5C3E\u5DF4\u6253\u5B57", L"Tail Typing Only"),
+        tr(L"\u4EC5\u4E24\u53EA\u524D\u722A\u6253\u5B57", L"Two Front Paws Only")
     });
-    toggle(1, tr(L"键盘跑马灯流光", L"Keyboard RGB Marquee"), 179, ID_CHK_MARQUEE);
-    label(1, tr(L"跑马灯模式", L"Marquee Mode"), 223);
-    combo(1, 223, fieldW, ID_MARQUEE_MODE, {
-        tr(L"循环播放全部（自动轮换）", L"Cycle All (Auto-Rotate)"), tr(L"单向扫描（左 → 右，原版）", L"Single Sweep (Left → Right)"),
-        tr(L"循环环绕（无缝衔接）", L"Loop Wrap (Seamless)"), tr(L"涟漪扩散（中心向两侧）", L"Ripple (Centre → Edges)")
+    toggle(1, tr(L"\u952E\u76D8\u8DD1\u9A6C\u706F\u6D41\u5149", L"Keyboard RGB Marquee"), 153, ID_CHK_MARQUEE);
+    label(1, tr(L"\u8DD1\u9A6C\u706F\u6A21\u5F0F", L"Marquee Mode"), 194, ID_LBL_MARQUEE_MODE);
+    combo(1, 194, fieldW, ID_MARQUEE_MODE, {
+        tr(L"\u5FAA\u73AF\u64AD\u653E\u5168\u90E8\uFF08\u81EA\u52A8\u8F6E\u6362\uFF09", L"Cycle All (Auto-Rotate)"),
+        tr(L"\u5355\u5411\u626B\u63CF\uFF08\u5DE6 \u2192 \u53F3\uFF0C\u539F\u7248\uFF09", L"Single Sweep (Left \u2192 Right)"),
+        tr(L"\u5FAA\u73AF\u73AF\u7ED5\uFF08\u65E0\u7F1D\u8854\u63A5\uFF09", L"Loop Wrap (Seamless)"),
+        tr(L"\u6D9F\u6F2A\u6269\u6563\uFF08\u4E2D\u5FC3\u5411\u4E24\u4FA7\uFF09", L"Ripple (Centre \u2192 Edges)")
     });
-    toggle(1, tr(L"键盘水平摆放", L"Level Keyboard"), 267, ID_CHK_LEVEL_KEYBOARD);
+    toggle(1, tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard"), 235, ID_CHK_LEVEL_KEYBOARD);
 
-    toggle(1, tr(L"始终保持狩猎姿态", L"Always Stay in Hunting Pose"), 327, ID_CHK_ALWAYS_HUNT);
-    label(1, tr(L"键盘音效", L"Keyboard Sound"), 365);
-    combo(1, 365, fieldW, ID_KEY_SOUND, {
-        tr(L"关闭", L"Off"), tr(L"红轴（线性 · 沉稳）", L"Linear (Red Switch)"),
-        tr(L"茶轴（段落 · 温润）", L"Tactile (Brown Switch)"),
-        tr(L"青轴（清脆 · 咔哒）", L"Clicky (Blue Switch)"),
-        tr(L"麻将音（厚润 · 咯哒）", L"Mahjong (Marbly Thock)")
+    toggle(1, tr(L"\u59CB\u7EC8\u4FDD\u6301\u72E9\u730E\u59FF\u6001", L"Always Stay in Hunting Pose"), 286, ID_CHK_ALWAYS_HUNT, 28);
+    label(1, tr(L"\u952E\u76D8\u97F3\u6548", L"Keyboard Sound"), 325, ID_LBL_KEY_SOUND);
+    combo(1, 325, fieldW, ID_KEY_SOUND, {
+        tr(L"\u5173\u95ED", L"Off"),
+        tr(L"\u7EA2\u8F74\uFF08\u7EBF\u6027 \u00B7 \u6C89\u7A33\uFF09", L"Linear (Red Switch)"),
+        tr(L"\u8336\u8F74\uFF08\u6BB5\u843D \u00B7 \u6E29\u6DA6\uFF09", L"Tactile (Brown Switch)"),
+        tr(L"\u9752\u8F74\uFF08\u6E05\u8106 \u00B7 \u5494\u54D2\uFF09", L"Clicky (Blue Switch)"),
+        tr(L"\u9EBB\u5C06\u97F3\uFF08\u539A\u6DA6 \u00B7 \u54AF\u54D2\uFF09", L"Mahjong (Marbly Thock)")
     });
-    audioSlider(tr(L"音效音量", L"Sound Volume"), 403, ID_KEY_SOUND_VOLUME, ID_KEY_SOUND_VALUE);
-    label(1, tr(L"呼噜声", L"Cat Purring"), 441);
-    combo(1, 441, fieldW, ID_PURR_MODE, {
-        tr(L"关闭", L"Off"), tr(L"摸头与睡觉", L"Pet & Sleep"),
-        tr(L"常驻白噪音（生气／眩晕停止）", L"Always White Noise")
+    audioSlider(tr(L"\u97F3\u6548\u97F3\u91CF", L"Sound Volume"), 365, ID_KEY_SOUND_VOLUME, ID_KEY_SOUND_VALUE, ID_LBL_KEY_SOUND_VOL);
+    label(1, tr(L"\u547C\u565C\u58F0", L"Cat Purring"), 401, ID_LBL_PURR_MODE);
+    combo(1, 401, fieldW, ID_PURR_MODE, {
+        tr(L"\u5173\u95ED", L"Off"),
+        tr(L"\u6478\u5934\u4E0E\u7761\u89C9", L"Pet & Sleep"),
+        tr(L"\u5E38\u9A7B\u767D\u566A\u97F3\uFF08\u751F\u6C14\uFF0F\u7729\u6655\u505C\u6B62\uFF09", L"Always White Noise")
     });
-    audioSlider(tr(L"呼噜音量", L"Purr Volume"), 479, ID_PURR_VOLUME, ID_PURR_VALUE);
+    audioSlider(tr(L"\u547C\u565C\u97F3\u91CF", L"Purr Volume"), 442, ID_PURR_VOLUME, ID_PURR_VALUE, ID_LBL_PURR_VOL);
 
-    label(1, tr(L"隐藏模式快捷键", L"Hide Mode Shortcut"), 537);
-    button(1, L"", fieldLeft, 537, 242, ID_PEEK_SHORTCUT);
-    button(1, tr(L"恢复默认", L"Reset"), 427, 537, rowRight - 427, ID_PEEK_SHORTCUT_RESET);
-    note(1, L"", 572, ID_PEEK_SHORTCUT_NOTE);
+    label(1, tr(L"\u9690\u85CF\u6A21\u5F0F\u5FEB\u6377\u952E", L"Hide Mode Shortcut"), 491, ID_LBL_PEEK_SHORTCUT, 28);
+    button(1, L"", fieldLeft, 491, 238, ID_PEEK_SHORTCUT, 28);
+    button(1, tr(L"\u6062\u590D\u9ED8\u8BA4", L"Reset"), 454, 491, rowRight - 454, ID_PEEK_SHORTCUT_RESET, 28);
+    note(1, L"", 523, ID_PEEK_SHORTCUT_NOTE, 16);
 
-    label(1, tr(L"桌宠名字", L"Pet Name"), petNameRowY);
-    HWND nameEdit = add(1, L"EDIT", app.settings.petName.c_str(), WS_TABSTOP | ES_AUTOHSCROLL,
-                        fieldLeft + 9, petNameRowY + 6, 224, 19, ID_PET_NAME);
-    SendMessageW(nameEdit, EM_SETLIMITTEXT, CatSettings::maxPetNameLength, 0);
-    skinControl(nameEdit, Control::Edit);
-    button(1, tr(L"保存", L"Save"), 427, petNameRowY, rowRight - 427, ID_SAVE_PET_NAME);
-    note(1, tr(L"在 Cimi 呼叫主人自定义的名字，Cat也会出现！",
-               L"Say your pet’s custom name in CIMI to wake Cat."), petNameRowY + 35, ID_PET_NAME_NOTE);
+    label(1, tr(L"\u684C\u5BA0\u540D\u5B57", L"Pet Name"), petNameRowY, ID_LBL_PET_NAME, 28);
+    HWND petNameVal = add(1, L"STATIC", app.settings.petName.c_str(), SS_LEFT | SS_NOPREFIX,
+                          fieldLeft, petNameRowY, 238, 28, ID_PET_NAME_VAL);
+    skinControl(petNameVal, Control::ValuePill);
+    button(1, tr(L"\u6539\u540D\u2026", L"Rename\u2026"), 454, petNameRowY, rowRight - 454, ID_BTN_RENAME_PET, 28);
+    note(1, tr(L"\u5728 CIMI \u547C\u53EB\u81EA\u5B9A\u4E49\u540D\u5B57\u6216\u300C\u4E8C\u72D7\u300D\uFF0C\u684C\u5BA0\u90FD\u4F1A\u51FA\u73B0\u3002",
+               L"Say your custom name or \u4E8C\u72D7 in CIMI to wake Cat."), 581, ID_PET_NAME_NOTE, 16);
 
-    label(1, tr(L"防窥模式", L"Privacy Mode"), 689);
-    combo(1, 689, fieldW, ID_PRIVACY_COMBO, {tr(L"关闭：正常显示按键", L"Off: Show actual keys"),
-        tr(L"低：隐藏按键字符", L"Low: Hide key labels"), tr(L"高：显示模拟按键", L"High: Simulate keys")});
-    note(1, tr(L"Cat 在本机运行，无需联网，也不会保存你的输入内容哦～",
-               L"Cat works offline on this device and never saves what you type."), 724, ID_PRIVACY_NOTE);
+    label(1, tr(L"\u9632\u7AA5\u6A21\u5F0F", L"Privacy Mode"), 605, ID_LBL_PRIVACY);
+    combo(1, 605, fieldW, ID_PRIVACY_COMBO, {
+        tr(L"\u5173\u95ED\uFF1A\u6B63\u5E38\u663E\u793A\u6309\u952E", L"Off: Show actual keys"),
+        tr(L"\u4F4E\uFF1A\u9690\u85CF\u6309\u952E\u5B57\u7B26", L"Low: Hide key labels"),
+        tr(L"\u9AD8\uFF1A\u663E\u793A\u6A21\u62DF\u6309\u952E", L"High: Simulate keys")
+    });
+    toggle(1, tr(L"\u663E\u793A\u9F20\u6807\u6309\u952E\u6C14\u6CE1", L"Show Mouse Click Bubbles"), 645, ID_CHK_MOUSE_BUBBLES, 28);
+    note(1, tr(L"Cat \u5728\u672C\u673A\u8FD0\u884C\uFF0C\u65E0\u9700\u8054\u7F51\uFF0C\u4E5F\u4E0D\u4F1A\u4FDD\u5B58\u4F60\u7684\u8F93\u5165\u5185\u5BB9\u3002",
+               L"Cat works offline on this device and never saves what you type."), 676, ID_PRIVACY_NOTE, 18);
 
-    toggle(2, tr(L"全屏应用上方置顶显示", L"Always On Top"), 135, ID_CHK_TOPMOST);
-    toggle(2, tr(L"全屏应用时自动隐藏", L"Auto-Hide in Fullscreen"), 179, ID_CHK_AUTOHIDE_FS);
-    toggle(2, tr(L"完全鼠标穿透（按住 Alt 拖动）", L"Full Click-Through (Alt)"), 223, ID_CHK_CLICKTHROUGH);
-    toggle(2, tr(L"会议自动戴耳机", L"Meeting Headphones"), 284, ID_CHK_AUTO_HEADPHONES);
-    toggle(2, tr(L"会议自动隐藏桌宠", L"Auto-Hide Pet During Meetings"), 328, ID_CHK_MEETING_TUCK);
-    toggle(2, tr(L"会议自动关闭音效", L"Mute Cat Sounds During Meetings"), 372, ID_CHK_MEETING_MUTE);
-    toggle(2, tr(L"整点猫头报时", L"Hourly Announcement"), 416, ID_CHK_HOURLY);
-    toggle(2, tr(L"祝福语猫头播报", L"Cat Greetings"), 460, ID_CHK_GREETING);
-    label(2, tr(L"语言 / Language", L"Language"), 504);
-    combo(2, 504, fieldW, ID_LANG_COMBO, {L"简体中文", L"English"});
+    // Tab 2 — System
+    toggle(2, tr(L"\u5168\u5C4F\u5E94\u7528\u4E0A\u65B9\u7F6E\u9876\u663E\u793A", L"Always On Top"), 111, ID_CHK_TOPMOST);
+    toggle(2, tr(L"\u5168\u5C4F\u5E94\u7528\u65F6\u81EA\u52A8\u9690\u85CF", L"Auto-Hide in Fullscreen"), 154, ID_CHK_AUTOHIDE_FS);
+    toggle(2, tr(L"\u5B8C\u5168\u9F20\u6807\u7A7F\u900F\uFF08\u6309\u4F4F Alt \u62D6\u52A8\uFF09", L"Full Click-Through (Alt)"), 197, ID_CHK_CLICKTHROUGH);
+    toggle(2, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u6234\u8033\u673A", L"Meeting Headphones"), 253, ID_CHK_AUTO_HEADPHONES);
+    toggle(2, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u9690\u85CF\u684C\u5BA0", L"Auto-Hide Pet During Meetings"), 296, ID_CHK_MEETING_TUCK);
+    toggle(2, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u5173\u95ED\u97F3\u6548", L"Mute Cat Sounds During Meetings"), 338, ID_CHK_MEETING_MUTE);
+    toggle(2, tr(L"\u6574\u70B9\u732B\u5934\u62A5\u65F6", L"Hourly Announcement"), 380, ID_CHK_HOURLY);
+    toggle(2, tr(L"\u795D\u798F\u8BED\u732B\u5934\u64AD\u62A5", L"Cat Greetings"), 422, ID_CHK_GREETING);
+    toggle(2, tr(L"\u5F00\u673A\u81EA\u52A8\u542F\u52A8", L"Launch at Windows Sign-In"), 463, ID_CHK_AUTOSTART);
+    note(2, L"", 495, ID_AUTOSTART_NOTE, 18);
+    label(2, tr(L"\u8BED\u8A00 / Language", L"Language"), 525, ID_LBL_LANG);
+    combo(2, 525, fieldW, ID_LANG_COMBO, {L"\u7B80\u4F53\u4E2D\u6587", L"English"});
 
     settings_ui::rebuildCombosAndSync(app);
     switchSettingsTab(app, app.settingsTab);
@@ -3367,33 +3969,17 @@ void showContextMenu(AppState& app, POINT screenPt) {
             default: return Icon::None;
         }
     });
-    UINT flags = TPM_RETURNCMD | TPM_RIGHTBUTTON |
-        (GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : TPM_LEFTALIGN);
+    RECT pet{};
+    const bool hasPetRect = app.isVisible && !app.hiddenByFullscreen && app.hwnd && GetWindowRect(app.hwnd, &pet);
+    const auto menuPlace = CatPopupMenu::computePlacement(
+        screenPt, work, hasPetRect, pet,
+        style.rootWidth(), style.submenuWidth(), style.cascadeWidth(),
+        dpi, GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0);
     TPMPARAMS placement{};
     placement.cbSize = sizeof(placement);
-    TPMPARAMS* exclusion = nullptr;
-    RECT pet{};
-    if (app.isVisible && !app.hiddenByFullscreen && GetWindowRect(app.hwnd, &pet) &&
-        PtInRect(&pet, screenPt)) {
-        const LONG gap = std::lround(6 * dpi);
-        InflateRect(&pet, gap, gap);
-        if (IntersectRect(&placement.rcExclude, &pet, &work)) {
-            exclusion = &placement;
-            const RECT occupied = placement.rcExclude;
-            const int cascadeWidth = style.cascadeWidth();
-            const bool fitsLeft = cascadeWidth > 0 && occupied.left - work.left >= cascadeWidth;
-            const bool fitsRight = cascadeWidth > 0 && work.right - occupied.right >= cascadeWidth;
-            if (fitsLeft || fitsRight) {
-                const bool openLeft = fitsLeft && (!fitsRight || screenPt.x - occupied.left < occupied.right - screenPt.x);
-                flags &= ~TPM_RIGHTALIGN;
-                flags |= openLeft ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
-                screenPt.x = openLeft ? occupied.left : occupied.right;
-            } else {
-                flags |= TPM_VERTICAL;
-            }
-        }
-    }
-    const UINT cmd = TrackPopupMenuEx(menu, flags, screenPt.x, screenPt.y, menuOwner, exclusion);
+    placement.rcExclude = menuPlace.excludeRect;
+    TPMPARAMS* exclusion = menuPlace.useExclude ? &placement : nullptr;
+    const UINT cmd = TrackPopupMenuEx(menu, menuPlace.flags, menuPlace.anchor.x, menuPlace.anchor.y, menuOwner, exclusion);
     PostMessageW(menuOwner, WM_NULL, 0, 0);
     if (app.menuOwnerHwnd) {
         ShowWindow(menuOwner, SW_HIDE);
@@ -3467,6 +4053,7 @@ bool physicsLooksSane(const CatPhysics& p) {
         p.douniRightKeyTarget.x.value, p.douniRightKeyTarget.y.value,
         p.douniMouseBlend.value, p.douniLoafBlend.value,
         p.kbImpactY.value, p.kbImpactTilt.value,
+        p.neckPendulumAngle, p.neckPendulumVel,
         p.mouseOffset.x.value, p.mouseOffset.y.value, p.time
     };
     for (float v : vals) {
@@ -3677,6 +4264,7 @@ void tickAndRender(AppState& app) {
     curPose.sparkleCount = (int)app.physics.sparkles.size();
     curPose.music100 = (int)std::lround(app.physics.musicIntensity * 100.0f);
     curPose.musicPhase20 = (app.physics.musicIntensity > 0.01f) ? (int)std::lround(app.physics.musicPhase * 20.0f) : 0;
+    curPose.neckPendulum1000 = (int)std::lround(app.physics.neckPendulumAngle * 1000.0f);
     curPose.marquee20 = app.settings.keyboardMarquee ? (int)std::lround(app.physics.marqueePhase * 20.0f) : 0;
     if (app.settings.keyboardMarquee) curPose.marqueeMode = app.physics.effectiveMarqueeMode;
 
@@ -3739,7 +4327,9 @@ double desiredFrameInterval(const AppState& app, double now) {
                   (now - app.input.lastMouseMoveTime < 1.5) ||
                   (now - app.input.lastMouseClickTime < 1.5) ||
                   app.physics.petHeadIntensity > 0.05f ||
-                  app.physics.petBodyIntensity > 0.05f;
+                  app.physics.petBodyIntensity > 0.05f ||
+                  std::fabs(app.physics.neckPendulumAngle) > 0.004f ||
+                  std::fabs(app.physics.neckPendulumVel) > 0.04f;
     if (active) return FRAME_INTERVAL; // 60 Hz when active
     if (app.physics.musicIntensity > 0.01f || app.physics.isMusicPlaying) return 0.05; // 20 Hz for smooth headphones & rhythm
     if (app.physics.sleepiness > 0.5f) return 0.10; // 10 Hz when sleeping
@@ -3774,6 +4364,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_DRAWITEM:
             if (CatPopupMenu::draw(reinterpret_cast<const DRAWITEMSTRUCT*>(lParam))) return TRUE;
+            break;
+
+        case WM_INITMENUPOPUP:
+            CatPopupMenu::onSubmenuPopup(reinterpret_cast<HMENU>(wParam), true);
+            break;
+
+        case 0x0125: // WM_UNINITMENUPOPUP
+            CatPopupMenu::onSubmenuPopup(reinterpret_cast<HMENU>(wParam), false);
             break;
 
         case WM_INPUT:
@@ -4245,7 +4843,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_WAKE_EXISTING:
-            if (app && app->hwnd && hwnd == app->menuOwnerHwnd) {
+            if (app && app->hwnd && (hwnd == app->menuOwnerHwnd || hwnd == app->hwnd)) {
                 if (app->isTucked) togglePeek(*app);
                 if (!app->isVisible || app->hiddenByFullscreen) setPetVisible(*app, true);
                 settings_ui::showOpeningGreeting(*app);
@@ -4322,6 +4920,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
     }
     if (g_msgTaskbarCreated != 0 && msg == g_msgTaskbarCreated && app && hwnd == app->menuOwnerHwnd) {
+        app->trayIconRegistered = false;
         registerTrayIcon(*app);
         return 0;
     }
@@ -4349,24 +4948,57 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     const auto launch = parseLaunchArguments();
     if (!launch.valid) return launch.failureCode;
     if (launch.isLauncher) return startCatForSkill();
+    const bool autoStarted = launch.arguments == windows_startup::kAutoStartFlag;
+    const auto exePath = windows_startup::currentExecutablePath();
+    if (autoStarted && !windows_startup::shouldLaunchAtSignIn(exePath)) return 0;
+
     const std::wstring ownerClass = std::wstring(TRAY_OWNER_CLASS) + std::to_wstring(launch.hostPid);
-    HANDLE hMutex = CreateMutexW(nullptr, FALSE, (L"Local\\SangouCIMI-" + std::to_wstring(launch.hostPid)).c_str());
-    DWORD mutexStatus = GetLastError();
-    if (!hMutex) {
+    const auto wakeRunningInstance = [&]() -> bool {
+        const std::wstring sharedOwnerClass = std::wstring(TRAY_OWNER_CLASS) + L"0";
+        const wchar_t* targets[] = { ownerClass.c_str(), sharedOwnerClass.c_str(), OVERLAY_CLASS };
+        for (int attempt = 0; attempt < 30; ++attempt) {
+            for (const wchar_t* cls : targets) {
+                if (HWND target = FindWindowW(cls, nullptr)) {
+                    DWORD_PTR response = 0;
+                    if (SendMessageTimeoutW(target, WM_WAKE_EXISTING, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                                            250, &response) != 0 && response == 1) {
+                        return true;
+                    }
+                }
+            }
+            Sleep(50);
+        }
+        return false;
+    };
+
+    // Session-wide single-instance mutex prevents two cats regardless of launch order
+    // (Windows logon --autostart, run.bat --preview, CIMI --launch/--skill, or --host-pid).
+    HANDLE hSessionMutex = CreateMutexW(nullptr, FALSE, L"Local\\Cat.V1_CXMT.DesktopInstance");
+    const DWORD sessionMutexStatus = GetLastError();
+    if (!hSessionMutex) {
         if (launch.hostProcess) CloseHandle(launch.hostProcess);
         return 3;
     }
-    if (mutexStatus == ERROR_ALREADY_EXISTS) {
-        bool delivered = false;
-        for (int attempt = 0; attempt < 30 && !delivered; ++attempt) {
-            if (HWND owner = FindWindowW(ownerClass.c_str(), nullptr)) {
-                DWORD_PTR response = 0;
-                delivered = SendMessageTimeoutW(owner, WM_WAKE_EXISTING, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                                                250, &response) != 0 && response == 1;
-            }
-            if (!delivered) Sleep(50);
-        }
+    if (sessionMutexStatus == ERROR_ALREADY_EXISTS) {
+        const bool delivered = autoStarted || wakeRunningInstance();
+        CloseHandle(hSessionMutex);
+        if (launch.hostProcess) CloseHandle(launch.hostProcess);
+        if (delivered) signalCatReady(launch.startupNotifyPid);
+        return delivered ? 0 : 3;
+    }
+
+    // Legacy per-host mutex retained so we also wake older V1.5/V1.6 builds cleanly.
+    HANDLE hMutex = CreateMutexW(nullptr, FALSE, (L"Local\\SangouCIMI-" + std::to_wstring(launch.hostPid)).c_str());
+    const DWORD mutexStatus = GetLastError();
+    if (!hMutex) {
+        CloseHandle(hSessionMutex);
+        if (launch.hostProcess) CloseHandle(launch.hostProcess);
+        return 3;
+    }
+    if (mutexStatus == ERROR_ALREADY_EXISTS || FindWindowW(OVERLAY_CLASS, nullptr)) {
+        const bool delivered = autoStarted || wakeRunningInstance();
         CloseHandle(hMutex);
+        CloseHandle(hSessionMutex);
         if (launch.hostProcess) CloseHandle(launch.hostProcess);
         if (delivered) signalCatReady(launch.startupNotifyPid);
         return delivered ? 0 : 3;
@@ -4374,10 +5006,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     AppState app;
     app.hostProcess = launch.hostProcess;
-    app.launchArguments = launch.arguments;
+    app.launchArguments = autoStarted ? L"--preview" : launch.arguments;
     app.startupNotifyPid = launch.startupNotifyPid;
     g_app = &app;
     app.settings.loadFromRegistry();
+    const windows_startup::RegistryBackend startupRegistry;
+    DWORD startupPreference = 1;
+    const LONG startupPreferenceRead = startupRegistry.readPreference(startupPreference);
+    if (startupPreferenceRead == ERROR_SUCCESS) app.settings.launchAtStartup = startupPreference != 0;
+    if (startupPreferenceRead == ERROR_SUCCESS || startupPreferenceRead == ERROR_FILE_NOT_FOUND) {
+        app.startupStatus = autoStarted ? windows_startup::queryStatus(exePath, startupRegistry)
+            : windows_startup::applyPreference(app.settings.launchAtStartup, exePath, startupRegistry);
+    } else {
+        app.startupStatus = {windows_startup::Status::Failed, static_cast<DWORD>(startupPreferenceRead), false};
+    }
     kuro_i18n::currentLanguage() = app.settings.isEnglish ? kuro_i18n::LANG_EN : kuro_i18n::LANG_ZH;
     app.keySound.configure(app.settings.keySoundProfile, app.settings.keySoundVolume);
     app.keySound.configurePurr(app.settings.purrMode, app.settings.purrVolume);
@@ -4482,6 +5124,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         Gdiplus::GdiplusShutdown(gdipToken);
         if (app.hostProcess) CloseHandle(app.hostProcess);
         if (hMutex) CloseHandle(hMutex);
+        if (hSessionMutex) CloseHandle(hSessionMutex);
         if (SUCCEEDED(comHr)) CoUninitialize();
         return 1;
     }
@@ -4535,11 +5178,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 break;
             }
             if (settings_ui::recordPeekHotkeyMessage(app, msg)) continue;
-            if (app.settingsWnd && msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN
-                && msg.hwnd == GetDlgItem(app.settingsWnd, settings_ui::ID_PET_NAME)) {
-                SendMessageW(app.settingsWnd, WM_COMMAND, MAKEWPARAM(settings_ui::ID_SAVE_PET_NAME, BN_CLICKED), 0);
-                continue;
-            }
             if (app.settingsWnd && (msg.hwnd == app.settingsWnd || IsChild(app.settingsWnd, msg.hwnd))
                 && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) && msg.wParam == VK_TAB
                 && IsDialogMessageW(app.settingsWnd, &msg)) continue;
@@ -4567,6 +5205,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     if (SUCCEEDED(comHr)) CoUninitialize();
     if (app.hostProcess) CloseHandle(app.hostProcess);
     if (hMutex) CloseHandle(hMutex);
+    if (hSessionMutex) CloseHandle(hSessionMutex);
     if (app.restartRequested) {
         wchar_t path[32768] = {};
         DWORD length = GetModuleFileNameW(nullptr, path, (DWORD)std::size(path));

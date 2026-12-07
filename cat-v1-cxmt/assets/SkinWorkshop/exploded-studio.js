@@ -3646,14 +3646,14 @@
     if (btnStartTemplate) {
       btnStartTemplate.addEventListener('click', () => {
         enterExplodedMode(false);
-        openDrawer('more', 'templates');
+        openDrawer('templates');
       });
     }
 
     const btnExplodedPresets = document.getElementById('btn-exploded-presets');
     if (btnExplodedPresets) {
       btnExplodedPresets.addEventListener('click', () => {
-        openDrawer('more', 'templates');
+        openDrawer('templates');
       });
     }
 
@@ -3815,6 +3815,7 @@
 
   function openDrawer(name, subTab) {
     const backdrop = document.getElementById('studio-drawer-backdrop');
+    const templatesDrawer = document.getElementById('drawer-templates');
     const decoDrawer = document.getElementById('drawer-accessories');
     const moreDrawer = document.getElementById('drawer-more');
     const helpPopover = document.getElementById('help-popover');
@@ -3826,6 +3827,7 @@
 
     openDrawerName = name;
     if (backdrop) backdrop.hidden = !name;
+    if (templatesDrawer) templatesDrawer.hidden = name !== 'templates';
     if (decoDrawer) decoDrawer.hidden = name !== 'accessories';
     if (moreDrawer) moreDrawer.hidden = name !== 'more';
 
@@ -3840,6 +3842,7 @@
   }
 
   function bindDrawerControls() {
+    const btnTemplates = document.getElementById('btn-open-templates');
     const btnDeco = document.getElementById('btn-open-deco-drawer');
     const btnMore = document.getElementById('btn-open-more-drawer');
     const btnHelp = document.getElementById('btn-open-help');
@@ -3849,6 +3852,7 @@
     const backdrop = document.getElementById('studio-drawer-backdrop');
     const closeBtns = document.querySelectorAll('[data-close-drawer]');
 
+    if (btnTemplates) btnTemplates.addEventListener('click', () => openDrawer(openDrawerName === 'templates' ? null : 'templates'));
     if (btnDeco) btnDeco.addEventListener('click', () => openDrawer(openDrawerName === 'accessories' ? null : 'accessories'));
     if (btnMore) btnMore.addEventListener('click', () => openDrawer(openDrawerName === 'more' ? null : 'more', 'photo'));
     if (backdrop) backdrop.addEventListener('click', closeDrawers);

@@ -8420,17 +8420,26 @@
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
 
-      const isHingedCollar = d.anchor === 'neck'
-        && ((tf.w === 500 && tf.h === 216) || (d._customNameTag && d._nameTagConfig && d._nameTagConfig.style !== 'tag'));
-      const isTopHungTag = d.anchor === 'neck' && !isHingedCollar
-        && ((tf.w === 260 && tf.h === 148) || (tf.w === 58 && tf.h === 102) || (d._customNameTag && d._nameTagConfig && d._nameTagConfig.style === 'tag'));
+      const explicitPendant = d.anchor === 'neck' && d.pendant && (d.pendant.mode === 'collarSplit' || d.pendant.mode === 'topRing')
+        ? d.pendant
+        : null;
+      const isHingedCollar = d.anchor === 'neck' && (
+        (explicitPendant && explicitPendant.mode === 'collarSplit') ||
+        (!explicitPendant && ((tf.w === 500 && tf.h === 216) || (d._customNameTag && d._nameTagConfig && d._nameTagConfig.style !== 'tag')))
+      );
+      const isTopHungTag = d.anchor === 'neck' && !isHingedCollar && (
+        (explicitPendant && explicitPendant.mode === 'topRing') ||
+        (!explicitPendant && ((tf.w === 260 && tf.h === 148) || (tf.w === 58 && tf.h === 102) || (d._customNameTag && d._nameTagConfig && d._nameTagConfig.style === 'tag')))
+      );
 
       if (isHingedCollar) {
         // Cylindrical 3D collar wrap + gravity pendulum pendant:
         // Outer left/right tips stay pinned to neck silhouette, while center bow/lanyard + clasp + pendant glide with headYaw!
-        const splitPx = Math.round(tf.h * (84 / 216));
+        const splitRatio = explicitPendant && typeof explicitPendant.splitY === 'number' ? explicitPendant.splitY : (84 / 216);
+        const slideUnits = explicitPendant && typeof explicitPendant.slide === 'number' ? explicitPendant.slide : 6.4;
+        const splitPx = Math.round(tf.h * splitRatio);
         const halfW = tf.w * 0.5;
-        const slidePxX = clamp((Math.sin(yawRad) * 6.4) / Math.max(0.08, tf.sx), -halfW * 0.28, halfW * 0.28);
+        const slidePxX = clamp((Math.sin(yawRad) * slideUnits) / Math.max(0.08, tf.sx), -halfW * 0.28, halfW * 0.28);
         const leftScaleX = (halfW + slidePxX) / halfW;
         const rightScaleX = (halfW - slidePxX) / halfW;
 
@@ -8462,8 +8471,10 @@
         ctx.restore();
       } else if (isTopHungTag) {
         // Standalone hanging tag or necktie: pivots from top ring/knot with 3D throat glide & gravity pendulum!
-        const hingeY = tf.h * 0.16;
-        const slidePxX = (Math.sin(yawRad) * 5.6) / Math.max(0.08, tf.sx);
+        const hingeRatio = explicitPendant && typeof explicitPendant.hingeY === 'number' ? explicitPendant.hingeY : 0.16;
+        const slideUnits = explicitPendant && typeof explicitPendant.slide === 'number' ? explicitPendant.slide : 5.6;
+        const hingeY = tf.h * hingeRatio;
+        const slidePxX = (Math.sin(yawRad) * slideUnits) / Math.max(0.08, tf.sx);
         const gravityComp = -tf.baseRot * 0.84;
         const yawDrape = -Math.sin(yawRad) * 0.06;
         const swingRot = clamp(gravityComp + yawDrape + pendulum, -0.48, 0.48);

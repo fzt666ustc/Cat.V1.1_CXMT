@@ -341,18 +341,32 @@
     history.timer = setTimeout(commitHistoryNow, 350);
   }
 
+  function snapshotCurrentSkinForUndo() {
+    if (PixelLayers && usesPixelLayers && rawSkin) {
+      const baked = PixelLayers.applyToExportObject(deepClone(rawSkin));
+      if (baked && baked.partTextures) rawSkin.partTextures = baked.partTextures;
+      if (baked && baked.partTextureOptions) rawSkin.partTextureOptions = baked.partTextureOptions;
+    }
+    commitHistoryNow();
+  }
+
   function restoreHistory(json) {
     history.restoring = true;
     rawSkin = JSON.parse(json);
     if (!rawSkin.decorations) rawSkin.decorations = [];
+    if (!rawSkin.regions) rawSkin.regions = [];
+    if (!rawSkin.marks) rawSkin.marks = [];
+    if (!rawSkin.shape) rawSkin.shape = { build: 'standard' };
     editingRegionIdx = -1;
     selectedDecoIdx = -1;
     editModeBanner.hidden = true;
     decoBanner.hidden = true;
-    if (rawSkin.partTextures && Object.values(rawSkin.partTextures).some(Boolean)) {
+    if (PixelLayers) {
       resetPixelWorkspace();
     }
     syncSkin();
+    syncNameTagControlsFromSkin();
+    syncDeskSignControlsFromSkin();
     history.restoring = false;
     updateHistoryButtons();
   }
@@ -452,7 +466,76 @@
     showToast(`已导出 ${safeName}.kurocat，可直接导入 Cat 桌宠！`);
   });
 
+  function upgradeLegacyNeckPendants(skin) {
+    if (!skin || !Array.isArray(skin.decorations) || !skin.decorations.length) return;
+    skin.decorations.forEach((d) => {
+      if (!d || d.anchor !== 'neck' || d.pendant || !d.png) return;
+      const info = Spec.pngInfo(d.png);
+      if (!info) return;
+      const is500 = info.width === 500 && info.height === 216;
+      const is260 = info.width === 260 && info.height === 148;
+      const is58 = info.width === 58 && info.height === 102;
+      if (!is500 && !is260 && !is58) return;
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const c = document.createElement('canvas');
+          c.width = info.width;
+          c.height = info.height;
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0);
+          const data = ctx.getImageData(0, 0, info.width, info.height).data;
+          const alphaAt = (x, y) => data[(y * info.width + x) * 4 + 3];
+          const alphaRatio = (x0, y0, x1, y1, step) => {
+            let total = 0, opaque = 0;
+            for (let y = y0; y <= y1; y += step) {
+              for (let x = x0; x <= x1; x += step) {
+                total++;
+                if (alphaAt(x, y) > 24) opaque++;
+              }
+            }
+            return total ? opaque / total : 0;
+          };
+          let detected = null;
+          if (is500) {
+            if (alphaRatio(0, 0, 10, 10, 2) < 0.01 && alphaRatio(489, 0, 499, 10, 2) < 0.01 &&
+                alphaRatio(0, 118, 115, 215, 6) < 0.01 && alphaRatio(385, 118, 499, 215, 6) < 0.01 &&
+                alphaRatio(125, 20, 225, 82, 5) > 0.08 && alphaRatio(275, 20, 375, 82, 5) > 0.08 &&
+                alphaRatio(155, 100, 345, 192, 6) > 0.18) {
+              detected = { mode: 'collarSplit', splitY: 0.3889, slide: 6.4 };
+            }
+          } else if (is260) {
+            let ringTopY = -1;
+            for (let y = 6; y <= 36; y++) {
+              if (alphaAt(130, y) > 120) { ringTopY = y; break; }
+            }
+            const probeY = ringTopY >= 0 ? Math.min(44, ringTopY + 4) : -1;
+            const narrowRing = ringTopY >= 6 && ringTopY <= 34 && alphaAt(95, probeY) <= 24 && alphaAt(165, probeY) <= 24;
+            if (alphaRatio(0, 0, 16, 16, 2) < 0.01 && alphaRatio(243, 0, 259, 16, 2) < 0.01 &&
+                alphaRatio(18, 4, 42, 18, 3) < 0.02 && alphaRatio(218, 4, 242, 18, 3) < 0.02 &&
+                alphaRatio(60, 56, 200, 118, 6) > 0.40 && narrowRing) {
+              const hingeY = Math.round(Math.max(0.10, Math.min(0.30, (ringTopY + 14) / 148)) * 10000) / 10000;
+              detected = { mode: 'topRing', hingeY, slide: 5.6 };
+            }
+          } else if (is58) {
+            if (alphaRatio(0, 0, 10, 10, 2) < 0.01 && alphaRatio(47, 0, 57, 10, 2) < 0.01 &&
+                alphaRatio(0, 86, 12, 101, 2) < 0.01 && alphaRatio(45, 86, 57, 101, 2) < 0.01 &&
+                alphaRatio(23, 12, 35, 88, 4) > 0.65) {
+              detected = { mode: 'topRing', hingeY: 0.16, slide: 5.6 };
+            }
+          }
+          if (detected && rawSkin === skin && !d.pendant) {
+            d.pendant = detected;
+            syncSkin(true);
+          }
+        } catch (_) {}
+      };
+      img.src = d.png.startsWith('data:') ? d.png : `data:image/png;base64,${d.png}`;
+    });
+  }
+
   function loadSkin(parsed, badgeText, toastText) {
+    snapshotCurrentSkinForUndo();
     rawSkin = parsed;
     if (!rawSkin.regions) rawSkin.regions = [];
     if (!rawSkin.marks) rawSkin.marks = [];
@@ -469,6 +552,7 @@
     syncNameTagControlsFromSkin();
     syncDeskSignControlsFromSkin();
     commitHistoryNow();
+    upgradeLegacyNeckPendants(rawSkin);
     if (toastText) showToast(toastText);
   }
 
@@ -2350,6 +2434,7 @@
       if (d && d._customNameTag && d._nameTagConfig && d._nameTagConfig.style !== 'tag') {
         const built = DecoLib.renderNameTagDecoration(Object.assign({}, d._nameTagConfig, { shape: sh }));
         d.png = built.png;
+        if (built.pendant) d.pendant = built.pendant;
       }
     }
     updateNameTagPreview();
@@ -2675,6 +2760,7 @@
             _label: b.name,
             _builtinId: b.id,
             _defaultPos: { anchor: b.anchor, offsetX: b.offsetX, offsetY: b.offsetY, scale: b.scale, rotation: b.rotation },
+            pendant: b.pendant ? Object.assign({}, b.pendant) : undefined,
             png: b.png,
             anchor: b.anchor,
             offsetX: b.offsetX,
@@ -2842,6 +2928,7 @@
       prev._label = built._label;
       prev._nameTagConfig = built._nameTagConfig;
       prev._defaultPos = defaultPos;
+      prev.pendant = built.pendant;
       prev.png = built.png;
       if (prevIsTag !== nextIsTag) {
         prev.offsetY = built.offsetY;
@@ -2864,6 +2951,7 @@
       _customNameTag: true,
       _nameTagConfig: built._nameTagConfig,
       _defaultPos: defaultPos,
+      pendant: built.pendant,
       png: built.png,
       anchor: built.anchor,
       offsetX: built.offsetX,

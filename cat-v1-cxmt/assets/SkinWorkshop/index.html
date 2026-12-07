@@ -8,7 +8,7 @@
   <meta name="author" content="chanke17" />
   <title>Cat 离线皮肤工坊</title>
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20261204l" />
+  <link rel="stylesheet" href="./styles.css?v=20261207a" />
 </head>
 <body>
   <div class="studio-shell sidebar-collapsed">
@@ -62,13 +62,14 @@
             </button>
           </div>
           <button type="button" class="btn btn-secondary" id="btn-vector-paint">兼容画笔</button>
-          <button type="button" class="btn btn-ghost" id="btn-open-more-drawer" title="传猫照生成 / 模板库 / 高级设置">更多</button>
+          <button type="button" class="btn btn-secondary" id="btn-open-templates" title="打开内置皮肤与猫咪预设模板库">模板库</button>
+          <button type="button" class="btn btn-ghost" id="btn-open-more-drawer" title="传猫照生成 / 全局毛色 / 高级设置">更多</button>
           <div class="help-anchor">
             <button type="button" class="icon-btn help-btn" id="btn-open-help" title="快速上手帮助" aria-label="快速上手帮助">?</button>
             <div class="help-popover" id="help-popover" hidden>
               <div class="help-pop-title">3 步画出你的桌面小猫</div>
               <ol class="help-pop-steps">
-                <li><strong>自由编辑或一键套模板</strong>：点「开始编辑」拆件手绘，或从「更多」选模板、传猫照，也可点击「戴名牌 / 定制名牌」定制长鑫工牌与项圈。</li>
+                <li><strong>自由编辑或一键套模板</strong>：点「开始编辑」拆件手绘，或点顶栏「模板库」选模板、从「更多」传猫照，也可点击「戴名牌 / 定制名牌」定制长鑫工牌与项圈。</li>
                 <li><strong>左侧悬浮桌宠实时预览</strong>：可随时拖动小猫位置、拖拽右下角缩放大小，或悬停点「调骨架」「转头检查」。</li>
                 <li><strong>导出 .kurocat</strong>，直接拖进 Cat 桌宠或右键「导入皮肤」即可生效。也可另存分层原稿，方便回工坊继续修改。</li>
               </ol>
@@ -427,7 +428,36 @@ SOFTWARE.</pre>
       <!-- Progressive Disclosure Slide-Over Backdrop -->
       <div class="studio-drawer-backdrop" id="studio-drawer-backdrop" hidden></div>
 
-      <!-- Progressive Disclosure Drawer 1: More Tools (Photo-to-Skin / Templates / Global Colors / Shape / Advanced Bezier & JSON) -->
+      <!-- Progressive Disclosure Drawer 0: Template Library (Direct Topbar Access) -->
+      <aside class="studio-drawer" id="drawer-templates" aria-label="模板库" hidden>
+        <div class="studio-drawer-head">
+          <h3>模板库</h3>
+          <button type="button" class="icon-btn" data-close-drawer aria-label="关闭">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 5l10 10M15 5 5 15"/></svg>
+          </button>
+        </div>
+        <div class="drawer-scroll-body">
+          <section class="tab-panel active" id="tab-templates">
+            <div class="card-section">
+              <div class="section-head">
+                <h2>内置皮肤</h2>
+                <span class="muted-note">点击载入并二次修改 · 支持撤销还原</span>
+              </div>
+              <div class="template-grid" id="official-template-grid"></div>
+            </div>
+
+            <div class="card-section">
+              <div class="section-head">
+                <h2>猫咪预设</h2>
+                <span class="muted-note">含狸花/玳瑁/渐层/豹纹等难画花色 · 全版本可用</span>
+              </div>
+              <div class="template-grid" id="preset-template-grid"></div>
+            </div>
+          </section>
+        </div>
+      </aside>
+
+      <!-- Progressive Disclosure Drawer 1: More Tools (Photo-to-Skin / Global Colors / Shape / Advanced Bezier & JSON) -->
       <aside class="studio-drawer" id="drawer-more" aria-label="更多工具" hidden>
         <div class="studio-drawer-head">
           <h3>更多创作工具</h3>
@@ -438,7 +468,6 @@ SOFTWARE.</pre>
         <div class="panel-column drawer-panel-inner">
           <nav class="tab-bar" role="tablist">
             <button type="button" class="tab-btn active" data-tab="photo" role="tab">传猫照生成</button>
-            <button type="button" class="tab-btn" data-tab="templates" role="tab">模板库</button>
             <button type="button" class="tab-btn" data-tab="palette" role="tab">全局毛色</button>
             <button type="button" class="tab-btn" data-tab="shape" role="tab">全部体型</button>
             <button type="button" class="tab-btn" data-tab="project" role="tab">多层原稿与源码</button>
@@ -583,26 +612,7 @@ SOFTWARE.</pre>
               </div>
             </section>
 
-            <!-- TAB 2: Templates -->
-            <section class="tab-panel" id="tab-templates">
-              <div class="card-section">
-                <div class="section-head">
-                  <h2>内置皮肤</h2>
-                  <span class="muted-note">点击载入并二次修改</span>
-                </div>
-                <div class="template-grid" id="official-template-grid"></div>
-              </div>
-
-              <div class="card-section">
-                <div class="section-head">
-                  <h2>猫咪预设</h2>
-                  <span class="muted-note">含狸花/玳瑁/渐层/豹纹等难画花色 · 全版本可用</span>
-                </div>
-                <div class="template-grid" id="preset-template-grid"></div>
-              </div>
-            </section>
-
-            <!-- TAB 3: Palette -->
+            <!-- TAB 2: Palette -->
             <section class="tab-panel" id="tab-palette">
               <div class="card-section">
                 <div class="section-head">
@@ -964,15 +974,15 @@ SOFTWARE.</pre>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="./i18n.js?v=20261204l"></script>
-  <script src="./spec.js?v=20261204l"></script>
-  <script src="./renderer.js?v=20261204l"></script>
-  <script src="./pixel-layers.js?v=20261204l"></script>
-  <script src="./decorations.js?v=20261204l"></script>
-  <script src="./photo-analyzer.js?v=20261204l"></script>
-  <script src="./templates.js?v=20261204l"></script>
-  <script src="./app.js?v=20261204l"></script>
-  <script src="./exploded-studio.js?v=20261204l"></script>
-  <script src="./paint-studio.js?v=20261204l"></script>
+  <script src="./i18n.js?v=20261207a"></script>
+  <script src="./spec.js?v=20261207a"></script>
+  <script src="./renderer.js?v=20261207a"></script>
+  <script src="./pixel-layers.js?v=20261207a"></script>
+  <script src="./decorations.js?v=20261207a"></script>
+  <script src="./photo-analyzer.js?v=20261207a"></script>
+  <script src="./templates.js?v=20261207a"></script>
+  <script src="./app.js?v=20261207a"></script>
+  <script src="./exploded-studio.js?v=20261207a"></script>
+  <script src="./paint-studio.js?v=20261207a"></script>
 </body>
 </html>

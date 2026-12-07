@@ -138,6 +138,7 @@ struct SkinLibrary {
         SkinSpec spec;
         if (!SkinSpec::parse(bytes, spec, error)) return false;
         if (!ensureDir()) { error = "无法创建皮肤文件夹 " + wideToUtf8(dir()); return false; }
+
         std::wstring target = dir() + L"\\" + utf8ToWide(spec.id) + L".kurocat";
         std::wstring tmp = target + L".tmp";
         HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);

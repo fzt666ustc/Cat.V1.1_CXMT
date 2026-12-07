@@ -1569,7 +1569,8 @@ textarea {
 }
 
 .tab-panel.active,
-#drawer-accessories .tab-panel {
+#drawer-accessories .tab-panel,
+#drawer-templates .tab-panel {
   display: flex;
 }
 

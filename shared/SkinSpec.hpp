@@ -30,6 +30,7 @@ enum class SkinSpace : int { Head = 0, Skull, Body, Tail, LeftEar, RightEar, Lef
 enum class SkinBuild : int { Standard = 0, Sleek };
 enum class SkinHeadSurface : int { Dome = 0, Plane };
 enum class SkinAnchorPoint : int { HeadTop = 0, Face, Neck, TailTip, Desk };
+enum class SkinPendantMode : int { None = 0, CollarSplit, TopRing };
 enum class SkinRenderStyle : int { Standard = 0, Douni, Dazed, Beagle };
 enum class SkinTypingStyle : int { Standard = 0, Douni };
 
@@ -79,6 +80,12 @@ struct SkinDecoration {
     int pixelWidth = 0, pixelHeight = 0;
     SkinAnchorPoint anchor = SkinAnchorPoint::HeadTop;
     float offsetX = 0, offsetY = 0, scale = 1, rotation = 0; // rotation in degrees
+    SkinPendantMode pendantMode = SkinPendantMode::None;
+    float pendantSplitY = 0.0f; // normalized [0.02..0.95] splitY (CollarSplit) or hingeY (TopRing)
+    float pendantSlide = 0.0f;  // canvas units of horizontal neck glide at sin(yaw) = 1
+    mutable int8_t legacyPendantResolved = -1; // -1 = unchecked, 0 = None, 1 = CollarSplit, 2 = TopRing
+    mutable float legacyPendantSplitY = 0.0f;
+    mutable float legacyPendantSlide = 0.0f;
     mutable std::shared_ptr<void> nativeImage; // decoded platform image cache (cairo surface / GDI+ bitmap)
 };
 
@@ -738,6 +745,27 @@ inline bool SkinSpec::parse(const std::string& bytes, SkinSpec& out, std::string
             if (!ok) continue;
             if (!number(c, d.get("offsetX"), f + ".offsetX", -120, 120, deco.offsetX) || !number(c, d.get("offsetY"), f + ".offsetY", -120, 120, deco.offsetY) ||
                 !number(c, d.get("scale"), f + ".scale", 0.05, 4, deco.scale) || !number(c, d.get("rotation"), f + ".rotation", -180, 180, deco.rotation)) { error = c.error; return false; }
+            if (deco.anchor == SkinAnchorPoint::Neck) {
+                if (const Value* pend = d.get("pendant"); pend && pend->type == Value::JObject) {
+                    if (const Value* pm = pend->get("mode"); pm && pm->type == Value::JString) {
+                        if (pm->s == "collarSplit") {
+                            deco.pendantMode = SkinPendantMode::CollarSplit;
+                            deco.pendantSplitY = 84.0f / 216.0f;
+                            deco.pendantSlide = 6.4f;
+                            Ctx pc;
+                            number(pc, pend->get("splitY"), f + ".pendant.splitY", 0.05, 0.95, deco.pendantSplitY);
+                            number(pc, pend->get("slide"), f + ".pendant.slide", 0.0, 20.0, deco.pendantSlide);
+                        } else if (pm->s == "topRing") {
+                            deco.pendantMode = SkinPendantMode::TopRing;
+                            deco.pendantSplitY = 0.16f;
+                            deco.pendantSlide = 5.6f;
+                            Ctx pc;
+                            number(pc, pend->get("hingeY"), f + ".pendant.hingeY", 0.02, 0.95, deco.pendantSplitY);
+                            number(pc, pend->get("slide"), f + ".pendant.slide", 0.0, 20.0, deco.pendantSlide);
+                        }
+                    }
+                }
+            }
             s.decorations.push_back(std::move(deco));
         }
     }

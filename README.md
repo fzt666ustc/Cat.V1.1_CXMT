@@ -1,12 +1,24 @@
-# Cat.V1.6_CXMT
+# Cat.V1.7_CXMT
 
-Cat.V1.6_CXMT 是基于 KuroCat 的桌宠二创，当前目录已合并上游 Windows v1.7.1 的皮肤解析、绘制和音效代码，保留 CXMT 的原生界面与唤醒方式。项目最初为长鑫存储（CXMT）员工的桌面场景制作，也欢迎其他人使用。个人独立维护，依 MIT 许可开放使用、修改和分发。分发时请保留原始版权声明和许可文本。[上游版本](https://github.com/chanke17/KuroCat/releases/tag/v1.7.1) · [MIT 许可](LICENSE)
+Cat.V1.7_CXMT 是基于 KuroCat 的桌宠二创，当前目录已合并上游 Windows v1.7.1 的皮肤解析、绘制和音效代码，保留 CXMT 的原生界面与唤醒方式。项目最初为长鑫存储（CXMT）员工的桌面场景制作，也欢迎其他人使用。个人独立维护，依 MIT 许可开放使用、修改和分发。分发时请保留原始版权声明和许可文本。[上游版本](https://github.com/chanke17/KuroCat/releases/tag/v1.7.1) · [MIT 许可](LICENSE)
 
 ## 下载和启动
 
-在 Windows 10/11 x64 下载 [Cat.V1.6_CXMT 完整包](https://github.com/fzt666ustc/Cat.V1.1_CXMT/archive/refs/tags/Cat.V1.6_CXMT.zip)，解压整个 ZIP，然后双击根目录的 `run.bat`。桌宠启动后，在它身上右键选择「猫咪皮肤 → 皮肤离线工厂」。也可以直接打开 `cat-v1-cxmt/assets/SkinWorkshop/index.html`，在浏览器里离线编辑、预览和导出 `.kurocat`。
+在 Windows 10/11 x64 下载 [Cat.V1.7_CXMT 完整包](https://github.com/fzt666ustc/Cat.V1.1_CXMT/archive/refs/tags/Cat.V1.7_CXMT.zip)，解压整个 ZIP，然后双击根目录的 `run.bat`。桌宠启动后，在它身上右键选择「猫咪皮肤 → 皮肤离线工厂」。也可以直接打开 `cat-v1-cxmt/assets/SkinWorkshop/index.html`，在浏览器里离线编辑、预览和导出 `.kurocat`。
 
-项目继续在原 GitHub 仓库 [Cat.V1.1_CXMT](https://github.com/fzt666ustc/Cat.V1.1_CXMT) 更新。上方链接指向固定的 `Cat.V1.6_CXMT` 版本，包含程序、工坊、CIMI 技能和独立启动入口。
+项目继续在原 GitHub 仓库 [Cat.V1.1_CXMT](https://github.com/fzt666ustc/Cat.V1.1_CXMT) 更新。上方链接指向固定的 `Cat.V1.7_CXMT` 版本，包含程序、工坊、CIMI 技能和独立启动入口。
+
+## V1.7 更新
+
+- **开机自动启动**默认开启。首次解压并运行 Cat 后，Windows 会在以后登录当前账户时从该目录启动。可在「Cat 设置 → 系统」关闭，旁边会显示启动项当前状态。如果在 Windows「启动应用」里禁用了 Cat，状态会同步显示。启动项受公司策略限制时，可以继续用 `run.bat` 手动启动。
+- Cat 已在桌面时，再双击 `run.bat` 或在 CIMI 呼叫「二狗」会唤醒当前桌宠。建议把便携包解压到准备长期保留的文件夹。若移动目录，请先退出 Cat，再从新位置双击 `run.bat`，以更新启动项的路径。
+- 设置的中英文切换会在当前窗口内更新。右键菜单、设置窗口和改名对话框沿用新版布局。
+- 「Cat 设置 → 互动」新增「显示鼠标按键气泡」，默认关闭。开启后，防窥模式选「关」时显示左键、右键和中键文字，猫爪点击动作照常。
+- 离线工坊的「模板库」移到编辑页顶栏。「二狗」等胸口名牌导入桌宠后随转头摆动，新导出的皮肤继续附带兼容旧版的 PNG。
+
+### 公司电脑复测
+
+先退出旧 Cat，解压 V1.7 到固定文件夹，双击 `run.bat`。在「Cat 设置 → 系统」核对「开机自动启动」和旁边的状态。注销或重启后登录，确认出现一只 Cat，再在 CIMI 唤醒一次。关闭自启后重新登录，可以核对设置是否生效。会议和 CIMI 的实际表现请以公司 Windows 设备测试为准。
 
 ## V1.6 会议功能修复
 

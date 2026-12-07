@@ -49,7 +49,9 @@ struct CatSettings {
     UINT hideHotkeyVirtualKey = VK_OEM_3;
     UINT hideHotkeyModifiers = MOD_CONTROL;
     bool showKeyBadges = true;
+    bool showMouseClickBubbles = false;
     bool showKeyLegends = true;
+    bool launchAtStartup = true;
     bool footEasterEgg = true;
     bool tailEasterEgg = true;
     bool keyboardMarquee = true;
@@ -154,6 +156,7 @@ struct CatSettings {
             hideHotkeyModifiers = MOD_CONTROL;
         }
         showKeyBadges    = readDword(L"ShowKeyBadges", 1) != 0;
+        showMouseClickBubbles = readDword(L"ShowMouseClickBubbles", 0) != 0;
         showKeyLegends = true;
         footEasterEgg    = readDword(L"FootEasterEgg", 1) != 0;
         tailEasterEgg    = readDword(L"TailEasterEgg", 1) != 0;
@@ -260,6 +263,7 @@ struct CatSettings {
         writeDword(L"HideHotkeyKey", hideHotkeyVirtualKey);
         writeDword(L"HideHotkeyModifiers", hideHotkeyModifiers);
         writeDword(L"ShowKeyBadges", showKeyBadges ? 1 : 0);
+        writeDword(L"ShowMouseClickBubbles", showMouseClickBubbles ? 1 : 0);
         writeDword(L"ShowKeyLegends", showKeyLegends ? 1 : 0);
         writeDword(L"FootEasterEgg", footEasterEgg ? 1 : 0);
         writeDword(L"TailEasterEgg", tailEasterEgg ? 1 : 0);
@@ -561,6 +565,53 @@ public:
     bool isYawning_ = false;
     bool hasYawnedThisIdle_ = false;
 
+    // Neck collar/pendant Newtonian gravity pendulum (exact match to Workshop renderer.js)
+    float neckPendulumAngle = 0.0f;
+    float neckPendulumVel = 0.0f;
+    bool hasPrevNeckX_ = false;
+    float prevNeckX_ = 0.0f;
+    float neckVx_ = 0.0f;
+    bool hasPrevNeckSquash_ = false;
+    float prevNeckSquash_ = 1.0f;
+
+    void stepNeckPendulum(float dt, float hunt) {
+        if (dt <= 0.0005f) return;
+        const float safeDt = std::min(0.05f, dt);
+        const float neckX = bodyShiftX.value
+            + headYaw.value * 11.5f
+            + scruffSwing.value * 28.0f
+            + bodyTilt.value * 32.0f
+            + headTilt.value * 10.0f;
+        const float prevNeckX = hasPrevNeckX_ ? prevNeckX_ : neckX;
+        hasPrevNeckX_ = true;
+        const float rawNeckVx = (neckX - prevNeckX) / safeDt;
+        const float prevNeckVx = neckVx_;
+        const float neckVx = prevNeckVx + (rawNeckVx - prevNeckVx) * std::min(1.0f, safeDt * 26.0f);
+        const float neckAx = std::clamp((neckVx - prevNeckVx) / safeDt, -2200.0f, 2200.0f);
+        prevNeckX_ = neckX;
+        neckVx_ = neckVx;
+
+        const float prevSquash = hasPrevNeckSquash_ ? prevNeckSquash_ : bodySquash.value;
+        hasPrevNeckSquash_ = true;
+        const float squashDiff = bodySquash.value - prevSquash;
+        prevNeckSquash_ = bodySquash.value;
+        const float typingKick = std::clamp(squashDiff / safeDt, -6.0f, 6.0f) * std::sin(time * 13.7f) * 1.4f;
+        const float huntKick = hunt > 0.08f ? std::sin(time * 19.0f) * hunt * 3.2f : 0.0f;
+
+        // Effective pendulum length L ~ 34 canvas units; +neckAx swings bottom LEFT (+angle)
+        const float inertialAccel = neckAx / 34.0f + typingKick + huntKick;
+        const float restAngle = isScruffDragging_
+            ? std::clamp(scruffSwing.value * 0.48f, -0.38f, 0.38f)
+            : 0.0f;
+        float curVel = neckPendulumVel + inertialAccel * safeDt;
+        const float force = (restAngle - neckPendulumAngle) * 138.0f;
+        const float damp = curVel * 5.8f;
+        curVel += (force - damp) * safeDt;
+        const float nextA = neckPendulumAngle + curVel * safeDt;
+        neckPendulumAngle = std::clamp(nextA, -0.44f, 0.44f);
+        neckPendulumVel = std::clamp(curVel, -8.5f, 8.5f);
+    }
+
     float effectiveEyeClosure() const {
         float petClose = isMeetingOvertime ? 0.0f : std::max(petHeadIntensity, petBodyIntensity * 0.62f);
         float sleepClose = std::max(sleepiness * 0.92f, yawnAmount * 0.96f);
@@ -571,6 +622,13 @@ public:
     float breathingOffset() const { return std::sin(time * 2.1f) * 1.6f; }
     bool isHappyClosedEyes() const { return !isMeetingOvertime && petHeadIntensity > 0.45f; }
     bool isBlissfulSquint() const { return !isMeetingOvertime && petBodyIntensity > 0.35f && !isHappyClosedEyes(); }
+
+    void clearMouseBubbles() {
+        floatingKeycaps.erase(
+            std::remove_if(floatingKeycaps.begin(), floatingKeycaps.end(),
+                           [](const FloatingKeycap& b) { return b.isMouseBadge; }),
+            floatingKeycaps.end());
+    }
 
     void clearKeyPresentation() {
         keyGlow.clear();
@@ -602,6 +660,9 @@ public:
                         const std::unordered_set<PhysicalKey>* activeKeys = nullptr) {
         double now = nowSeconds();
         updatePrivacy(settings.keyboardPrivacy);
+        if (!settings.showMouseClickBubbles || privacy_ != KeyboardPrivacy::Off) {
+            clearMouseBubbles();
+        }
         if (privacy_ == KeyboardPrivacy::High) {
             auto held = activeKeys ? *activeKeys : std::unordered_set<PhysicalKey>{};
             held.insert(key);
@@ -722,7 +783,7 @@ public:
             }
             pupilScale.target = 1.12f;
             earTwitch.velocity -= 2.2f;
-            if (privacy_ == KeyboardPrivacy::Off) {
+            if (settings.showMouseClickBubbles && privacy_ == KeyboardPrivacy::Off) {
                 const wchar_t* label = settings.isEnglish
                     ? (button == 0 ? L"LMB" : (button == 1 ? L"RMB" : L"MMB"))
                     : (button == 0 ? L"左键" : (button == 1 ? L"右键" : L"中键"));
@@ -861,6 +922,9 @@ public:
 
         double now = nowSeconds();
         updatePrivacy(settings.keyboardPrivacy);
+        if (!settings.showMouseClickBubbles || privacy_ != KeyboardPrivacy::Off) {
+            clearMouseBubbles();
+        }
         std::unordered_set<PhysicalKey> displayKeys;
         std::vector<PhysicalKey> displayOrder;
         const bool masked = !peeking && privacy_ == KeyboardPrivacy::High;
@@ -1484,6 +1548,8 @@ public:
             headTilt.target = bodyTilt.target * 0.45f + headYaw.value * (0.11f + hunt * 0.05f) - headYaw.value * headPitch.value * 0.04f + lie * 0.12f * (1.0f - 0.5f * classicSleepBlend);
         }
         headTilt.step(dt, 130.0f, 16.0f);
+
+        stepNeckPendulum(dt, hunt);
 
         eyeGaze.setTarget({ lookX * 0.88f, lookY * 0.85f });
         eyeGaze.step(dt, 210.0f + hunt * 80.0f, 21.0f);

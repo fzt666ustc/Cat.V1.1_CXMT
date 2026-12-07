@@ -273,6 +273,33 @@
   // Validate a raw JSON object against formatVersion 1 rules (matching shared/SkinSpec.hpp)
   // --- Decorations (stickers): base64 PNG helpers shared by the editor and 喵包机 ---
   const DECO_ANCHORS = ['headTop', 'face', 'neck', 'tailTip', 'desk'];
+  const PENDANT_MODES = ['collarSplit', 'topRing'];
+
+  function round4(v) {
+    return Math.round(v * 10000) / 10000;
+  }
+
+  function normalizePendant(rawPendant, anchor) {
+    if (anchor !== 'neck' || !rawPendant || typeof rawPendant !== 'object') return null;
+    const mode = rawPendant.mode;
+    if (!PENDANT_MODES.includes(mode)) return null;
+    if (mode === 'collarSplit') {
+      const splitY = typeof rawPendant.splitY === 'number' && isFinite(rawPendant.splitY)
+        ? round4(clamp(rawPendant.splitY, 0.05, 0.95))
+        : round4(84 / 216);
+      const slide = typeof rawPendant.slide === 'number' && isFinite(rawPendant.slide)
+        ? round2(clamp(rawPendant.slide, 0, 20))
+        : 6.4;
+      return { mode, splitY, slide };
+    }
+    const hingeY = typeof rawPendant.hingeY === 'number' && isFinite(rawPendant.hingeY)
+      ? round4(clamp(rawPendant.hingeY, 0.02, 0.95))
+      : 0.16;
+    const slide = typeof rawPendant.slide === 'number' && isFinite(rawPendant.slide)
+      ? round2(clamp(rawPendant.slide, 0, 20))
+      : 5.6;
+    return { mode, hingeY, slide };
+  }
 
   function stripDataUrl(b64) {
     return typeof b64 === 'string' ? b64.replace(/^data:image\/png;base64,/, '').replace(/\s+/g, '') : '';
@@ -416,6 +443,10 @@
         if (!DECO_ANCHORS.includes(d.anchor)) return { ok: false, error: `decorations[${i}].anchor 必须是 headTop / face / neck / tailTip / desk 之一` };
         for (const k of ['offsetX', 'offsetY', 'scale', 'rotation']) {
           if (d[k] !== undefined && (typeof d[k] !== 'number' || !isFinite(d[k]))) return { ok: false, error: `decorations[${i}].${k} 必须是数字` };
+        }
+        if (d.pendant !== undefined && d.pendant !== null) {
+          if (typeof d.pendant !== 'object' || Array.isArray(d.pendant)) return { ok: false, error: `decorations[${i}].pendant 必须是对象` };
+          if (!PENDANT_MODES.includes(d.pendant.mode)) return { ok: false, error: `decorations[${i}].pendant.mode 无效` };
         }
       }
     }
@@ -576,14 +607,19 @@
       idleLegsTinted: raw.idleLegs !== 'chest',
       regions,
       marks,
-      decorations: (raw.decorations || []).filter((d) => d && DECO_ANCHORS.includes(d.anchor) && pngInfo(d.png)).slice(0, 8).map((d) => ({
-        png: stripDataUrl(d.png),
-        anchor: d.anchor,
-        offsetX: clamp(typeof d.offsetX === 'number' ? d.offsetX : 0, -120, 120),
-        offsetY: clamp(typeof d.offsetY === 'number' ? d.offsetY : 0, -120, 120),
-        scale: clamp(typeof d.scale === 'number' ? d.scale : 1, 0.05, 4),
-        rotation: clamp(typeof d.rotation === 'number' ? d.rotation : 0, -180, 180)
-      })),
+      decorations: (raw.decorations || []).filter((d) => d && DECO_ANCHORS.includes(d.anchor) && pngInfo(d.png)).slice(0, 8).map((d) => {
+        const out = {
+          png: stripDataUrl(d.png),
+          anchor: d.anchor,
+          offsetX: clamp(typeof d.offsetX === 'number' ? d.offsetX : 0, -120, 120),
+          offsetY: clamp(typeof d.offsetY === 'number' ? d.offsetY : 0, -120, 120),
+          scale: clamp(typeof d.scale === 'number' ? d.scale : 1, 0.05, 4),
+          rotation: clamp(typeof d.rotation === 'number' ? d.rotation : 0, -180, 180)
+        };
+        const pendant = normalizePendant(d.pendant, d.anchor);
+        if (pendant) out.pendant = pendant;
+        return out;
+      }),
       colorpoint: Boolean(pal.points)
     };
     resolved.hasPartTexture = (key) => Boolean(
@@ -697,14 +733,19 @@
     if (raw.decorations && raw.decorations.length > 0) {
       const decos = raw.decorations.filter((d) => d && DECO_ANCHORS.includes(d.anchor) && pngInfo(d.png)).slice(0, 8);
       if (decos.length) {
-        clean.decorations = decos.map((d) => ({
-          png: stripDataUrl(d.png),
-          anchor: d.anchor,
-          offsetX: round2(clamp(typeof d.offsetX === 'number' ? d.offsetX : 0, -120, 120)),
-          offsetY: round2(clamp(typeof d.offsetY === 'number' ? d.offsetY : 0, -120, 120)),
-          scale: round2(clamp(typeof d.scale === 'number' ? d.scale : 1, 0.05, 4)),
-          rotation: round2(clamp(typeof d.rotation === 'number' ? d.rotation : 0, -180, 180))
-        }));
+        clean.decorations = decos.map((d) => {
+          const out = {
+            png: stripDataUrl(d.png),
+            anchor: d.anchor,
+            offsetX: round2(clamp(typeof d.offsetX === 'number' ? d.offsetX : 0, -120, 120)),
+            offsetY: round2(clamp(typeof d.offsetY === 'number' ? d.offsetY : 0, -120, 120)),
+            scale: round2(clamp(typeof d.scale === 'number' ? d.scale : 1, 0.05, 4)),
+            rotation: round2(clamp(typeof d.rotation === 'number' ? d.rotation : 0, -180, 180))
+          };
+          const pendant = normalizePendant(d.pendant, d.anchor);
+          if (pendant) out.pendant = pendant;
+          return out;
+        });
       }
     }
 
