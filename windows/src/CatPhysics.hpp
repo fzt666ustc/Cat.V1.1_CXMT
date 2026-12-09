@@ -63,6 +63,9 @@ struct CatSettings {
     bool autoHeadphonesOnMusic = true;
     bool autoTuckInMeeting = false;
     bool autoMuteInMeeting = true;
+    bool hideInScreenshots = true;
+    UINT screenshotHotkeyVirtualKey = 0;   // 0 = unset (only built-in Win+Shift+S / PrtScn / overlay detection)
+    UINT screenshotHotkeyModifiers = 0;
     bool alwaysHunt = false;
     int keySoundProfile = 0;
     int keySoundVolume = 60;
@@ -173,6 +176,13 @@ struct CatSettings {
         autoHeadphonesOnMusic = readDword(L"AutoHeadphonesOnMusic", 1) != 0;
         autoTuckInMeeting = readDword(L"AutoTuckInMeeting", 0) != 0;
         autoMuteInMeeting = readDword(L"AutoMuteInMeeting", 1) != 0;
+        hideInScreenshots = readDword(L"HideInScreenshots", 1) != 0;
+        screenshotHotkeyVirtualKey = readDword(L"ScreenshotHotkeyKey", 0);
+        screenshotHotkeyModifiers = readDword(L"ScreenshotHotkeyModifiers", 0) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN);
+        if (screenshotHotkeyVirtualKey > 254) {
+            screenshotHotkeyVirtualKey = 0;
+            screenshotHotkeyModifiers = 0;
+        }
         alwaysHunt = readDword(L"AlwaysHunt", 0) != 0;
         keySoundProfile = static_cast<int>(std::min(readDword(L"KeySoundProfile", 0), DWORD{4}));
         keySoundVolume = static_cast<int>(std::min(readDword(L"KeySoundVolume", 60), DWORD{100}));
@@ -276,6 +286,9 @@ struct CatSettings {
         writeDword(L"AutoHeadphonesOnMusic", autoHeadphonesOnMusic ? 1 : 0);
         writeDword(L"AutoTuckInMeeting", autoTuckInMeeting ? 1 : 0);
         writeDword(L"AutoMuteInMeeting", autoMuteInMeeting ? 1 : 0);
+        writeDword(L"HideInScreenshots", hideInScreenshots ? 1 : 0);
+        writeDword(L"ScreenshotHotkeyKey", screenshotHotkeyVirtualKey);
+        writeDword(L"ScreenshotHotkeyModifiers", screenshotHotkeyModifiers);
         writeDword(L"AlwaysHunt", alwaysHunt ? 1 : 0);
         writeDword(L"KeySoundProfile", keySoundProfile);
         writeDword(L"KeySoundVolume", keySoundVolume);
@@ -1505,8 +1518,13 @@ public:
         float curDx = (localWorldDx / 290.0f) * flipSign;
         float curDy = localWorldDy / 260.0f;
         if (peeking) {
-            curDx = peekPointer ? (peekPointer->x - 180.0f) / 290.0f : 0.0f;
-            curDy = peekPointer ? (peekPointer->y - 186.0f) / 260.0f : 0.0f;
+            // Map the full-screen cursor in peek canvas space relative to the actual head/eye origin
+            // and scale by PeekScale * dpiScale so peek tracking matches normal mode 1:1 across the whole desktop.
+            const float peekHeadX = (douniSkin || beagleSkin) ? 180.0f : eyeOrigin.x;
+            const float peekHeadY = (douniSkin || beagleSkin) ? 186.0f : eyeOrigin.y;
+            const float peekToScreenPx = 0.72f * std::max(0.5f, winW / 130.0f);
+            curDx = peekPointer ? ((peekPointer->x - peekHeadX) * peekToScreenPx) / 290.0f : 0.0f;
+            curDy = peekPointer ? ((peekPointer->y - peekHeadY) * peekToScreenPx) / 260.0f : 0.0f;
         }
         float curMag = std::hypot(curDx, curDy);
         float clampedCur = std::min(1.0f, curMag);

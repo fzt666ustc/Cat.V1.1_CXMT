@@ -1945,6 +1945,7 @@
       name: opts.name || '手绘原画小猫',
       author: 'KuroCat 皮肤工坊',
       palette,
+      partTextureOptions: opts.eyeMode === 'keep' ? { irisOpacity: 0, pupilOpacity: 0 } : undefined,
       shape: {
         build: 'standard',
         bodyWidth: 1.0,
@@ -1984,9 +1985,104 @@
     };
   }
 
+  /**
+   * Build a real-photo cat skin that preserves the photo's ACTUAL face & eyes on the 3D turning head
+   * (`partTextures.head`) while matching ears, body, animated paws & wagging tail from the photo's fur palette.
+   */
+  function buildPhotoFaceSkin(imgSource, cropBox, options) {
+    const opts = Object.assign({
+      name: '照片原脸小猫',
+      tone: 'balanced'
+    }, options || {});
+
+    // Reuse vector analysis for authentic matched ears/body/paws/tail palette & swatches
+    const baseRes = analyzeCatPhoto(imgSource, cropBox, {
+      ...opts,
+      sourceType: 'photo',
+      includeNose: false,
+      includeIris: false
+    });
+
+    const iw = imgSource.naturalWidth || imgSource.width || 256;
+    const ih = imgSource.naturalHeight || imgSource.height || 256;
+    const sx = clamp((cropBox ? cropBox.x : 0.08) * iw, 0, iw - 1);
+    const sy = clamp((cropBox ? cropBox.y : 0.06) * ih, 0, ih - 1);
+    const sw = clamp((cropBox ? cropBox.w : 0.84) * iw, 16, iw - sx);
+    const sh = clamp((cropBox ? cropBox.h : 0.88) * ih, 16, ih - sy);
+
+    // Map the photo's head region (norm x: 0.14..0.86, y: 0.07..0.59) cleanly onto the 256x256 head dome UV
+    // (PART_UV.head: x0=-56..56, y0=-46..44; visible head silhouette spans roughly x=-44..44, y=-34..32)
+    const headCanvas = document.createElement('canvas');
+    headCanvas.width = 256;
+    headCanvas.height = 256;
+    const hctx = headCanvas.getContext('2d');
+    hctx.imageSmoothingEnabled = true;
+    hctx.imageSmoothingQuality = 'high';
+
+    const faceX = sx + sw * 0.10;
+    const faceY = sy + sh * 0.05;
+    const faceW = sw * 0.80;
+    const faceH = sh * 0.56;
+
+    // Draw zoomed face centered slightly above UV midpoint to align eyes around y=-2 in head space
+    hctx.save();
+    hctx.beginPath();
+    hctx.ellipse(128, 128, 114, 108, 0, 0, Math.PI * 2);
+    hctx.clip();
+    hctx.drawImage(imgSource, faceX, faceY, faceW, faceH, 6, 8, 244, 240);
+    hctx.restore();
+
+    // Soft outer radial feather so the photo's fur blends seamlessly into the 3D silhouette edge
+    const id = hctx.getImageData(0, 0, 256, 256);
+    const d = id.data;
+    for (let y = 0; y < 256; y++) {
+      for (let x = 0; x < 256; x++) {
+        const nx = (x - 128) / 112;
+        const ny = (y - 128) / 106;
+        const r = Math.hypot(nx, ny);
+        if (r > 0.82) {
+          const k = clamp(1 - (r - 0.82) / 0.18, 0, 1);
+          const idx = (y * 256 + x) * 4 + 3;
+          d[idx] = Math.round(d[idx] * k * k * (3 - 2 * k));
+        }
+      }
+    }
+    hctx.putImageData(id, 0, 0);
+
+    const headPng = headCanvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+    const spec = Object.assign({}, baseRes.spec, {
+      formatVersion: 2,
+      partTextures: { head: headPng },
+      partTextureOptions: {
+        irisOpacity: 0,
+        pupilOpacity: 0,
+        hideDefaultNose: true,
+        hideDefaultMouth: true
+      }
+    });
+    // Strip head regions/marks so they don't show behind feathered photo edge
+    spec.regions = (spec.regions || []).filter((r) => r.space !== 'head' && r.space !== 'skull');
+    spec.marks = (spec.marks || []).filter((m) => m.space !== 'head' && m.space !== 'skull');
+
+    const thumb = document.createElement('canvas');
+    thumb.width = 96;
+    thumb.height = 86;
+    thumb.getContext('2d').drawImage(headCanvas, 0, 0, 256, 256, 5, 0, 86, 86);
+
+    return {
+      spec,
+      modeLabel: '照片原脸直贴（保留照片真眼）',
+      reason: '已将照片中猫咪的真实脸部与眼睛贴合到 3D 转动头部，默认卡通眼睛与黑瞳已自动调为 100% 透明隐藏，同时匹配了耳朵、身体、尾巴与打字猫爪毛色。',
+      swatches: baseRes.swatches,
+      segDataUrl: thumb.toDataURL('image/png'),
+      diagnostics: baseRes.diagnostics
+    };
+  }
+
   global.KuroPhotoAnalyzer = {
     analyzeCatPhoto,
     detectDrawingCrop,
-    buildOriginalDrawingSkin
+    buildOriginalDrawingSkin,
+    buildPhotoFaceSkin
   };
 })(window);

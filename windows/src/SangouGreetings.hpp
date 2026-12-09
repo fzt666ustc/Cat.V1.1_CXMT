@@ -794,6 +794,8 @@ inline std::wstring chooseGreeting(Lines pool, bool english, std::wstring_view p
 constexpr std::optional<GreetingPeriod> scheduledPeriod(int hour, int minute) {
     if (hour == 13 && minute == 5) return GreetingPeriod::lunch;
     if (hour == 17 && minute == 30) return GreetingPeriod::evening;
+    if (hour == 19 && minute == 30) return GreetingPeriod::overtime;
+    if (hour == 0 && minute == 0) return GreetingPeriod::midnight;
     return std::nullopt;
 }
 
@@ -844,6 +846,73 @@ inline std::wstring openingGreeting(CivilDay date, bool english, std::wstring_vi
     const auto pool = detail::linesFor(plan, lineDate, GreetingPeriod::opening);
     const auto suffix = plan.secondary ? detail::secondaryCue(*plan.secondary, english) : L"";
     return detail::chooseGreeting(pool, english, previous, petName, suffix);
+}
+
+enum class DailyDeskOrnament {
+    None = 0,
+    YearEndBonus,
+    Payday,
+    SpringFestival,
+    LanternFestival,
+    Qingming,
+    LaborDay,
+    DragonBoat,
+    Qixi,
+    MidAutumn,
+    NationalDay,
+    WinterSolstice,
+    Christmas,
+    NewYear
+};
+
+namespace detail {
+constexpr DailyDeskOrnament ornamentForFestival(Festival f) {
+    switch (f) {
+        case Festival::newYear: return DailyDeskOrnament::NewYear;
+        case Festival::springFestival:
+        case Festival::lunarNewYearsEve: return DailyDeskOrnament::SpringFestival;
+        case Festival::lanternFestival: return DailyDeskOrnament::LanternFestival;
+        case Festival::qingming: return DailyDeskOrnament::Qingming;
+        case Festival::laborDay: return DailyDeskOrnament::LaborDay;
+        case Festival::dragonBoat: return DailyDeskOrnament::DragonBoat;
+        case Festival::qixi: return DailyDeskOrnament::Qixi;
+        case Festival::midAutumn: return DailyDeskOrnament::MidAutumn;
+        case Festival::nationalDay: return DailyDeskOrnament::NationalDay;
+        case Festival::winterSolstice: return DailyDeskOrnament::WinterSolstice;
+    }
+    return DailyDeskOrnament::None;
+}
+} // namespace detail
+
+inline DailyDeskOrnament dailyDeskOrnament(CivilDay date) {
+    if (daysUntilBonus(date) == 0) return DailyDeskOrnament::YearEndBonus;
+    if (daysUntilPayday(date) == 0) return DailyDeskOrnament::Payday;
+    const int md = detail::monthDay(date);
+    if (md == 1224 || md == 1225) return DailyDeskOrnament::Christmas;
+    if (const auto festival = detail::namedFestival(date)) {
+        return detail::ornamentForFestival(*festival);
+    }
+    if (const auto* vac = detail::vacationOn(date)) {
+        return detail::ornamentForFestival(vac->festival);
+    }
+    if (!detail::hasPublishedSchedule(date.year)) {
+        if (const auto rest = detail::statutoryRestFestival(date)) {
+            return detail::ornamentForFestival(*rest);
+        }
+    }
+    return DailyDeskOrnament::None;
+}
+
+inline DailyDeskOrnament currentDailyDeskOrnament() {
+    static std::time_t cachedAt = 0;
+    static DailyDeskOrnament cached = DailyDeskOrnament::None;
+    const std::time_t now = std::time(nullptr);
+    if (cachedAt != 0 && now >= cachedAt && (now - cachedAt) < 60) {
+        return cached;
+    }
+    cached = dailyDeskOrnament(todayInChina());
+    cachedAt = now;
+    return cached;
 }
 
 inline std::wstring openingGreeting(bool english, std::wstring_view previous = {},

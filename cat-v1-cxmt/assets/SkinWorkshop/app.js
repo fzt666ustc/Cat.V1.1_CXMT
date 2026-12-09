@@ -23,6 +23,7 @@
   let showWhiteOutline = false; // default OFF for clean canvas preview
   let kbTheme = 'classicMilk';
   let eyeTheme = 'neonChartreuse';
+  let overrideSkinIris = false;
   let pointerTarget = { yaw: 0, pitch: 0, gazeX: 0, gazeY: 0, active: false };
   let editingRegionIdx = -1;
   let draggingHandle = null; // { anchorIdx, kind: 'main'|'in'|'out' }
@@ -55,6 +56,7 @@
   let photoCrop = { x: 0.12, y: 0.06, w: 0.76, h: 0.86 }; // normalized [0..1]
   let photoOpts = {
     sourceType: 'photo',
+    photoRenderMode: 'vector', // 'vector' | 'photoFace'
     colorCount: 3,
     smoothness: 1.0,
     tone: 'balanced',
@@ -241,6 +243,85 @@
     await PixelLayers.restoreProject(project);
     syncNameTagControlsFromSkin();
     syncDeskSignControlsFromSkin();
+    syncEyeOpacityControlsFromSkin();
+  }
+
+  function getEyeOpacity(kind) {
+    const pto = rawSkin.partTextureOptions || {};
+    const rawVal = pto[kind];
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal)) return Spec.clamp(rawVal, 0, 1);
+    if (PixelLayers && usesPixelLayers) {
+      const plOpts = PixelLayers.getOptions();
+      if (typeof plOpts[kind] === 'number' && Number.isFinite(plOpts[kind])) return Spec.clamp(plOpts[kind], 0, 1);
+    }
+    return 1;
+  }
+
+  function syncEyeOpacityControlsFromSkin() {
+    const irisTrans = Math.round((1 - getEyeOpacity('irisOpacity')) * 100);
+    const pupilTrans = Math.round((1 - getEyeOpacity('pupilOpacity')) * 100);
+    const pIris = document.getElementById('photo-iris-transparency');
+    const pIrisVal = document.getElementById('photo-iris-transparency-val');
+    const pPupil = document.getElementById('photo-pupil-transparency');
+    const pPupilVal = document.getElementById('photo-pupil-transparency-val');
+    if (pIris) pIris.value = String(irisTrans);
+    if (pIrisVal) pIrisVal.textContent = irisTrans >= 100 ? '100%（全透明）' : `${irisTrans}%`;
+    if (pPupil) pPupil.value = String(pupilTrans);
+    if (pPupilVal) pPupilVal.textContent = pupilTrans >= 100 ? '100%（全透明）' : `${pupilTrans}%`;
+
+    const palIris = document.getElementById('pal-iris-transparency');
+    const palIrisVal = document.getElementById('pal-iris-transparency-val');
+    const palPupil = document.getElementById('pal-pupil-transparency');
+    const palPupilVal = document.getElementById('pal-pupil-transparency-val');
+    if (palIris) palIris.value = String(irisTrans);
+    if (palIrisVal) palIrisVal.textContent = irisTrans >= 100 ? '100%（全透明）' : `${irisTrans}%`;
+    if (palPupil) palPupil.value = String(pupilTrans);
+    if (palPupilVal) palPupilVal.textContent = pupilTrans >= 100 ? '100%（全透明）' : `${pupilTrans}%`;
+
+    const eyelessWarn = document.getElementById('photo-eyeless-warn');
+    if (eyelessWarn) {
+      const isVectorPhotoOnly = photoImg && photoOpts.sourceType === 'photo' && photoOpts.photoRenderMode !== 'photoFace'
+        && !(rawSkin && rawSkin.partTextures && rawSkin.partTextures.head);
+      eyelessWarn.hidden = !(isVectorPhotoOnly && irisTrans >= 100 && pupilTrans >= 100);
+    }
+  }
+
+  function setEyeOpacity(kind, opacity, skipPaletteRebuild) {
+    if (kind !== 'irisOpacity' && kind !== 'pupilOpacity') return;
+    const clamped = Math.round(Spec.clamp(Number(opacity), 0, 1) * 100) / 100;
+    if (!rawSkin.partTextureOptions || typeof rawSkin.partTextureOptions !== 'object') {
+      rawSkin.partTextureOptions = {};
+    }
+    if (clamped >= 0.999) {
+      delete rawSkin.partTextureOptions[kind];
+      if (!Object.keys(rawSkin.partTextureOptions).length) delete rawSkin.partTextureOptions;
+    } else {
+      rawSkin.partTextureOptions[kind] = clamped;
+    }
+    if (PixelLayers) {
+      PixelLayers.setOption(kind, clamped, { silent: true });
+    }
+    // If original-drawing mode previously cut out eye holes ('live') and user hides both default eyes & pupils,
+    // automatically restore uncut original eyes ('keep') so the artwork's real eyes never vanish into blank holes!
+    const bothClear = getEyeOpacity('irisOpacity') <= 0.002 && getEyeOpacity('pupilOpacity') <= 0.002;
+    if (bothClear && photoImg && photoOpts.sourceType === 'drawing' &&
+        drawingOpts.renderMode === 'original' && drawingOpts.eyeMode === 'live') {
+      drawingOpts.eyeMode = 'keep';
+      document.querySelectorAll('#drawing-eye-pills .pill').forEach((b) => {
+        b.classList.toggle('active', b.dataset.deye === 'keep');
+      });
+      runPhotoAnalysis(true);
+      showToast('已自动还原原画眼睛，避免出现空白眼洞');
+      return;
+    }
+    syncEyeOpacityControlsFromSkin();
+    syncSkin(true, skipPaletteRebuild ? { skipPaletteUI: true } : undefined);
+  }
+
+  function resetPreviewEyeOverride() {
+    overrideSkinIris = false;
+    const sel = document.getElementById('eye-theme-select');
+    if (sel) sel.value = 'skin';
   }
 
   // --- Core Sync ---
@@ -294,9 +375,11 @@
       if (jsonNote) jsonNote.textContent = `${kb} KB（导出时将附带 preview 缩略图）`;
 
       renderTurnCheck();
-      renderPaletteUI();
+      if (!(syncOpts && syncOpts.skipPaletteUI)) renderPaletteUI();
+      else syncEyeOpacityControlsFromSkin();
       renderShapeUI();
       renderDecorationsUI();
+      syncEyeOpacityControlsFromSkin();
       scheduleHistory();
       if (PixelLayers) PixelLayers.scheduleSave();
     }
@@ -367,6 +450,7 @@
     syncSkin();
     syncNameTagControlsFromSkin();
     syncDeskSignControlsFromSkin();
+    syncEyeOpacityControlsFromSkin();
     history.restoring = false;
     updateHistoryButtons();
   }
@@ -547,10 +631,12 @@
     editModeBanner.hidden = true;
     decoBanner.hidden = true;
     if (stageCoatBadge && badgeText) stageCoatBadge.textContent = badgeText;
+    resetPreviewEyeOverride();
     resetPixelWorkspace();
     syncSkin();
     syncNameTagControlsFromSkin();
     syncDeskSignControlsFromSkin();
+    syncEyeOpacityControlsFromSkin();
     commitHistoryNow();
     upgradeLegacyNeckPendants(rawSkin);
     if (toastText) showToast(toastText);
@@ -631,7 +717,7 @@
       off.height = catCanvas.height || 640;
       const octx = off.getContext('2d');
       const activeSkin = penPreviewSkin || resolvedSkin;
-      Renderer.drawScene(octx, activeSkin, animState, { kbTheme, eyeTheme, whiteOutline: showWhiteOutline });
+      Renderer.drawScene(octx, activeSkin, animState, { kbTheme, eyeTheme, overrideSkinIris, whiteOutline: showWhiteOutline });
       const dataUrl = off.toDataURL('image/png');
       const link = document.createElement('a');
       link.download = `${sanitizeFileBaseName(rawSkin.name, 'kurocat')}-preview.png`;
@@ -662,11 +748,53 @@
 
   document.getElementById('keyboard-theme-select').addEventListener('change', (e) => {
     kbTheme = e.target.value;
+    renderTurnCheck();
   });
 
   document.getElementById('eye-theme-select').addEventListener('change', (e) => {
-    eyeTheme = e.target.value;
+    const val = e.target.value;
+    if (val === 'skin') {
+      overrideSkinIris = false;
+    } else {
+      eyeTheme = val;
+      overrideSkinIris = true;
+    }
+    renderTurnCheck();
+    if (window.KuroExplodedStudio && typeof window.KuroExplodedStudio.onSkinSynced === 'function') {
+      window.KuroExplodedStudio.onSkinSynced();
+    }
   });
+
+  const photoIrisSlider = document.getElementById('photo-iris-transparency');
+  const photoPupilSlider = document.getElementById('photo-pupil-transparency');
+  const btnPhotoEyesClear = document.getElementById('btn-photo-eyes-clear');
+  const btnPhotoEyesReset = document.getElementById('btn-photo-eyes-reset');
+  if (photoIrisSlider) {
+    photoIrisSlider.addEventListener('input', () => {
+      const pct = Spec.clamp(Number(photoIrisSlider.value) || 0, 0, 100);
+      setEyeOpacity('irisOpacity', 1 - pct / 100, true);
+    });
+  }
+  if (photoPupilSlider) {
+    photoPupilSlider.addEventListener('input', () => {
+      const pct = Spec.clamp(Number(photoPupilSlider.value) || 0, 0, 100);
+      setEyeOpacity('pupilOpacity', 1 - pct / 100, true);
+    });
+  }
+  if (btnPhotoEyesClear) {
+    btnPhotoEyesClear.addEventListener('click', () => {
+      setEyeOpacity('irisOpacity', 0);
+      setEyeOpacity('pupilOpacity', 0);
+      showToast('已将默认眼睛与黑色瞳孔调成 100% 透明');
+    });
+  }
+  if (btnPhotoEyesReset) {
+    btnPhotoEyesReset.addEventListener('click', () => {
+      setEyeOpacity('irisOpacity', 1);
+      setEyeOpacity('pupilOpacity', 1);
+      showToast('已恢复默认不透明眼睛与瞳孔');
+    });
+  }
 
   function enterRegionEdit() {}
   function exitRegionEdit() {}
@@ -1385,6 +1513,7 @@
     if (!photoImg) return;
     const baseName = photoFilename ? photoFilename.replace(/\.[^.]+$/, '').slice(0, 24) : '照片小猫';
     const useOriginalDrawing = photoOpts.sourceType === 'drawing' && drawingOpts.renderMode === 'original' && Analyzer.buildOriginalDrawingSkin;
+    const usePhotoFace = photoOpts.sourceType === 'photo' && photoOpts.photoRenderMode === 'photoFace' && Analyzer.buildPhotoFaceSkin;
     const result = useOriginalDrawing
       ? Analyzer.buildOriginalDrawingSkin(photoImg, photoCrop, {
           removeBg: drawingOpts.removeBg,
@@ -1393,12 +1522,25 @@
           useCustomCrop: drawingOpts.userAdjustedCrop,
           name: baseName
         })
-      : Analyzer.analyzeCatPhoto(photoImg, photoCrop, {
-          ...photoOpts,
-          name: `${baseName}`
-        });
+      : usePhotoFace
+        ? Analyzer.buildPhotoFaceSkin(photoImg, photoCrop, {
+            ...photoOpts,
+            name: baseName
+          })
+        : Analyzer.analyzeCatPhoto(photoImg, photoCrop, {
+            ...photoOpts,
+            name: `${baseName}`
+          });
 
+    const preserveOpacity = !useOriginalDrawing && !usePhotoFace;
+    const prevPhotoIrisOp = preserveOpacity ? getEyeOpacity('irisOpacity') : 1;
+    const prevPhotoPupilOp = preserveOpacity ? getEyeOpacity('pupilOpacity') : 1;
     rawSkin = result.spec;
+    if (preserveOpacity && (prevPhotoIrisOp < 0.999 || prevPhotoPupilOp < 0.999)) {
+      rawSkin.partTextureOptions = Object.assign({}, rawSkin.partTextureOptions || {});
+      if (prevPhotoIrisOp < 0.999) rawSkin.partTextureOptions.irisOpacity = prevPhotoIrisOp;
+      if (prevPhotoPupilOp < 0.999) rawSkin.partTextureOptions.pupilOpacity = prevPhotoPupilOp;
+    }
     if (!rawSkin.decorations) rawSkin.decorations = [];
     Spec.migrateSkullToHead(rawSkin);
     editingRegionIdx = -1;
@@ -1410,12 +1552,14 @@
     tag.textContent = result.modeLabel;
     stageCoatBadge.textContent = useOriginalDrawing
       ? `手绘原图直用 · ${result.modeLabel}`
-      : `照片色块生成 · ${result.modeLabel}`;
+      : usePhotoFace
+        ? `照片原脸直贴 · 保留真眼`
+        : `照片色块生成 · ${result.modeLabel}`;
 
     const summary = document.getElementById('photo-summary-box');
-    const irisNote = !useOriginalDrawing && result.diagnostics && result.diagnostics.irisDetected
+    const irisNote = preserveOpacity && result.diagnostics && result.diagnostics.irisDetected
       ? '，并自动提取了照片瞳色。'
-      : (useOriginalDrawing ? '' : '。');
+      : (useOriginalDrawing || usePhotoFace ? '' : '。');
     summary.innerHTML = `${result.reason}${irisNote}`;
 
     const segImg = document.getElementById('photo-seg-img');
@@ -1431,15 +1575,19 @@
     `).join('');
 
     const vecCtrl = document.getElementById('photo-vector-controls');
-    if (vecCtrl) vecCtrl.hidden = useOriginalDrawing;
+    if (vecCtrl) vecCtrl.hidden = useOriginalDrawing || usePhotoFace;
     document.getElementById('photo-controls').hidden = false;
+    resetPreviewEyeOverride();
     resetPixelWorkspace();
     syncSkin();
+    syncEyeOpacityControlsFromSkin();
     commitHistoryNow();
     if (!silent) {
       showToast(useOriginalDrawing
         ? `已保留手绘原图生成「${baseName}」，已转化为透明纸图层`
-        : `已提取色块并生成「${baseName}」皮肤`);
+        : usePhotoFace
+          ? `已用照片原脸生成「${baseName}」，完整保留照片真眼`
+          : `已提取色块并生成「${baseName}」皮肤`);
     }
   }
 
@@ -1455,6 +1603,15 @@
       img.onload = () => {
         photoImg = img;
         drawingOpts.userAdjustedCrop = false;
+        if (rawSkin.partTextureOptions) {
+          delete rawSkin.partTextureOptions.irisOpacity;
+          delete rawSkin.partTextureOptions.pupilOpacity;
+          if (!Object.keys(rawSkin.partTextureOptions).length) delete rawSkin.partTextureOptions;
+        }
+        if (PixelLayers) {
+          PixelLayers.setOption('irisOpacity', 1, { silent: true });
+          PixelLayers.setOption('pupilOpacity', 1, { silent: true });
+        }
         document.getElementById('dropzone-empty').hidden = true;
         document.getElementById('photo-workspace').hidden = false;
         if (photoOpts.sourceType === 'drawing') {
@@ -1516,6 +1673,7 @@
       const hex = Spec.rgbToHex(px[0], px[1], px[2]);
       if (photoEyedropTarget === 'iris') {
         rawSkin.palette.iris = hex;
+        resetPreviewEyeOverride();
         showToast(`已从照片吸取瞳色 ${hex}`);
       } else {
         rawSkin.palette.body = hex;
@@ -1646,6 +1804,7 @@
   function updatePhotoSourceModeUI(mode) {
     const isDrawing = mode === 'drawing';
     const isOriginal = isDrawing && drawingOpts.renderMode === 'original';
+    const isPhotoFace = !isDrawing && photoOpts.photoRenderMode === 'photoFace';
     const dropzone = document.getElementById('photo-dropzone');
     const iconEl = document.getElementById('photo-drop-icon');
     const titleEl = document.getElementById('photo-drop-title');
@@ -1654,15 +1813,17 @@
     const tagEl = document.getElementById('photo-archetype-tag');
     const summaryEl = document.getElementById('photo-summary-box');
     const drawPanel = document.getElementById('drawing-mode-panel');
+    const photoRenderBar = document.getElementById('photo-render-mode-bar');
     const origOpts = document.getElementById('drawing-original-opts');
     const resTitle = document.getElementById('photo-result-title');
     const vecCtrl = document.getElementById('photo-vector-controls');
 
     if (dropzone) dropzone.dataset.source = mode;
     if (drawPanel) drawPanel.hidden = !isDrawing;
+    if (photoRenderBar) photoRenderBar.hidden = isDrawing;
     if (origOpts) origOpts.hidden = !isOriginal;
-    if (resTitle) resTitle.textContent = isOriginal ? '手绘原图直用' : '色块向量化提取';
-    if (vecCtrl && photoImg) vecCtrl.hidden = isOriginal;
+    if (resTitle) resTitle.textContent = isOriginal ? '手绘原图直用' : (isPhotoFace ? '照片原脸直贴' : '色块向量化提取');
+    if (vecCtrl && photoImg) vecCtrl.hidden = isOriginal || isPhotoFace;
 
     if (iconEl) {
       iconEl.innerHTML = isDrawing
@@ -1721,6 +1882,27 @@
       a.click();
       document.body.removeChild(a);
       showToast('已下载 720×640 原版手绘底图 PNG，在画图软件中新建图层垫底绘制即可！');
+    });
+  }
+
+  document.querySelectorAll('#photo-render-pills .pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#photo-render-pills .pill').forEach((b) => b.classList.toggle('active', b === btn));
+      photoOpts.photoRenderMode = btn.dataset.pmode || 'vector';
+      updatePhotoSourceModeUI(photoOpts.sourceType);
+      if (photoImg && framingStep === 'framed') runPhotoAnalysis(true);
+    });
+  });
+
+  const btnSwitchPhotoFace = document.getElementById('btn-switch-photo-face');
+  if (btnSwitchPhotoFace) {
+    btnSwitchPhotoFace.addEventListener('click', () => {
+      photoOpts.photoRenderMode = 'photoFace';
+      document.querySelectorAll('#photo-render-pills .pill').forEach((b) => {
+        b.classList.toggle('active', b.dataset.pmode === 'photoFace');
+      });
+      updatePhotoSourceModeUI(photoOpts.sourceType);
+      if (photoImg) runPhotoAnalysis(false);
     });
   }
 
@@ -1950,9 +2132,15 @@
   }
 
   function applyPaletteChange(key, nextHex) {
+    if (key === 'iris' || key === 'irisLeft' || key === 'irisRight') {
+      resetPreviewEyeOverride();
+    }
     const prevHex = rawSkin.palette[key] || null;
     if (nextHex) rawSkin.palette[key] = nextHex;
     else delete rawSkin.palette[key];
+    if ((key === 'iris' || key === 'irisLeft' || key === 'irisRight') && PixelLayers && usesPixelLayers && typeof PixelLayers.refreshDefaultIrisColor === 'function') {
+      PixelLayers.refreshDefaultIrisColor(Spec.resolveSkin(rawSkin), eyeTheme);
+    }
 
     if (key === 'belly') {
       rawSkin.regions = rawSkin.regions || [];
@@ -2198,6 +2386,60 @@
 
       box.appendChild(grid);
       root.appendChild(box);
+    }
+
+    // Eye (iris) & black pupil transparency sliders (0% visible -> 100% completely transparent)
+    const eyeAlphaBox = document.createElement('div');
+    eyeAlphaBox.className = 'palette-group';
+    const irisTrans = Math.round((1 - getEyeOpacity('irisOpacity')) * 100);
+    const pupilTrans = Math.round((1 - getEyeOpacity('pupilOpacity')) * 100);
+    eyeAlphaBox.innerHTML = `
+      <div class="palette-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span>眼睛与黑色瞳孔透明度</span>
+        <span style="display:flex;gap:6px;">
+          <button type="button" class="mini-btn" id="btn-pal-eyes-clear">一键全透明</button>
+          <button type="button" class="mini-btn" id="btn-pal-eyes-reset">恢复默认</button>
+        </span>
+      </div>
+      <div class="slider-row" style="margin-bottom:6px;">
+        <label for="pal-iris-transparency">眼睛（虹膜）透明度</label>
+        <input type="range" id="pal-iris-transparency" min="0" max="100" step="1" value="${irisTrans}" />
+        <span class="slider-val" id="pal-iris-transparency-val">${irisTrans >= 100 ? '100%（全透明）' : `${irisTrans}%`}</span>
+      </div>
+      <div class="slider-row" style="margin-bottom:4px;">
+        <label for="pal-pupil-transparency">黑色瞳孔透明度</label>
+        <input type="range" id="pal-pupil-transparency" min="0" max="100" step="1" value="${pupilTrans}" />
+        <span class="slider-val" id="pal-pupil-transparency-val">${pupilTrans >= 100 ? '100%（全透明）' : `${pupilTrans}%`}</span>
+      </div>
+      <div class="muted-note" style="font-size:11.5px;">0% = 正常显示，100% = 完全透明（照片或手绘自带眼睛时可调透明）</div>
+    `;
+    root.appendChild(eyeAlphaBox);
+
+    const palIrisIn = eyeAlphaBox.querySelector('#pal-iris-transparency');
+    const palPupilIn = eyeAlphaBox.querySelector('#pal-pupil-transparency');
+    const btnPalClear = eyeAlphaBox.querySelector('#btn-pal-eyes-clear');
+    const btnPalReset = eyeAlphaBox.querySelector('#btn-pal-eyes-reset');
+    if (palIrisIn) {
+      palIrisIn.addEventListener('input', () => {
+        setEyeOpacity('irisOpacity', 1 - Spec.clamp(Number(palIrisIn.value) || 0, 0, 100) / 100, true);
+      });
+    }
+    if (palPupilIn) {
+      palPupilIn.addEventListener('input', () => {
+        setEyeOpacity('pupilOpacity', 1 - Spec.clamp(Number(palPupilIn.value) || 0, 0, 100) / 100, true);
+      });
+    }
+    if (btnPalClear) {
+      btnPalClear.addEventListener('click', () => {
+        setEyeOpacity('irisOpacity', 0);
+        setEyeOpacity('pupilOpacity', 0);
+      });
+    }
+    if (btnPalReset) {
+      btnPalReset.addEventListener('click', () => {
+        setEyeOpacity('irisOpacity', 1);
+        setEyeOpacity('pupilOpacity', 1);
+      });
     }
   }
 
@@ -3512,6 +3754,7 @@
     lastRenderTransforms = Renderer.drawScene(catCtx, penPreviewSkin || resolvedSkin, animState, {
       kbTheme,
       eyeTheme,
+      overrideSkinIris,
       whiteOutline: showWhiteOutline,
       editRegion: editingRegionIdx >= 0 ? rawSkin.regions[editingRegionIdx] : null,
       editDecorationIndex: selectedDecoIdx,
@@ -3571,6 +3814,9 @@
     redo: () => { redo(); },
     exportSkin: () => { const b = document.getElementById('btn-export'); if (b) b.click(); },
     getEyeTheme: () => eyeTheme,
+    getOverrideSkinIris: () => overrideSkinIris,
+    setEyeOpacity,
+    getEyeOpacity,
     setPose: (p) => { setWorkshopPose(p || 'idle'); },
     getKeyboardThemeId: () => kbTheme
   };
@@ -3619,7 +3865,7 @@
       const st = Renderer.createDefaultState();
       st.headYaw = yaw;
       st.eyeGazeX = yaw;
-      Renderer.drawScene(sctx, skin, st, { kbTheme, eyeTheme, whiteOutline: showWhiteOutline });
+      Renderer.drawScene(sctx, skin, st, { kbTheme, eyeTheme, overrideSkinIris, whiteOutline: showWhiteOutline });
       const c = cv.getContext('2d');
       c.clearRect(0, 0, cv.width, cv.height);
       c.drawImage(turnScratch, 168, 12, 400, 400, 0, 0, cv.width, cv.height);
@@ -3689,12 +3935,22 @@
         e.stopPropagation();
         settingsPop.hidden = !settingsPop.hidden;
         settingsBtn.classList.toggle('active', !settingsPop.hidden);
+        settingsBtn.setAttribute('aria-expanded', String(!settingsPop.hidden));
         if (stageColumn) stageColumn.classList.toggle('is-floating-active', !settingsPop.hidden);
       });
       document.addEventListener('click', (e) => {
         if (!settingsPop.hidden && !settingsPop.contains(e.target) && e.target !== settingsBtn) {
           settingsPop.hidden = true;
           settingsBtn.classList.remove('active');
+          settingsBtn.setAttribute('aria-expanded', 'false');
+          if (stageColumn) stageColumn.classList.remove('is-floating-active');
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !settingsPop.hidden) {
+          settingsPop.hidden = true;
+          settingsBtn.classList.remove('active');
+          settingsBtn.setAttribute('aria-expanded', 'false');
           if (stageColumn) stageColumn.classList.remove('is-floating-active');
         }
       });

@@ -475,6 +475,12 @@
           return { ok: false, error: `partTextureOptions.${k} 必须是布尔值` };
         }
       }
+      for (const k of ['irisOpacity', 'pupilOpacity']) {
+        const val = raw.partTextureOptions[k];
+        if (val !== undefined && (typeof val !== 'number' || !Number.isFinite(val) || val < 0 || val > 1)) {
+          return { ok: false, error: `partTextureOptions.${k} 必须是 0–1 的数字` };
+        }
+      }
     }
     return { ok: true, error: '' };
   }
@@ -585,7 +591,9 @@
     const partTextureOptions = {
       hideDefaultPupil: Boolean(pto.hideDefaultPupil),
       hideDefaultNose: Boolean(pto.hideDefaultNose),
-      hideDefaultMouth: Boolean(pto.hideDefaultMouth)
+      hideDefaultMouth: Boolean(pto.hideDefaultMouth),
+      irisOpacity: typeof pto.irisOpacity === 'number' && Number.isFinite(pto.irisOpacity) ? clamp(pto.irisOpacity, 0, 1) : 1,
+      pupilOpacity: typeof pto.pupilOpacity === 'number' && Number.isFinite(pto.pupilOpacity) ? clamp(pto.pupilOpacity, 0, 1) : 1
     };
     const livePartTextures = raw._livePartTextures && typeof raw._livePartTextures === 'object' ? raw._livePartTextures : null;
     const livePartTextureRev = raw._livePartTextureRev && typeof raw._livePartTextureRev === 'object' ? raw._livePartTextureRev : null;
@@ -768,6 +776,13 @@
       for (const k of ['hideDefaultPupil', 'hideDefaultNose', 'hideDefaultMouth']) {
         if (raw.partTextureOptions[k] === true) {
           ptoOut[k] = true;
+          hasOpt = true;
+        }
+      }
+      for (const k of ['irisOpacity', 'pupilOpacity']) {
+        const v = raw.partTextureOptions[k];
+        if (typeof v === 'number' && Number.isFinite(v) && v < 0.999) {
+          ptoOut[k] = Math.round(clamp(v, 0, 1) * 100) / 100;
           hasOpt = true;
         }
       }
@@ -2105,7 +2120,9 @@
       need(NEXT_APP_VERSION, '透明纸部位贴图 partTextures');
     }
     const pto = raw && raw.partTextureOptions;
-    if (pto && typeof pto === 'object' && (pto.hideDefaultPupil || pto.hideDefaultNose || pto.hideDefaultMouth)) {
+    if (pto && typeof pto === 'object' && (pto.hideDefaultPupil || pto.hideDefaultNose || pto.hideDefaultMouth ||
+        (typeof pto.irisOpacity === 'number' && pto.irisOpacity < 0.999) ||
+        (typeof pto.pupilOpacity === 'number' && pto.pupilOpacity < 0.999))) {
       need(NEXT_APP_VERSION, '五官透明贴图选项 partTextureOptions');
     }
 

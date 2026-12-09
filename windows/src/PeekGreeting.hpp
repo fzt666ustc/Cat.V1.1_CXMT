@@ -14,7 +14,7 @@ public:
     PeekGreeting& operator=(const PeekGreeting&) = delete;
     ~PeekGreeting() { dismiss(); }
 
-    void show(HWND pet, const wchar_t* text, float dpi, double expiresAt) {
+    void show(HWND pet, const wchar_t* text, float dpi, double expiresAt, bool excludeFromCapture = false) {
         dismiss();
         RECT cat{}, work{};
         if (!frames(pet, cat, work)) return;
@@ -94,7 +94,16 @@ public:
         window_ = bubble;
         expiresAt_ = expiresAt;
         dpi_ = dpi;
+        SetWindowDisplayAffinity(window_, excludeFromCapture ? 0x00000011u : 0x00000000u);
         ShowWindow(window_, SW_SHOWNOACTIVATE);
+    }
+
+    HWND hwnd() const { return window_; }
+
+    void applyCaptureExclusion(bool exclude) {
+        if (window_ && IsWindow(window_)) {
+            SetWindowDisplayAffinity(window_, exclude ? 0x00000011u : 0x00000000u);
+        }
     }
 
     void follow(HWND pet) {

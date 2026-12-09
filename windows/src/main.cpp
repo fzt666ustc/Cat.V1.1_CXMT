@@ -48,6 +48,7 @@ using std::max;
 #include "SettingsAppearance.hpp"
 #include "CatPopupMenu.hpp"
 #include "WindowsStartup.hpp"
+#include "WindowsScreenshotAvoidance.hpp"
 #include <limits>
 
 #pragma comment(lib, "user32.lib")
@@ -280,6 +281,7 @@ struct AppState {
     bool peekPositionChosen = false;
     int peekDragOffsetY = 0;
     int peekOffsetFromBottom = 0;
+    POINT lastPeekCursor = { LONG_MIN, LONG_MIN };
     HMONITOR peekMonitor = nullptr;
     InputEngine quietInput;
     HANDLE hostProcess = nullptr;
@@ -290,7 +292,7 @@ struct AppState {
     std::wstring lastGreeting;
     double toastStartedAt = -10.0;
     sangou::greetings::HourlyAnnouncement hourlyReport;
-    std::array<std::optional<DWORD>, 2> lastScheduledGreetingDay;
+    std::array<std::optional<DWORD>, 4> lastScheduledGreetingDay;
     PeekGreeting peekGreeting;
     ToastKind toastKind = ToastKind::OpeningGreeting;
     bool pendingOpeningToast = false;
@@ -302,7 +304,14 @@ struct AppState {
     UINT peekHotkeyModifiers = 0;
     UINT peekHotkeyKey = 0;
     bool recordingPeekHotkey = false;
+    bool recordingScreenshotHotkey = false;
+    windows_screenshot::Chord pendingScreenshotChord{};
+    bool hasPendingScreenshotEdit = false;
     bool hiddenByFullscreen = false;
+    bool hiddenByScreenshot = false;
+    windows_screenshot::AvoidanceTracker screenshotAvoidance;
+    double lastScreenshotPollTime = 0.0;
+    bool lastScreenshotOverlayVisible = false;
     bool isDragging = false;
     int dragMouseButton = 0; // 1 = primary (WM_LBUTTONDOWN), 2 = secondary (WM_RBUTTONDOWN when SM_SWAPBUTTON)
     int activeResizeCorner = -1; // -1 = none, 0=TL, 1=TR, 2=BL, 3=BR
@@ -834,10 +843,96 @@ bool shouldCatBeTopmost(const AppState& app) {
 /// Puts the cat back on top of other topmost windows (borderless/fullscreen games that make
 /// themselves topmost after launching used to bury the cat, which looked like it "vanished").
 void assertTopmost(AppState& app) {
-    if (!app.hwnd || !app.isVisible || app.hiddenByFullscreen || app.inContextMenu) return;
+    if (!app.hwnd || !app.isVisible || app.hiddenByFullscreen || app.hiddenByScreenshot || app.inContextMenu) return;
     if (!shouldCatBeTopmost(app)) return;
     SetWindowPos(app.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+}
+
+void applyScreenshotCaptureExclusion(AppState& app) {
+    if (app.hwnd && IsWindow(app.hwnd)) {
+        windows_screenshot::applyWindowCaptureExclusion(app.hwnd, app.settings.hideInScreenshots);
+    }
+    app.peekGreeting.applyCaptureExclusion(app.settings.hideInScreenshots);
+}
+
+void setHiddenByScreenshot(AppState& app, bool hidden) {
+    if (hidden == app.hiddenByScreenshot) return;
+    app.hiddenByScreenshot = hidden;
+    if (!app.hwnd || !IsWindow(app.hwnd)) return;
+    if (hidden) {
+        app.settings.isEditMode = false;
+        app.peekGreeting.dismiss();
+        ShowWindow(app.hwnd, SW_HIDE);
+    } else if (app.isVisible && !app.hiddenByFullscreen && !app.screensAsleep && !app.sessionSuspended) {
+        const double now = nowSeconds();
+        app.lastTickTime = now;
+        app.lastRenderTime = now;
+        app.nextFrameTime = 0.0;
+        app.forceRedraw = true;
+        ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+        assertTopmost(app);
+    }
+}
+
+void handleScreenshotRawKeyDown(AppState& app, UINT vk, UINT mods) {
+    if (!app.settings.hideInScreenshots || !app.isVisible || app.hiddenByFullscreen ||
+        app.screensAsleep || app.sessionSuspended || app.recordingScreenshotHotkey || app.recordingPeekHotkey) {
+        return;
+    }
+    const double now = nowSeconds();
+    const UINT cleanMods = mods & windows_screenshot::kAllowedMods;
+    if (vk == VK_ESCAPE && cleanMods == 0) {
+        app.screenshotAvoidance.handleEscapeKey(now);
+        return;
+    }
+    if (vk == VK_RETURN && cleanMods == 0) {
+        app.screenshotAvoidance.handleConfirmKey(now);
+        return;
+    }
+    const windows_screenshot::Chord saved{ app.settings.screenshotHotkeyVirtualKey, app.settings.screenshotHotkeyModifiers };
+    if (saved.matches(vk, cleanMods)) {
+        if (app.screenshotAvoidance.triggerFromShortcut(now, GetClipboardSequenceNumber(), false)) {
+            setHiddenByScreenshot(app, true);
+        }
+        return;
+    }
+    const int builtIn = windows_screenshot::builtInWindowsCaptureKind(vk, cleanMods);
+    if (builtIn != 0) {
+        if (app.screenshotAvoidance.triggerFromShortcut(now, GetClipboardSequenceNumber(), builtIn == 1)) {
+            setHiddenByScreenshot(app, true);
+        }
+    }
+}
+
+void handleScreenshotMouseClick(AppState& app, int button, bool isDown) {
+    if (!app.settings.hideInScreenshots || !app.screenshotAvoidance.isAvoiding()) return;
+    app.screenshotAvoidance.handleMouseButton(button, isDown, nowSeconds(), app.lastScreenshotOverlayVisible);
+}
+
+void updateScreenshotAvoidance(AppState& app, double now) {
+    if (!app.settings.hideInScreenshots) {
+        app.lastScreenshotOverlayVisible = false;
+        if (app.screenshotAvoidance.reset()) {
+            setHiddenByScreenshot(app, false);
+        }
+        return;
+    }
+    if (!app.isVisible || app.hiddenByFullscreen || app.screensAsleep || app.sessionSuspended) {
+        return;
+    }
+    const double pollInterval = app.screenshotAvoidance.isAvoiding() ? 0.05 : 0.28;
+    if (now - app.lastScreenshotPollTime >= pollInterval) {
+        app.lastScreenshotPollTime = now;
+        app.lastScreenshotOverlayVisible = windows_screenshot::isScreenshotOverlayVisible(GetCurrentProcessId());
+    }
+    const auto action = app.screenshotAvoidance.poll(
+        now, true, app.lastScreenshotOverlayVisible, GetClipboardSequenceNumber());
+    if (action == windows_screenshot::AvoidanceTracker::Action::HideNow) {
+        setHiddenByScreenshot(app, true);
+    } else if (action == windows_screenshot::AvoidanceTracker::Action::RestoreNow) {
+        setHiddenByScreenshot(app, false);
+    }
 }
 
 void setPetVisible(AppState& app, bool visible, bool showHintBalloon = false) {
@@ -849,8 +944,8 @@ void setPetVisible(AppState& app, bool visible, bool showHintBalloon = false) {
     app.isVisible = visible;
     app.hiddenByFullscreen = false;
     if (app.hwnd && IsWindow(app.hwnd)) {
-        ShowWindow(app.hwnd, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
-        if (visible) {
+        ShowWindow(app.hwnd, (visible && !app.hiddenByScreenshot) ? SW_SHOWNOACTIVATE : SW_HIDE);
+        if (visible && !app.hiddenByScreenshot) {
             double now = nowSeconds();
             app.lastTickTime = now;
             app.lastRenderTime = now;
@@ -935,13 +1030,17 @@ void recoverAfterSystemEvent(AppState& app) {
     app.lastRenderTime = now;
     KillTimer(app.hwnd, TIMER_RENDER);
     SetTimer(app.hwnd, TIMER_RENDER, 16, nullptr);
+    app.screenshotAvoidance.reset();
+    app.lastScreenshotOverlayVisible = false;
+    app.hiddenByScreenshot = false;
+    applyScreenshotCaptureExclusion(app);
     if (app.isVisible && !app.hiddenByFullscreen) ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
     applyWindowScaleAndPosition(app, false, false);
     app.pendingTopmostTime = now + 1.5; // some games re-assert topmost shortly after a mode switch
 }
 
 bool canPlayPetAudio(const AppState& app) {
-    return app.isVisible && !app.hiddenByFullscreen && !app.sessionSuspended && !app.screensAsleep;
+    return app.isVisible && !app.hiddenByFullscreen && !app.hiddenByScreenshot && !app.sessionSuspended && !app.screensAsleep;
 }
 
 bool isWideKeySound(PhysicalKey key) {
@@ -1061,15 +1160,17 @@ void housekeeping(AppState& app) {
         } else if (app.hiddenByFullscreen) {
             app.hiddenByFullscreen = false;
             skipCurrentHour(app);
-            ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
-            app.lastTickTime = now;
-            app.lastRenderTime = now;
-            assertTopmost(app);
+            if (!app.hiddenByScreenshot) {
+                ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+                app.lastTickTime = now;
+                app.lastRenderTime = now;
+                assertTopmost(app);
+            }
         }
     } else if (app.hiddenByFullscreen) {
         app.hiddenByFullscreen = false;
         skipCurrentHour(app);
-        if (app.isVisible) {
+        if (app.isVisible && !app.hiddenByScreenshot) {
             ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
             app.lastTickTime = now;
             app.lastRenderTime = now;
@@ -1078,7 +1179,7 @@ void housekeeping(AppState& app) {
     }
 
     updateMeetingPresentation(app, now);
-    const bool effectivelyVisible = app.isVisible && !app.hiddenByFullscreen && !app.screensAsleep && !app.sessionSuspended;
+    const bool effectivelyVisible = app.isVisible && !app.hiddenByFullscreen && !app.hiddenByScreenshot && !app.screensAsleep && !app.sessionSuspended;
 
     // Rendering stalled for >2s while visible (e.g. the layered window lost its surface): self-heal.
     if (effectivelyVisible && app.lastRenderTime > 0.0 && now - app.lastRenderTime > 2.0) {
@@ -1235,7 +1336,7 @@ void importDroppedFiles(AppState& app, HDROP drop) {
     }
 }
 
-static constexpr wchar_t kOfflineWorkshopVersion[] = L"20261207a";
+static constexpr wchar_t kOfflineWorkshopVersion[] = L"20261209b";
 
 static std::wstring buildWorkshopFileUrl(const std::wstring& localPath, const wchar_t* versionQuery) {
     std::wstring p = localPath;
@@ -2198,7 +2299,13 @@ enum CtrlId : int {
     ID_CHK_MOUSE_BUBBLES,
     ID_PET_NAME_VAL,
     ID_BTN_RENAME_PET,
-    ID_AUTOSTART_NOTE
+    ID_AUTOSTART_NOTE,
+    ID_CHK_HIDE_SCREENSHOTS,
+    ID_LBL_SCREENSHOT_HOTKEY,
+    ID_SCREENSHOT_HOTKEY,
+    ID_BTN_SCREENSHOT_SAVE,
+    ID_BTN_SCREENSHOT_CLEAR,
+    ID_SCREENSHOT_HOTKEY_NOTE
 };
 
 std::wstring peekShortcutCaption(const AppState& app) {
@@ -2310,6 +2417,97 @@ bool recordPeekHotkeyMessage(AppState& app, const MSG& message) {
     return true;
 }
 
+void syncScreenshotShortcutControls(const AppState& app, const wchar_t* feedback = nullptr) {
+    if (!app.settingsWnd || !IsWindow(app.settingsWnd)) return;
+    const bool english = app.settings.isEnglish;
+    const windows_screenshot::Chord saved{ app.settings.screenshotHotkeyVirtualKey, app.settings.screenshotHotkeyModifiers };
+    const windows_screenshot::Chord shown = app.hasPendingScreenshotEdit ? app.pendingScreenshotChord : saved;
+    const std::wstring caption = app.recordingScreenshotHotkey
+        ? (english ? L"Press screenshot key…" : L"请按下截图快捷键…")
+        : windows_screenshot::formatChordCaption(shown, english);
+    SetDlgItemTextW(app.settingsWnd, ID_SCREENSHOT_HOTKEY, caption.c_str());
+    if (HWND btn = GetDlgItem(app.settingsWnd, ID_SCREENSHOT_HOTKEY)) InvalidateRect(btn, nullptr, FALSE);
+    if (HWND saveBtn = GetDlgItem(app.settingsWnd, ID_BTN_SCREENSHOT_SAVE)) {
+        EnableWindow(saveBtn, (!app.recordingScreenshotHotkey && shown.isValid()) ? TRUE : FALSE);
+        InvalidateRect(saveBtn, nullptr, FALSE);
+    }
+    if (HWND clearBtn = GetDlgItem(app.settingsWnd, ID_BTN_SCREENSHOT_CLEAR)) {
+        EnableWindow(clearBtn, (!app.recordingScreenshotHotkey && (shown.isValid() || saved.isValid())) ? TRUE : FALSE);
+        InvalidateRect(clearBtn, nullptr, FALSE);
+    }
+
+    std::wstring defaultNote;
+    if (!feedback) {
+        if (app.recordingScreenshotHotkey) {
+            defaultNote = english
+                ? L"Press ` (below Esc), F1–F12, PrtScn, or Ctrl/Alt combo. Esc cancels."
+                : L"按下 ·（Esc下方）、F1–F12、PrtScn 或 Ctrl/Alt 组合键，Esc 取消。";
+        } else if (saved.isValid()) {
+            const std::wstring keyText = windows_screenshot::formatChordCaption(saved, english);
+            defaultNote = english
+                ? (L"Active: " + keyText + L" (auto-hides during capture, non-blocking)")
+                : (L"已生效：" + keyText + L"（截图时自动隐藏，不拦截原截图工具）");
+        } else {
+            defaultNote = english
+                ? L"Default protects Win+Shift+S, PrtScn & common chat snippers."
+                : L"默认已防截屏并自动避让 Win+Shift+S、PrtScn 与常见聊天截图。";
+        }
+        feedback = defaultNote.c_str();
+    }
+    SetDlgItemTextW(app.settingsWnd, ID_SCREENSHOT_HOTKEY_NOTE, feedback);
+    if (HWND noteWnd = GetDlgItem(app.settingsWnd, ID_SCREENSHOT_HOTKEY_NOTE)) InvalidateRect(noteWnd, nullptr, TRUE);
+}
+
+void cancelScreenshotShortcutRecording(AppState& app) {
+    if (!app.recordingScreenshotHotkey) return;
+    app.recordingScreenshotHotkey = false;
+    syncScreenshotShortcutControls(app);
+}
+
+bool recordScreenshotHotkeyMessage(AppState& app, const MSG& message) {
+    const bool isKeyDown = (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN);
+    const bool isPrtScnUp = (message.message == WM_KEYUP && message.wParam == VK_SNAPSHOT);
+    if (!app.recordingScreenshotHotkey || (!isKeyDown && !isPrtScnUp)) return false;
+    if (!app.settingsWnd || (message.hwnd != app.settingsWnd && !IsChild(app.settingsWnd, message.hwnd))) return false;
+    if (isKeyDown && (message.lParam & (1LL << 30))) return true;
+    UINT key = static_cast<UINT>(message.wParam);
+    if (key == VK_PROCESSKEY || key == VK_PACKET) {
+        UINT scan = (static_cast<UINT>(message.lParam) >> 16) & 0xff;
+        if (message.lParam & (1LL << 24)) scan |= 0xe000;
+        key = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, GetKeyboardLayout(0));
+    }
+    UINT modifiers = 0;
+    if (GetKeyState(VK_CONTROL) < 0) modifiers |= MOD_CONTROL;
+    if (GetKeyState(VK_MENU) < 0 || (message.message == WM_SYSKEYDOWN && (message.lParam & (1LL << 29)))) modifiers |= MOD_ALT;
+    if (GetKeyState(VK_SHIFT) < 0) modifiers |= MOD_SHIFT;
+    if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) modifiers |= MOD_WIN;
+    if (key == VK_ESCAPE) {
+        cancelScreenshotShortcutRecording(app);
+        return true;
+    }
+    if (key == 0 || windows_screenshot::isModifierVirtualKey(key)) return true;
+
+    const windows_screenshot::Chord chord{ key, modifiers };
+    if (!chord.isValid()) {
+        syncScreenshotShortcutControls(app, app.settings.isEnglish
+            ? L"Use ` (below Esc), F1–F12, PrtScn, or add Ctrl / Alt / Win."
+            : L"请使用 ·（Esc下方）、F1–F12、PrtScn 或加上 Ctrl / Alt 组合键。");
+        return true;
+    }
+    app.recordingScreenshotHotkey = false;
+    app.pendingScreenshotChord = chord;
+    app.hasPendingScreenshotEdit = false;
+    app.settings.screenshotHotkeyVirtualKey = chord.vk;
+    app.settings.screenshotHotkeyModifiers = chord.mods;
+    app.settings.saveToRegistry();
+    const std::wstring keyText = windows_screenshot::formatChordCaption(chord, app.settings.isEnglish);
+    const std::wstring msg = app.settings.isEnglish
+        ? (L"Saved: " + keyText + L" (non-blocking)")
+        : (L"已保存：" + keyText + L"（不会拦截原截图工具）");
+    syncScreenshotShortcutControls(app, msg.c_str());
+    return true;
+}
+
 void selectPrivacy(AppState& app, KeyboardPrivacy mode) {
     if (mode == app.settings.keyboardPrivacy) return;
     app.settings.keyboardPrivacy = mode;
@@ -2373,10 +2571,21 @@ void rememberGreeting(AppState& app, const std::wstring& line) {
 }
 
 std::size_t scheduledGreetingIndex(sangou::greetings::GreetingPeriod period) {
-    return period == sangou::greetings::GreetingPeriod::lunch ? 0 : 1;
+    switch (period) {
+        case sangou::greetings::GreetingPeriod::lunch: return 0;
+        case sangou::greetings::GreetingPeriod::evening: return 1;
+        case sangou::greetings::GreetingPeriod::overtime: return 2;
+        case sangou::greetings::GreetingPeriod::midnight: return 3;
+        default: return 0;
+    }
 }
 
-constexpr const wchar_t* scheduledGreetingValues[]{L"LastLunchGreetingDay", L"LastEveningGreetingDay"};
+constexpr const wchar_t* scheduledGreetingValues[]{
+    L"LastLunchGreetingDay",
+    L"LastEveningGreetingDay",
+    L"LastOvertimeGreetingDay",
+    L"LastMidnightGreetingDay",
+};
 
 DWORD greetingDayStamp(const SYSTEMTIME& time) {
     return time.wYear * 10000u + time.wMonth * 100u + time.wDay;
@@ -2430,6 +2639,9 @@ void showOpeningGreeting(AppState& app) {
     if (const auto period = scheduledPeriod(time.wHour, time.wMinute); period && usesWeeklyOpeningGreeting(date)) {
         // Let an opening at the scheduled time serve as both greetings on ordinary days.
         line = takeScheduledGreeting(app, time, *period);
+        if (!line.empty() && time.wMinute == 0) {
+            app.hourlyReport.skipOnRestore(localDay, time.wHour, time.wMinute);
+        }
     }
     if (line.empty()) line = openingGreeting(date, app.settings.isEnglish, app.lastGreeting, app.settings.petName, localDay);
     if (line.empty()) return;
@@ -2459,7 +2671,8 @@ bool updateGreeting(AppState& app, double now) {
                 rememberGreeting(app, line);
                 const HMONITOR monitor = MonitorFromWindow(app.hwnd, MONITOR_DEFAULTTONEAREST);
                 app.peekGreeting.show(app.hwnd, line.c_str(), monitorDpiScale(monitor),
-                                      now + toastDuration(ToastKind::ScheduledGreeting));
+                                      now + toastDuration(ToastKind::ScheduledGreeting),
+                                      app.settings.hideInScreenshots);
             }
         }
         return false;
@@ -2474,6 +2687,9 @@ bool updateGreeting(AppState& app, double now) {
         auto line = takeScheduledGreeting(app, time, *period);
         if (!line.empty()) {
             rememberGreeting(app, line);
+            // If a scheduled greeting fires on the exact top of an hour (e.g. 24:00 night-shift greeting),
+            // consume that hour's plain chime so it doesn't pop up right after the greeting ends.
+            if (time.wMinute == 0) app.hourlyReport.skipOnRestore(localDay, time.wHour, time.wMinute);
             startGreeting(app, std::move(line), ToastKind::ScheduledGreeting);
         }
     }
@@ -2627,7 +2843,7 @@ void refreshSettingsFonts(AppState& app) {
         HFONT targetFont = app.settingsFont;
         if (cid == ID_HEADER_TITLE) targetFont = app.settingsTitleFont;
         else if (cid == ID_HEADER_SUB || cid == ID_PEEK_SHORTCUT_NOTE || cid == ID_PET_NAME_NOTE ||
-                 cid == ID_PRIVACY_NOTE || cid == ID_AUTOSTART_NOTE) {
+                 cid == ID_PRIVACY_NOTE || cid == ID_AUTOSTART_NOTE || cid == ID_SCREENSHOT_HOTKEY_NOTE) {
             targetFont = app.settingsSubFont;
         }
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(targetFont), FALSE);
@@ -2733,6 +2949,10 @@ void refreshSettingsLanguage(AppState& app, bool fromLangCombo = false) {
     setText(ID_CHK_GREETING, tr(L"\u795D\u798F\u8BED\u732B\u5934\u64AD\u62A5", L"Cat Greetings"));
     setText(ID_CHK_AUTOSTART, tr(L"\u5F00\u673A\u81EA\u52A8\u542F\u52A8", L"Launch at Windows Sign-In"));
     setText(ID_LBL_LANG, tr(L"\u8BED\u8A00 / Language", L"Language"));
+    setText(ID_CHK_HIDE_SCREENSHOTS, tr(L"\u622A\u56FE\u81EA\u52A8\u9690\u85CF\u732B\u732B", L"Hide Cat in Screenshots"));
+    setText(ID_LBL_SCREENSHOT_HOTKEY, tr(L"\u81EA\u5B9A\u4E49\u622A\u56FE\u5FEB\u6377\u952E", L"Screenshot Key"));
+    setText(ID_BTN_SCREENSHOT_SAVE, tr(L"\u4FDD\u5B58", L"Save"));
+    setText(ID_BTN_SCREENSHOT_CLEAR, tr(L"\u6E05\u9664", L"Clear"));
 
     refreshSettingsFonts(app);
     rebuildCombosAndSync(app, fromLangCombo);
@@ -2865,6 +3085,7 @@ void rebuildCombosAndSync(AppState& app, bool skipLangCombo) {
     setChk(ID_CHK_GREETING, app.settings.dailyGreetingEnabled);
     setChk(ID_CHK_HOURLY, app.settings.hourlyAnnouncement);
     setChk(ID_CHK_MOUSE_BUBBLES, app.settings.showMouseClickBubbles);
+    setChk(ID_CHK_HIDE_SCREENSHOTS, app.settings.hideInScreenshots);
     if (HWND nameVal = GetDlgItem(hwnd, ID_PET_NAME_VAL)) {
         SetWindowTextW(nameVal, app.settings.petName.c_str());
         InvalidateRect(nameVal, nullptr, FALSE);
@@ -2872,6 +3093,7 @@ void rebuildCombosAndSync(AppState& app, bool skipLangCombo) {
     SendMessageW(GetDlgItem(hwnd, ID_PRIVACY_COMBO), CB_SETCURSEL, (WPARAM)app.settings.keyboardPrivacy, 0);
     syncPeekShortcutControls(app);
     syncAutoStartControls(app);
+    syncScreenshotShortcutControls(app);
 
     int limbIdx = app.settings.footEasterEgg
         ? (app.settings.tailEasterEgg ? 0 : 1)
@@ -2992,6 +3214,8 @@ void applySkinsDirectory(AppState& app, const std::wstring& dirW) {
 }
 
 void switchSettingsTab(AppState& app, int tab) {
+    settings_ui::cancelPeekShortcutRecording(app);
+    settings_ui::cancelScreenshotShortcutRecording(app);
     app.settingsTab = std::clamp(tab, 0, 2);
     for (int t = 0; t < 3; ++t) {
         int cmd = (t == app.settingsTab) ? SW_SHOW : SW_HIDE;
@@ -3142,7 +3366,8 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 const HWND ctl = reinterpret_cast<HWND>(lParam);
                 const int cid = ctl ? GetDlgCtrlID(ctl) : 0;
                 const bool muted = cid == ID_HEADER_SUB || cid == ID_PET_NAME_NOTE || cid == ID_PEEK_SHORTCUT_NOTE
-                    || cid == ID_PRIVACY_NOTE || cid == ID_AUTOSTART_NOTE || cid == ID_SCALE_VAL || cid == ID_ROT_VAL
+                    || cid == ID_PRIVACY_NOTE || cid == ID_AUTOSTART_NOTE || cid == ID_SCREENSHOT_HOTKEY_NOTE
+                    || cid == ID_SCALE_VAL || cid == ID_ROT_VAL
                     || cid == ID_KEY_SOUND_VALUE || cid == ID_PURR_VALUE;
                 const bool warnAutoStart = cid == ID_AUTOSTART_NOTE &&
                     (app->startupStatus.status == windows_startup::Status::BlockedByPolicy ||
@@ -3540,6 +3765,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         promptRenamePet(*app);
                         break;
                     case ID_PEEK_SHORTCUT:
+                        settings_ui::cancelScreenshotShortcutRecording(*app);
                         app->recordingPeekHotkey = !app->recordingPeekHotkey;
                         if (app->recordingPeekHotkey) SetFocus(GetDlgItem(hwnd, ID_PEEK_SHORTCUT));
                         settings_ui::syncPeekShortcutControls(*app);
@@ -3547,6 +3773,54 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     case ID_PEEK_SHORTCUT_RESET:
                         app->recordingPeekHotkey = false;
                         settings_ui::replacePeekHotkey(*app, MOD_CONTROL, VK_OEM_3);
+                        break;
+                    case ID_CHK_HIDE_SCREENSHOTS:
+                        app->settings.hideInScreenshots = isChk(id);
+                        app->settings.saveToRegistry();
+                        applyScreenshotCaptureExclusion(*app);
+                        if (!app->settings.hideInScreenshots) {
+                            app->lastScreenshotOverlayVisible = false;
+                            app->screenshotAvoidance.reset();
+                            setHiddenByScreenshot(*app, false);
+                        }
+                        break;
+                    case ID_SCREENSHOT_HOTKEY:
+                        settings_ui::cancelPeekShortcutRecording(*app);
+                        app->recordingScreenshotHotkey = !app->recordingScreenshotHotkey;
+                        if (app->recordingScreenshotHotkey) SetFocus(GetDlgItem(hwnd, ID_SCREENSHOT_HOTKEY));
+                        settings_ui::syncScreenshotShortcutControls(*app);
+                        break;
+                    case ID_BTN_SCREENSHOT_SAVE: {
+                        const windows_screenshot::Chord target = app->hasPendingScreenshotEdit
+                            ? app->pendingScreenshotChord
+                            : windows_screenshot::Chord{ app->settings.screenshotHotkeyVirtualKey, app->settings.screenshotHotkeyModifiers };
+                        if (!target.isValid()) {
+                            settings_ui::syncScreenshotShortcutControls(*app, app->settings.isEnglish
+                                ? L"Click the left button to record a shortcut first."
+                                : L"请先点击左侧按钮录制截图快捷键。");
+                        } else {
+                            app->settings.screenshotHotkeyVirtualKey = target.vk;
+                            app->settings.screenshotHotkeyModifiers = target.mods;
+                            app->settings.saveToRegistry();
+                            app->hasPendingScreenshotEdit = false;
+                            const std::wstring keyText = windows_screenshot::formatChordCaption(target, app->settings.isEnglish);
+                            const std::wstring msg = app->settings.isEnglish
+                                ? (L"Saved: " + keyText + L" (auto-hide ready)")
+                                : (L"已保存：" + keyText + L"（截图时自动隐藏）");
+                            settings_ui::syncScreenshotShortcutControls(*app, msg.c_str());
+                        }
+                        break;
+                    }
+                    case ID_BTN_SCREENSHOT_CLEAR:
+                        app->recordingScreenshotHotkey = false;
+                        app->hasPendingScreenshotEdit = false;
+                        app->pendingScreenshotChord = {};
+                        app->settings.screenshotHotkeyVirtualKey = 0;
+                        app->settings.screenshotHotkeyModifiers = 0;
+                        app->settings.saveToRegistry();
+                        settings_ui::syncScreenshotShortcutControls(*app, app->settings.isEnglish
+                            ? L"Custom screenshot shortcut cleared."
+                            : L"已清除自定义截图快捷键。");
                         break;
                 }
             }
@@ -3556,6 +3830,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             if (app) {
                 if (LOWORD(wParam) == WA_INACTIVE) {
                     settings_ui::cancelPeekShortcutRecording(*app);
+                    settings_ui::cancelScreenshotShortcutRecording(*app);
                 } else {
                     settings_ui::refreshAutoStartStatus(*app);
                     settings_ui::syncAutoStartControls(*app);
@@ -3563,7 +3838,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             break;
         case WM_SYSCOMMAND:
-            if (app && app->recordingPeekHotkey && (wParam & 0xfff0) == SC_KEYMENU) return 0;
+            if (app && (app->recordingPeekHotkey || app->recordingScreenshotHotkey) && (wParam & 0xfff0) == SC_KEYMENU) return 0;
             break;
         case WM_CLOSE:
             DestroyWindow(hwnd);
@@ -3573,6 +3848,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             if (app && app->settingsWnd == hwnd) {
                 app->settingsWnd = nullptr;
                 app->recordingPeekHotkey = false;
+                app->recordingScreenshotHotkey = false;
                 for (int t = 0; t < 3; ++t) app->settingsTabCtrls[t].clear();
                 if (app->settingsFont) { DeleteObject(app->settingsFont); app->settingsFont = nullptr; }
                 if (app->settingsBoldFont) { DeleteObject(app->settingsBoldFont); app->settingsBoldFont = nullptr; }
@@ -3839,6 +4115,13 @@ void showSettingsWindow(AppState& app) {
     note(2, L"", 495, ID_AUTOSTART_NOTE, 18);
     label(2, tr(L"\u8BED\u8A00 / Language", L"Language"), 525, ID_LBL_LANG);
     combo(2, 525, fieldW, ID_LANG_COMBO, {L"\u7B80\u4F53\u4E2D\u6587", L"English"});
+    // Card 3 — Screenshot Protection (Settings only, not in right-click menu)
+    toggle(2, tr(L"\u622A\u56FE\u81EA\u52A8\u9690\u85CF\u732B\u732B", L"Hide Cat in Screenshots"), 581, ID_CHK_HIDE_SCREENSHOTS);
+    label(2, tr(L"\u81EA\u5B9A\u4E49\u622A\u56FE\u5FEB\u6377\u952E", L"Screenshot Key"), 625, ID_LBL_SCREENSHOT_HOTKEY);
+    button(2, L"", fieldLeft, 625, 200, ID_SCREENSHOT_HOTKEY);
+    button(2, tr(L"\u4FDD\u5B58", L"Save"), fieldLeft + 206, 625, 62, ID_BTN_SCREENSHOT_SAVE);
+    button(2, tr(L"\u6E05\u9664", L"Clear"), fieldLeft + 274, 625, 62, ID_BTN_SCREENSHOT_CLEAR);
+    note(2, L"", 661, ID_SCREENSHOT_HOTKEY_NOTE, 18);
 
     settings_ui::rebuildCombosAndSync(app);
     switchSettingsTab(app, app.settingsTab);
@@ -4063,7 +4346,7 @@ bool physicsLooksSane(const CatPhysics& p) {
 }
 
 void tickAndRender(AppState& app) {
-    if (!app.isVisible || app.hiddenByFullscreen || app.screensAsleep || app.sessionSuspended || !app.hwnd) return;
+    if (!app.isVisible || app.hiddenByFullscreen || app.hiddenByScreenshot || app.screensAsleep || app.sessionSuspended || !app.hwnd) return;
 
     double now = nowSeconds();
     app.lastRenderTime = now;
@@ -4097,12 +4380,13 @@ void tickAndRender(AppState& app) {
     bool hasPeekPointer = false;
     if (app.isTucked && !app.peekDragging) {
         POINT cursor = {};
-        GetCursorPos(&cursor);
-        const LONG margin = std::lround(24.0f * monitorDpiScale(MonitorFromWindow(app.hwnd, MONITOR_DEFAULTTONEAREST)));
-        RECT nearRect = wr;
-        InflateRect(&nearRect, margin, margin);
-        if (PtInRect(&nearRect, cursor)) {
-            const Pt viewPoint{ (float)(cursor.x - wr.left) * 130.0f / w, (float)(cursor.y - wr.top) * 139.0f / h };
+        if (GetCursorPos(&cursor)) {
+            if (cursor.x != app.lastPeekCursor.x || cursor.y != app.lastPeekCursor.y) {
+                app.lastPeekCursor = cursor;
+                app.input.lastMouseMoveTime = now;
+            }
+            const Pt viewPoint{ (float)(cursor.x - wr.left) * 130.0f / (float)w,
+                                (float)(cursor.y - wr.top) * 139.0f / (float)h };
             peekPointer = CatRenderer::peekCanvasPoint(viewPoint);
             hasPeekPointer = true;
         }
@@ -4186,9 +4470,8 @@ void tickAndRender(AppState& app) {
         } else {
             app.hasLastHover = false;
             app.physics.updateTailHover(nullptr);
-            bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
             bool holdClickable = app.rButtonDown || app.pendingMenuAfterAlt;
-            bool clickThrough = !holdClickable && true;
+            bool clickThrough = !holdClickable;
             setClickThrough(app.hwnd, clickThrough);
         }
     }
@@ -4244,10 +4527,10 @@ void tickAndRender(AppState& app) {
     curPose.activeKeyHash = kh;
     curPose.totalKeystrokesToday = app.input.totalKeystrokesToday;
     curPose.totalPetSessions = app.physics.totalPetSessions;
-    curPose.headX10 = (int)std::lround(app.physics.bodyShiftX.value * 10.0f + app.physics.headYaw.value * 20.0f);
-    curPose.headY10 = (int)std::lround(app.physics.headOffsetY.value * 10.0f + app.physics.headPitch.value * 20.0f);
-    curPose.eyeGazeX10 = (int)std::lround(app.physics.eyeGaze.x.value * 20.0f);
-    curPose.eyeGazeY10 = (int)std::lround(app.physics.eyeGaze.y.value * 20.0f);
+    curPose.headX10 = (int)std::lround(app.physics.bodyShiftX.value * 10.0f + app.physics.headYaw.value * 60.0f + app.physics.headTilt.value * 60.0f);
+    curPose.headY10 = (int)std::lround(app.physics.headOffsetY.value * 10.0f + app.physics.headPitch.value * 60.0f);
+    curPose.eyeGazeX10 = (int)std::lround(app.physics.eyeGaze.x.value * 60.0f);
+    curPose.eyeGazeY10 = (int)std::lround(app.physics.eyeGaze.y.value * 60.0f);
     curPose.leftPawY10 = (int)std::lround(app.physics.leftPaw.y.value * 10.0f);
     curPose.rightPawY10 = (int)std::lround(app.physics.rightPaw.y.value * 10.0f);
     curPose.thirdPawY10 = (int)std::lround(app.physics.hindFoot.y.value * 10.0f);
@@ -4313,9 +4596,15 @@ void tickAndRender(AppState& app) {
 }
 
 double desiredFrameInterval(const AppState& app, double now) {
-    if (!app.isVisible || app.hiddenByFullscreen || app.screensAsleep || app.sessionSuspended) return 0.25;
+    if (app.screenshotAvoidance.isAvoiding()) return 0.05;
+    if (!app.isVisible || app.hiddenByFullscreen || app.hiddenByScreenshot || app.screensAsleep || app.sessionSuspended) return 0.25;
     if (app.isTucked) {
-        if (app.peekDragging || app.physics.petHeadIntensity > 0.05f) return FRAME_INTERVAL;
+        if (app.peekDragging || app.physics.petHeadIntensity > 0.05f ||
+            (now - app.input.lastMouseMoveTime < 1.5) ||
+            std::fabs(app.physics.headYaw.velocity) > 0.02f ||
+            std::fabs(app.physics.headPitch.velocity) > 0.02f ||
+            std::fabs(app.physics.eyeGaze.x.velocity) > 0.02f ||
+            std::fabs(app.physics.eyeGaze.y.velocity) > 0.02f) return FRAME_INTERVAL;
         if (app.physics.musicIntensity > 0.01f || app.physics.isMusicPlaying || !app.physics.sparkles.empty()) return 0.05;
         return 1.0 / 15.0;
     }
@@ -4344,6 +4633,7 @@ void renderIfDue(AppState& app) {
         return;
     }
     double now = nowSeconds();
+    updateScreenshotAvoidance(app, now);
     if (now >= app.nextMeetingUpdateTime) {
         app.nextMeetingUpdateTime = now + 0.20;
         updateMeetingPresentation(app, now);
@@ -4376,8 +4666,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_INPUT:
             if (app) {
+                const double prevMove = app->input.lastMouseMoveTime;
                 app->input.handleRawInput(lParam);
-                if (!app->isTucked) app->nextFrameTime = std::min(app->nextFrameTime, nowSeconds());
+                if (!app->isTucked || app->input.lastMouseMoveTime != prevMove) {
+                    app->nextFrameTime = std::min(app->nextFrameTime, nowSeconds());
+                }
             }
             if (GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUT) return DefWindowProcW(hwnd, msg, wParam, lParam);
             return 0;
@@ -4802,6 +5095,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_TRAYICON:
             if (app && lParam == WM_LBUTTONDBLCLK) {
+                app->screenshotAvoidance.reset();
+                app->lastScreenshotOverlayVisible = false;
+                if (app->hiddenByScreenshot) setHiddenByScreenshot(*app, false);
                 if (!app->isVisible || app->hiddenByFullscreen) {
                     setPetVisible(*app, true);
                 }
@@ -4844,6 +5140,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_WAKE_EXISTING:
             if (app && app->hwnd && (hwnd == app->menuOwnerHwnd || hwnd == app->hwnd)) {
+                app->screenshotAvoidance.reset();
+                app->lastScreenshotOverlayVisible = false;
+                if (app->hiddenByScreenshot) setHiddenByScreenshot(*app, false);
                 if (app->isTucked) togglePeek(*app);
                 if (!app->isVisible || app->hiddenByFullscreen) setPetVisible(*app, true);
                 settings_ui::showOpeningGreeting(*app);
@@ -5066,7 +5365,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             app.keySound.keyUp(app.settings.keyboardPrivacy == KeyboardPrivacy::Off && isWideKeySound(key));
     };
     app.input.onMouseClick = [&](int btn, bool down) {
+        handleScreenshotMouseClick(app, btn, down);
         if (!app.isTucked) app.physics.triggerMouseClick(btn, down, app.settings, activeSkin(app).renderStyle == SkinRenderStyle::Douni || activeSkin(app).renderStyle == SkinRenderStyle::Beagle);
+    };
+    app.input.onRawVKeyDown = [&](UINT vk, UINT mods) {
+        handleScreenshotRawKeyDown(app, vk, mods);
     };
 
     WNDCLASSEXW wc = {};
@@ -5130,6 +5433,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
 
     applyWindowScaleAndPosition(app, false);
+    applyScreenshotCaptureExclusion(app);
     DragAcceptFiles(app.hwnd, TRUE);   // drop a .kurocat onto the cat to wear it
     app.input.registerRawInput(app.hwnd);
     registerTrayIcon(app);
@@ -5165,7 +5469,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     bool running = true;
     while (running) {
         double now = nowSeconds();
-        double waitSec = std::clamp(app.nextFrameTime - now, 0.0, 0.25);
+        double waitSec = std::clamp(app.nextFrameTime - now, 0.0, app.screenshotAvoidance.isAvoiding() ? 0.05 : 0.25);
         if (waitSec > 0.0) {
             MsgWaitForMultipleObjectsEx(app.hostProcess ? 1 : 0, app.hostProcess ? &app.hostProcess : nullptr,
                                          (DWORD)(waitSec * 1000.0), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -5178,6 +5482,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 break;
             }
             if (settings_ui::recordPeekHotkeyMessage(app, msg)) continue;
+            if (settings_ui::recordScreenshotHotkeyMessage(app, msg)) continue;
             if (app.settingsWnd && (msg.hwnd == app.settingsWnd || IsChild(app.settingsWnd, msg.hwnd))
                 && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) && msg.wParam == VK_TAB
                 && IsDialogMessageW(app.settingsWnd, &msg)) continue;
@@ -5186,6 +5491,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             if (nowSeconds() > drainUntil) break;
         }
         if (!running) break;
+        updateScreenshotAvoidance(app, nowSeconds());
         renderIfDue(app);
         housekeeping(app);
     }

@@ -876,7 +876,7 @@
     ctx.restore();
   }
 
-  function drawDazedFace(ctx, state, eyeThemeName, yawRad, pitchRad, scruffStartle, scruffWide) {
+  function drawDazedFace(ctx, state, eyeThemeName, yawRad, pitchRad, scruffStartle, scruffWide, skin) {
     const face = projectHead3D(0.0, 4.0, 22.0, yawRad * 0.72, pitchRad * 0.78);
     ctx.save();
     ctx.translate(face.x, face.y);
@@ -938,10 +938,21 @@
     ctx.ellipse(0.0, 11.5, 1.9, 1.4, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Eyes
-    const happy = (state.happyIntensity || 0) > 0.35;
-    const squint = (state.pettingIntensity || 0) > 0.35;
+    // Eyes (sync live animState field names + irisOpacity / pupilOpacity)
+    const pto = (skin && skin.partTextureOptions) || {};
+    const irisOp = typeof pto.irisOpacity === 'number' && Number.isFinite(pto.irisOpacity) ? clamp(pto.irisOpacity, 0, 1) : 1;
+    const pupilOp = typeof pto.pupilOpacity === 'number' && Number.isFinite(pto.pupilOpacity) ? clamp(pto.pupilOpacity, 0, 1) : 1;
+    const eyeVis = Math.max(irisOp, pupilOp);
+    if (eyeVis <= 0.002) {
+      ctx.restore();
+      return;
+    }
+
+    const happy = Math.max(state.petHead || 0, state.happyIntensity || 0) > 0.35;
+    const squint = Math.max(state.petBody || 0, state.pettingIntensity || 0) > 0.35;
     if (happy || squint) {
+      ctx.save();
+      ctx.globalAlpha *= eyeVis;
       for (const x of [-11.8, 11.8]) {
         ctx.beginPath();
         ctx.moveTo(x - 7.2, 2.0);
@@ -949,10 +960,11 @@
         ctx.stroke();
       }
       ctx.restore();
+      ctx.restore();
       return;
     }
 
-    const closure = Math.max(state.eyeBlink || 0, (state.sleepIntensity || 0) * 0.92, (scruffStartle || 0) * 0.44);
+    const closure = Math.max(state.blinkProgress || state.eyeBlink || 0, (state.sleepiness || state.sleepIntensity || 0) * 0.92, (scruffStartle || 0) * 0.44);
     const open = 1.0 - clamp(closure, 0.0, 1.0);
     if (open <= 0.025) {
       ctx.restore();
@@ -960,8 +972,8 @@
     }
 
     const hunt = clamp(Math.max(state.huntIntensity || 0, (scruffWide || 0) * 0.94), 0.0, 1.0);
-    const gx = clamp(state.gazeX || 0, -1.0, 1.0) * (1.35 - hunt * 0.65);
-    const gy = clamp(state.gazeY || 0, -1.0, 1.0) * (1.1 - hunt * 0.55);
+    const gx = clamp(state.eyeGazeX !== undefined ? state.eyeGazeX : (state.gazeX || 0), -1.0, 1.0) * (1.35 - hunt * 0.65);
+    const gy = clamp(state.eyeGazeY !== undefined ? state.eyeGazeY : (state.gazeY || 0), -1.0, 1.0) * (1.1 - hunt * 0.55);
     const radius = 8.5 + hunt * 1.0;
     const pupilRadius = 6.25 + hunt * 1.35;
     const ep = (EYE_THEMES[eyeThemeName] || EYE_THEMES.neonChartreuse).primary;
@@ -969,31 +981,41 @@
       r: (255 * 0.80 + ep[0] * 0.20) / 255,
       g: (248 * 0.80 + ep[1] * 0.20) / 255,
       b: (229 * 0.80 + ep[2] * 0.20) / 255,
-      a: 1
+      a: irisOp
     };
 
     for (const x of [-11.8, 11.8]) {
       ctx.save();
       ctx.translate(x, 1.0);
       ctx.scale(1.0, open);
-      ctx.fillStyle = ink;
-      ctx.beginPath();
-      ctx.arc(0, 0, radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = rgbaToCss(irisCol);
-      ctx.beginPath();
-      ctx.arc(0, 0, radius - 1.25, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#191825';
-      ctx.beginPath();
-      ctx.arc(gx, gy, pupilRadius, 0, Math.PI * 2);
-      ctx.fill();
-      if (hunt > 0.25) {
-        const shine = 1.1 + hunt * 0.6;
-        ctx.fillStyle = '#FFF9EA';
+      if (irisOp > 0.002) {
+        ctx.save();
+        ctx.globalAlpha *= irisOp;
+        ctx.fillStyle = ink;
         ctx.beginPath();
-        ctx.arc(gx - 3.4, gy - 4.2, shine, 0, Math.PI * 2);
+        ctx.arc(0, 0, radius, 0, Math.PI * 2);
         ctx.fill();
+        ctx.fillStyle = rgbaToCss(irisCol, 1);
+        ctx.beginPath();
+        ctx.arc(0, 0, radius - 1.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      if (pupilOp > 0.002) {
+        ctx.save();
+        ctx.globalAlpha *= pupilOp;
+        ctx.fillStyle = '#191825';
+        ctx.beginPath();
+        ctx.arc(gx, gy, pupilRadius, 0, Math.PI * 2);
+        ctx.fill();
+        if (hunt > 0.25) {
+          const shine = 1.1 + hunt * 0.6;
+          ctx.fillStyle = '#FFF9EA';
+          ctx.beginPath();
+          ctx.arc(gx - 3.4, gy - 4.2, shine, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       }
       ctx.restore();
     }
@@ -1768,16 +1790,24 @@
     ctx.restore();
   }
 
-  function drawEye3D(ctx, isLeft, yawRad, pitchRad, state, eyeThemeName, skin, scruffStartle, scruffWide) {
+  function drawEye3D(ctx, isLeft, yawRad, pitchRad, state, eyeThemeName, skin, scruffStartle, scruffWide, overrideSkinIris) {
     const sStartle = scruffStartle || 0;
     const sWide = scruffWide || 0;
     const sign = isLeft ? -1 : 1;
-    const customIris = (isLeft ? skin.palette.irisLeft : skin.palette.irisRight) || skin.palette.iris;
+    const pto = skin.partTextureOptions || {};
+    const irisOpacityOpt = typeof pto.irisOpacity === 'number' && Number.isFinite(pto.irisOpacity) ? clamp(pto.irisOpacity, 0, 1) : 1;
+    const pupilOpacityOpt = typeof pto.pupilOpacity === 'number' && Number.isFinite(pto.pupilOpacity) ? clamp(pto.pupilOpacity, 0, 1) : 1;
+    const customIris = overrideSkinIris ? null : ((isLeft ? skin.palette.irisLeft : skin.palette.irisRight) || skin.palette.iris);
     const customPupil = (isLeft ? skin.palette.pupilLeft : skin.palette.pupilRight) || skin.palette.pupil;
+    const effIrisAlpha = (customIris ? clamp(customIris.a, 0, 1) : 1) * irisOpacityOpt;
+    const effPupilAlpha = (customPupil ? clamp(customPupil.a, 0, 1) : 1) * pupilOpacityOpt;
+    const eyeVisibleAlpha = Math.max(effIrisAlpha, effPupilAlpha);
+    if (eyeVisibleAlpha <= 0.002) return;
+
     const eyeTheme = EYE_THEMES[eyeThemeName] || EYE_THEMES.neonChartreuse;
     const eyeColorCss = customIris
-      ? rgbaToCss(customIris)
-      : `rgb(${eyeTheme.primary[0]},${eyeTheme.primary[1]},${eyeTheme.primary[2]})`;
+      ? rgbaToCss(customIris, effIrisAlpha)
+      : `rgba(${eyeTheme.primary[0]},${eyeTheme.primary[1]},${eyeTheme.primary[2]},${effIrisAlpha.toFixed(3)})`;
     const siameseBlue = !customIris && eyeThemeName === 'siameseBlue';
 
     const proj = projectHead3D(sign * 17.2, -2.0, 27.5, yawRad, pitchRad);
@@ -1792,6 +1822,7 @@
     // Mode 0: Dizzy spinning spiral eyes (@ @) — appear AFTER initial golden stars warning (>0.28)
     const dizzy = clamp(state.dizzyIntensity || 0, 0, 1);
     if (dizzy > 0.28) {
+      ctx.globalAlpha *= eyeVisibleAlpha;
       ctx.fillStyle = 'rgba(250,250,245,0.95)';
       ctx.beginPath();
       ctx.ellipse(0, 0, 11.5, 11.0, 0, 0, Math.PI * 2);
@@ -1826,7 +1857,9 @@
     const isDarkEyeArea = bodyLuma < 0.28 || (skin.colorpoint && pointsLuma < 0.38);
     const closedLidCss = isDarkEyeArea
       ? eyeColorCss
-      : (skin.palette.outline && outlineLuma < 0.42 ? rgbaToCss(skin.palette.outline, 0.90) : 'rgba(60, 50, 44, 0.88)');
+      : (skin.palette.outline && outlineLuma < 0.42
+        ? rgbaToCss(skin.palette.outline, 0.90 * eyeVisibleAlpha)
+        : `rgba(60, 50, 44, ${(0.88 * eyeVisibleAlpha).toFixed(3)})`);
 
     if (state.petHead > 0.45) {
       ctx.strokeStyle = closedLidCss;
@@ -1854,13 +1887,15 @@
     }
 
     if (state.petBody > 0.35) {
-      ctx.fillStyle = eyeColorCss;
-      ctx.beginPath();
-      ctx.moveTo(-11.5, -0.5);
-      ctx.quadraticCurveTo(0, 0.6, 11.5, -0.5);
-      ctx.quadraticCurveTo(0, 4.8, -11.5, -0.5);
-      ctx.closePath();
-      ctx.fill();
+      if (effIrisAlpha > 0.002) {
+        ctx.fillStyle = eyeColorCss;
+        ctx.beginPath();
+        ctx.moveTo(-11.5, -0.5);
+        ctx.quadraticCurveTo(0, 0.6, 11.5, -0.5);
+        ctx.quadraticCurveTo(0, 4.8, -11.5, -0.5);
+        ctx.closePath();
+        ctx.fill();
+      }
       if (!isDarkEyeArea) {
         ctx.strokeStyle = closedLidCss;
         ctx.lineWidth = 1.6;
@@ -1910,23 +1945,30 @@
       ctx.clip();
     }
 
-    if (siameseBlue) {
-      const g = ctx.createLinearGradient(0, -ry, 0, ry);
-      g.addColorStop(0.0, '#8FC4E6');
-      g.addColorStop(0.55, '#B5DEF5');
-      g.addColorStop(1.0, '#DBF1FC');
-      ctx.fillStyle = g;
-    } else {
-      ctx.fillStyle = eyeColorCss;
+    if (effIrisAlpha > 0.002) {
+      if (siameseBlue) {
+        ctx.save();
+        ctx.globalAlpha *= effIrisAlpha;
+        const g = ctx.createLinearGradient(0, -ry, 0, ry);
+        g.addColorStop(0.0, '#8FC4E6');
+        g.addColorStop(0.55, '#B5DEF5');
+        g.addColorStop(1.0, '#DBF1FC');
+        ctx.fillStyle = g;
+        ctx.fillRect(-rx - 1, -ry - 1, rx * 2 + 2, ry * 2 + 2);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = eyeColorCss;
+        ctx.fillRect(-rx - 1, -ry - 1, rx * 2 + 2, ry * 2 + 2);
+      }
     }
-    ctx.fillRect(-rx - 1, -ry - 1, rx * 2 + 2, ry * 2 + 2);
 
     const px = state.eyeGazeX * (4.2 - hunt * 1.2);
     const py = state.eyeGazeY * (3.6 - hunt * 1.0);
-    const irisTex = getPartTextureSource(skin, isLeft ? 'leftIris' : 'rightIris');
+    const irisTex = overrideSkinIris ? null : getPartTextureSource(skin, isLeft ? 'leftIris' : 'rightIris');
     const hidePupilOpt = !!(skin.partTextureOptions && skin.partTextureOptions.hideDefaultPupil);
-    if (irisTex) {
+    if (irisTex && effIrisAlpha > 0.002) {
       ctx.save();
+      ctx.globalAlpha *= effIrisAlpha;
       if (hidePupilOpt) {
         ctx.translate(px * 0.55, py * 0.55);
         const irisHuntScale = 1.0 + hunt * 0.12;
@@ -1944,13 +1986,15 @@
       ctx.restore();
     }
 
-    if (!(irisTex && hidePupilOpt)) {
+    if (!(irisTex && hidePupilOpt) && effPupilAlpha > 0.002) {
       const normalW = 5.0 * state.pupilScale;
       const normalH = 13.5 * Math.min(1.12, state.pupilScale);
       const pupilW = normalW + (18.8 - normalW) * hunt;
       const pupilH = normalH + (18.8 - normalH) * hunt;
 
-      if (!customIris && !irisTex && eyeThemeName === 'referenceHazel') {
+      if (!customIris && !irisTex && eyeThemeName === 'referenceHazel' && effIrisAlpha > 0.002) {
+        ctx.save();
+        ctx.globalAlpha *= effIrisAlpha;
         for (let i = 0; i <= 16; i++) {
           const t = i / 16;
           const mix = t * t * (3 - 2 * t);
@@ -1960,29 +2004,30 @@
           ctx.ellipse(px, py, pupilW * 0.5 + rim, pupilH * 0.5 + rim, 0, 0, Math.PI * 2);
           ctx.fill();
         }
+        ctx.restore();
       }
 
-      ctx.fillStyle = customPupil ? rgbaToCss(customPupil) : CAT_BLACK;
+      ctx.fillStyle = customPupil ? rgbaToCss(customPupil, effPupilAlpha) : `rgba(22, 22, 24, ${effPupilAlpha.toFixed(3)})`;
       ctx.beginPath();
       ctx.ellipse(px, py, pupilW * 0.5, pupilH * 0.5, 0, 0, Math.PI * 2);
       ctx.fill();
 
       if (hunt > 0.25) {
-        const alpha = Math.min(1, (hunt - 0.25) / 0.55) * 0.92;
+        const alpha = Math.min(1, (hunt - 0.25) / 0.55) * 0.92 * effPupilAlpha;
         const gr = 2.1 + hunt * 0.9;
         ctx.fillStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
         ctx.beginPath();
         ctx.arc(px - pupilW * 0.22 + gr * 0.5, py - pupilH * 0.22 + gr * 0.5, gr, 0, Math.PI * 2);
         ctx.fill();
         if (sWide > 0.25) {
-          const sAlpha = Math.min(1, (sWide - 0.25) / 0.45) * 0.88;
+          const sAlpha = Math.min(1, (sWide - 0.25) / 0.45) * 0.88 * effPupilAlpha;
           ctx.fillStyle = `rgba(255,255,255,${sAlpha.toFixed(3)})`;
           ctx.beginPath();
           ctx.arc(px + pupilW * 0.16, py + pupilH * 0.18, 1.45, 0, Math.PI * 2);
           ctx.fill();
         }
       } else if (siameseBlue) {
-        ctx.fillStyle = 'rgba(255,255,255,0.86)';
+        ctx.fillStyle = `rgba(255,255,255,${(0.86 * effPupilAlpha).toFixed(3)})`;
         ctx.beginPath();
         ctx.arc(px - 2.9, py - 3.6, 1.65, 0, Math.PI * 2);
         ctx.fill();
@@ -1993,7 +2038,7 @@
     ctx.restore();
   }
 
-  function drawHeadFeatures(ctx, center, state, eyeThemeName, skin, scruffStartle, scruffWide) {
+  function drawHeadFeatures(ctx, center, state, eyeThemeName, skin, scruffStartle, scruffWide, overrideSkinIris) {
     ctx.save();
     ctx.translate(center.x, center.y);
     ctx.rotate(state.headTilt);
@@ -2003,13 +2048,13 @@
     const pitchRad = state.headPitch * RIG.pitchPerUnit;
 
     if (isDazedSkin(skin)) {
-      drawDazedFace(ctx, state, eyeThemeName, yawRad, pitchRad, scruffStartle, scruffWide);
+      drawDazedFace(ctx, state, eyeThemeName, yawRad, pitchRad, scruffStartle, scruffWide, skin);
       ctx.restore();
       return;
     }
 
-    drawEye3D(ctx, true, yawRad, pitchRad, state, eyeThemeName, skin, scruffStartle, scruffWide);
-    drawEye3D(ctx, false, yawRad, pitchRad, state, eyeThemeName, skin, scruffStartle, scruffWide);
+    drawEye3D(ctx, true, yawRad, pitchRad, state, eyeThemeName, skin, scruffStartle, scruffWide, overrideSkinIris);
+    drawEye3D(ctx, false, yawRad, pitchRad, state, eyeThemeName, skin, scruffStartle, scruffWide, overrideSkinIris);
 
     const pto = skin.partTextureOptions || {};
     const showNose = !pto.hideDefaultNose && !!(skin.palette.nose && (skin.palette.nose.a === undefined || skin.palette.nose.a >= 0.01));
@@ -4805,6 +4850,11 @@
       ctx.restore();
     }
 
+    // Fixed tabletop props (摆件/工位牌) sit on the desk plane behind the pet & typing paws
+    if (skin.decorations && skin.decorations.length > 0) {
+      drawDecorations(ctx, SEAT_ANCHOR.x, SEAT_ANCHOR.y, { x: seatX, y: 138 }, state, skin, { anchors: ['desk'] });
+    }
+
     if (!img || !img.complete || img.naturalWidth <= 0) {
       return { seatX, seatY, headCenter: { x: seatX, y: 138 }, decoAnchors: null };
     }
@@ -4944,9 +4994,6 @@
     ctx.restore();
     ctx.restore();
 
-    if (skin.decorations && skin.decorations.length > 0) {
-      drawDecorations(ctx, SEAT_ANCHOR.x, SEAT_ANCHOR.y, { x: hx, y: hy }, state, skin, { anchors: ['desk'] });
-    }
     return { seatX, seatY, headCenter: { x: hx, y: hy }, decoAnchors: null };
   }
 
@@ -4956,6 +5003,10 @@
     const wantsLoafFallback = (state.petHead > 0.15 || state.petBody > 0.25 || state.sleepiness > 0.42) ? 1 : 0;
     const loafRaw = clamp(state.douniLoafAnimated ? (state.douniLoafBlend || 0) : wantsLoafFallback, 0, 1);
     const loafS = smoothstep(0, 1, loafRaw);
+
+    if (skin.decorations && skin.decorations.length > 0) {
+      drawDecorations(ctx, SEAT_ANCHOR.x, SEAT_ANCHOR.y, { x: SEAT_ANCHOR.x, y: 126 }, state, skin, { anchors: ['desk'] });
+    }
 
     if (scruff > 0.02) {
       const deskFade = 1.0 - smoothstep(0.0, 0.48, scruffS);
@@ -4977,9 +5028,6 @@
       ctx.translate((1.0 - scruffS) * 40.0 * (1.0 - loafS), (1.0 - scruffS) * 30.0);
       const dragMeta = drawDouniV1DragInCanvas(ctx, state, skin, scruff);
       ctx.restore();
-      if (skin.decorations && skin.decorations.length > 0) {
-        drawDecorations(ctx, SEAT_ANCHOR.x, SEAT_ANCHOR.y, dragMeta.headCenter, state, skin, { anchors: ['desk'] });
-      }
       return {
         seatX: 184 + state.bodyShiftX,
         seatY: 226,
@@ -5002,9 +5050,6 @@
     const v1Head = { x: 20 + state.bodyShiftX + 380 * 0.345, y: 46 + 472 * 0.345 };
     const activeAnchors = (loafS >= 0.5 && loafAnchors) ? loafAnchors : (v2Meta ? v2Meta.decoAnchors : loafAnchors);
     const outHead = lerpPt(v2Head, v1Head, loafS);
-    if (skin.decorations && skin.decorations.length > 0) {
-      drawDecorations(ctx, SEAT_ANCHOR.x, SEAT_ANCHOR.y, outHead, state, skin, { anchors: ['desk'] });
-    }
     return {
       seatX: 184 + state.bodyShiftX,
       seatY: 226,
@@ -5014,7 +5059,7 @@
   }
 
   // --- Universal Front-Facing Long-Cat Scruff-Lifted Drag Pose (1:1 front body/arm mapping, carries keyboard & mouse/tablet) ---
-  function drawNativeScruffDragCat(ctx, state, skin, eyeThemeName, lift, kbThemeName) {
+  function drawNativeScruffDragCat(ctx, state, skin, eyeThemeName, lift, kbThemeName, overrideSkinIris) {
     const carry = smoothstep(0, 0.90, lift);
     const liftS = smoothstep(0, 1, lift);
     let startle;
@@ -5832,7 +5877,7 @@
     }
 
     // 5. Native KuroCat face features (normal authentic almond eyes — no round bug-eyes!)
-    drawHeadFeatures(ctx, headCenter, state, eyeThemeName, skin, 0, 0);
+    drawHeadFeatures(ctx, headCenter, state, eyeThemeName, skin, 0, 0, overrideSkinIris);
 
     // 5b. Carry the keyboard and mouse / tablet + stylus with smooth 2D inertia (1:1 with native desktop app!)
     const rotPt = (pt, pivot, angle) => {
@@ -5924,9 +5969,6 @@
     }
 
     ctx.restore();
-    if (hasDecos) {
-      drawDecorations(ctx, SEAT_ANCHOR.x, SEAT_ANCHOR.y, headCenter, state, skin, { anchors: ['desk'] });
-    }
     return { seatX: rumpCenterX, seatY: torsoBottomY, headCenter, decoAnchors };
   }
 
@@ -6680,11 +6722,12 @@
       entry.rigCanvas = c;
       flushCallbacks();
     };
-    entry.main.onload = () => { entry.mainReady = true; buildRig(); };
-    entry.body.onload = () => { entry.bodyReady = true; buildRig(); };
-    entry.main.src = `./assets/special/${style}.png`;
-    entry.body.src = `./assets/special/${style}-body.png`;
+    // Offline package omits web-only Alfie PNG assets (damiao/naimi) to keep bundle slim & zero-404;
+    // gracefully resolve without issuing missing-file requests.
+    entry.mainReady = false;
+    entry.bodyReady = false;
     alfieAssetCache[style] = entry;
+    flushCallbacks();
     return entry;
   }
 
@@ -6906,6 +6949,10 @@
 
     const equipAlpha = clamp(1 - scruff * 2.6, 0, 1);
     const rigImg = entry.rigCanvas || entry.main;
+
+    if (skin.decorations && skin.decorations.length > 0) {
+      drawDecorations(ctx, SEAT_ANCHOR.x, SEAT_ANCHOR.y, headCenter, state, skin, { anchors: ['desk'], decoAnchors });
+    }
 
     ctx.save();
     ctx.translate(rect.x, rect.y);
@@ -7227,7 +7274,7 @@
     ctx.restore();
 
     if (skin.decorations && skin.decorations.length > 0) {
-      drawDecorations(ctx, seatX, seatY, headCenter, state, skin, { decoAnchors });
+      drawDecorations(ctx, seatX, seatY, headCenter, state, skin, { anchors: ['headTop', 'face', 'neck', 'tailTip'], decoAnchors });
     }
     return { seatX, seatY, headCenter, decoAnchors };
   }
@@ -7236,6 +7283,7 @@
     const opts = options || {};
     const kbTheme = opts.kbTheme || 'classicMilk';
     const eyeTheme = opts.eyeTheme || (skin.colorpoint ? 'siameseBlue' : 'neonChartreuse');
+    const overrideSkinIris = opts.overrideSkinIris === true;
     stateWhiteOutline = opts.whiteOutline === true;
     preloadPartTextures(skin);
 
@@ -7283,7 +7331,10 @@
 
     const scruff = clamp(state.scruffDrag || 0, 0, 1);
     if (scruff > 0.005) {
-      const xforms = drawNativeScruffDragCat(ctx, state, skin, eyeTheme, scruff, kbTheme);
+      if (skin.decorations && skin.decorations.length > 0) {
+        drawDecorations(ctx, SEAT_ANCHOR.x, SEAT_ANCHOR.y, { x: SEAT_ANCHOR.x, y: 126 }, state, skin, { anchors: ['desk'] });
+      }
+      const xforms = drawNativeScruffDragCat(ctx, state, skin, eyeTheme, scruff, kbTheme, overrideSkinIris);
       drawSparkles(ctx, state);
       drawFloatingBadges(ctx, state);
       if (typeof opts.editDecorationIndex === 'number' && opts.editDecorationIndex >= 0 &&
@@ -7319,6 +7370,11 @@
       drawMouse(ctx, state, kbTheme);
     }
     drawKeyboard(ctx, state, kbTheme, eyeTheme);
+
+    // Fixed tabletop props (摆件/长鑫工位牌): anchored on desk plane behind the cat & typing arms
+    if (hasDecos) {
+      drawDecorations(ctx, SEAT_ANCHOR.x, SEAT_ANCHOR.y, headCenter, state, skin, { anchors: ['desk'] });
+    }
 
     // 2-stage dizzy transform: wobble -> 90-deg sideways collapse onto the keyboard
     const fallAngle = -dizzyFall * 1.46 + Math.sin(state.time * 9.5) * 0.16 * preWobble;
@@ -7401,7 +7457,7 @@
       drawDecorations(ctx, seatX, seatY, headCenter, state, skin, { anchors: ['neck'] });
     }
 
-    drawHeadFeatures(ctx, headCenter, state, eyeTheme, skin);
+    drawHeadFeatures(ctx, headCenter, state, eyeTheme, skin, 0, 0, overrideSkinIris);
     // Face & head-top decorations cleanly above head, ears & features
     if (hasDecos) {
       drawDecorations(ctx, seatX, seatY, headCenter, state, skin, { anchors: ['face', 'headTop'] });
@@ -7415,11 +7471,6 @@
     }
 
     ctx.restore(); // end dizzy transform
-
-    // Fixed tabletop props (摆件): stay anchored on desk plane, never move with cat!
-    if (hasDecos) {
-      drawDecorations(ctx, SEAT_ANCHOR.x, SEAT_ANCHOR.y, headCenter, state, skin, { anchors: ['desk'] });
-    }
 
     // Upright orbiting golden stars above the rotated head when dizzy!
     if (dizzy > 0.10) {

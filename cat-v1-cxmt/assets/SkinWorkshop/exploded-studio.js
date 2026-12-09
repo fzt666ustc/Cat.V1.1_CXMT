@@ -916,28 +916,49 @@
       }
 
       // Live eyes preview + whiskers
+      const apiH = API();
+      const eyeOverride = !!(apiH && apiH.getOverrideSkinIris && apiH.getOverrideSkinIris());
+      const previewThemeColors = {
+        neonChartreuse: '#C9F240',
+        siameseBlue: '#B0DAF2',
+        warmAmber: '#FAC238',
+        softAmber: '#D9AD55',
+        referenceHazel: '#DAB257',
+        iceCyan: '#73EBF5'
+      };
+      const overrideIrisHex = previewThemeColors[apiH && apiH.getEyeTheme ? apiH.getEyeTheme() : 'neonChartreuse'] || '#C9F240';
+      const irisOp = typeof opts.irisOpacity === 'number' ? Math.max(0, Math.min(1, opts.irisOpacity)) : 1;
+      const pupilOp = typeof opts.pupilOpacity === 'number' ? Math.max(0, Math.min(1, opts.pupilOpacity)) : 1;
       for (let side = -1; side <= 1; side += 2) {
         const isLeft = side < 0;
-        const irisSrc = (isLeft ? pal.irisLeft : pal.irisRight) || pal.iris;
+        const irisSrc = eyeOverride ? null : ((isLeft ? pal.irisLeft : pal.irisRight) || pal.iris);
         const pupilSrc = (isLeft ? pal.pupilLeft : pal.pupilRight) || pal.pupil;
         const ex = side * 16.5 * hS;
         const ey = -5 * hS;
-        const irisComp = getCompositeOf(isLeft ? 'leftIris' : 'rightIris');
+        const irisComp = eyeOverride ? null : getCompositeOf(isLeft ? 'leftIris' : 'rightIris');
         ctx.save();
         ctx.beginPath();
         ctx.ellipse(ex, ey, 9.2 * hS, 8.2 * hS, 0, 0, Math.PI * 2);
         ctx.clip();
-        if (irisComp) {
-          ctx.drawImage(irisComp, ex - 10.5 * hS, ey - 9.8 * hS, 21 * hS, 19.6 * hS);
-        } else {
-          ctx.fillStyle = irisSrc ? rgbaCss(irisSrc) : '#D2E83A';
-          ctx.fillRect(ex - 12 * hS, ey - 10 * hS, 24 * hS, 20 * hS);
+        if (irisOp > 0.002) {
+          ctx.save();
+          ctx.globalAlpha *= irisOp;
+          if (irisComp) {
+            ctx.drawImage(irisComp, ex - 10.5 * hS, ey - 9.8 * hS, 21 * hS, 19.6 * hS);
+          } else {
+            ctx.fillStyle = irisSrc ? rgbaCss(irisSrc) : overrideIrisHex;
+            ctx.fillRect(ex - 12 * hS, ey - 10 * hS, 24 * hS, 20 * hS);
+          }
+          ctx.restore();
         }
-        if (!(irisComp && opts.hideDefaultPupil)) {
+        if (!(irisComp && opts.hideDefaultPupil) && pupilOp > 0.002) {
+          ctx.save();
+          ctx.globalAlpha *= pupilOp;
           ctx.fillStyle = pupilSrc ? rgbaCss(pupilSrc) : '#141416';
           ctx.beginPath();
           ctx.ellipse(ex, ey, 3.0 * hS, 6.2 * hS, 0, 0, Math.PI * 2);
           ctx.fill();
+          ctx.restore();
         }
         ctx.restore();
 
@@ -997,22 +1018,45 @@
           ctx.fill();
           ctx.restore();
 
-          const comp = getCompositeOf(tk);
+          const apiE = API();
+          const eyeOverride = !!(apiE && apiE.getOverrideSkinIris && apiE.getOverrideSkinIris());
+          const previewThemeColors = {
+            neonChartreuse: '#C9F240',
+            siameseBlue: '#B0DAF2',
+            warmAmber: '#FAC238',
+            softAmber: '#D9AD55',
+            referenceHazel: '#DAB257',
+            iceCyan: '#73EBF5'
+          };
+          const overrideIrisHex = previewThemeColors[apiE && apiE.getEyeTheme ? apiE.getEyeTheme() : 'neonChartreuse'] || '#C9F240';
+          const irisOp = typeof opts.irisOpacity === 'number' ? Math.max(0, Math.min(1, opts.irisOpacity)) : 1;
+          const pupilOp = typeof opts.pupilOpacity === 'number' ? Math.max(0, Math.min(1, opts.pupilOpacity)) : 1;
+          const comp = eyeOverride ? null : getCompositeOf(tk);
           ctx.save();
           ctx.beginPath();
           ctx.ellipse(cx, 0, 14, 12.5, 0, 0, Math.PI * 2);
           ctx.clip();
-          if (comp) {
-            ctx.drawImage(comp, cx - 15, -14, 30, 28);
-          } else {
-            ctx.fillStyle = rgbaCss((side === 0 ? pal.irisLeft : pal.irisRight) || pal.iris || { r: 0.82, g: 0.91, b: 0.23, a: 1 });
-            ctx.fillRect(cx - 15, -14, 30, 28);
+          if (irisOp > 0.002) {
+            ctx.save();
+            ctx.globalAlpha *= irisOp;
+            if (comp) {
+              ctx.drawImage(comp, cx - 15, -14, 30, 28);
+            } else {
+              ctx.fillStyle = eyeOverride
+                ? overrideIrisHex
+                : rgbaCss((side === 0 ? pal.irisLeft : pal.irisRight) || pal.iris || { r: 0.82, g: 0.91, b: 0.23, a: 1 });
+              ctx.fillRect(cx - 15, -14, 30, 28);
+            }
+            ctx.restore();
           }
-          if (!opts.hideDefaultPupil) {
+          if (!opts.hideDefaultPupil && pupilOp > 0.002) {
+            ctx.save();
+            ctx.globalAlpha *= pupilOp;
             ctx.fillStyle = rgbaCss((side === 0 ? pal.pupilLeft : pal.pupilRight) || pal.pupil || { r: 0.08, g: 0.08, b: 0.09, a: 1 });
             ctx.beginPath();
             ctx.ellipse(cx, 0, 3.8, 8.2, 0, 0, Math.PI * 2);
             ctx.fill();
+            ctx.restore();
           }
           ctx.restore();
 
@@ -1522,31 +1566,51 @@
       // 7. Gentle anatomical guide on Head (live iris preview inside eyes; dashed nose/mouth guides)
       if (partId === 'head') {
         const hs = PART_VIEW.head.scale;
+        const apiZ = API();
+        const eyeOverride = !!(apiZ && apiZ.getOverrideSkinIris && apiZ.getOverrideSkinIris());
+        const previewThemeColors = {
+          neonChartreuse: '#C9F240',
+          siameseBlue: '#B0DAF2',
+          warmAmber: '#FAC238',
+          softAmber: '#D9AD55',
+          referenceHazel: '#DAB257',
+          iceCyan: '#73EBF5'
+        };
+        const overrideIrisHex = previewThemeColors[apiZ && apiZ.getEyeTheme ? apiZ.getEyeTheme() : 'neonChartreuse'] || '#C9F240';
+        const irisOp = typeof opts.irisOpacity === 'number' ? Math.max(0, Math.min(1, opts.irisOpacity)) : 1;
+        const pupilOp = typeof opts.pupilOpacity === 'number' ? Math.max(0, Math.min(1, opts.pupilOpacity)) : 1;
         ctx.save();
         for (let side = -1; side <= 1; side += 2) {
           const isLeft = side < 0;
           const e = toPartCanvas('head', { x: side * 17.2, y: -2 });
           const rx = 12.0 * hs;
           const ry = 10.8 * hs;
-          const irisComp = getCompositeOf(isLeft ? 'leftIris' : 'rightIris');
+          const irisComp = eyeOverride ? null : getCompositeOf(isLeft ? 'leftIris' : 'rightIris');
           ctx.save();
           ctx.beginPath();
           ctx.ellipse(e.x, e.y, rx, ry, 0, 0, Math.PI * 2);
           ctx.clip();
-          ctx.globalAlpha = 0.72;
-          if (irisComp) {
-            ctx.drawImage(irisComp, e.x - 14 * hs, e.y - 13 * hs, 28 * hs, 26 * hs);
-          } else {
-            const irisSrc = (isLeft ? pal.irisLeft : pal.irisRight) || pal.iris;
-            ctx.fillStyle = irisSrc ? rgbaCss(irisSrc) : '#D2E83A';
-            ctx.fillRect(e.x - rx, e.y - ry, rx * 2, ry * 2);
+          if (irisOp > 0.002) {
+            ctx.save();
+            ctx.globalAlpha = 0.72 * irisOp;
+            if (irisComp) {
+              ctx.drawImage(irisComp, e.x - 14 * hs, e.y - 13 * hs, 28 * hs, 26 * hs);
+            } else {
+              const irisSrc = eyeOverride ? null : ((isLeft ? pal.irisLeft : pal.irisRight) || pal.iris);
+              ctx.fillStyle = irisSrc ? rgbaCss(irisSrc) : overrideIrisHex;
+              ctx.fillRect(e.x - rx, e.y - ry, rx * 2, ry * 2);
+            }
+            ctx.restore();
           }
-          if (!(irisComp && opts.hideDefaultPupil)) {
+          if (!(irisComp && opts.hideDefaultPupil) && pupilOp > 0.002) {
+            ctx.save();
+            ctx.globalAlpha = 0.72 * pupilOp;
             const pupilSrc = (isLeft ? pal.pupilLeft : pal.pupilRight) || pal.pupil;
             ctx.fillStyle = pupilSrc ? rgbaCss(pupilSrc) : '#141416';
             ctx.beginPath();
             ctx.ellipse(e.x, e.y, 2.5 * hs, 6.8 * hs, 0, 0, Math.PI * 2);
             ctx.fill();
+            ctx.restore();
           }
           ctx.restore();
           // Eye oval dashed rim (click Eyes pill to edit eyeballs)
@@ -1581,9 +1645,10 @@
         const isLeft = unitSpace === 'leftIris';
         const c = toPartCanvas('eyes', { x: 0, y: 0 }, unitSpace);
         const pupilSrc = (isLeft ? pal.pupilLeft : pal.pupilRight) || pal.pupil;
-        if (!opts.hideDefaultPupil) {
+        const pupilOp = typeof opts.pupilOpacity === 'number' ? Math.max(0, Math.min(1, opts.pupilOpacity)) : 1;
+        if (!opts.hideDefaultPupil && pupilOp > 0.002) {
           ctx.save();
-          ctx.globalAlpha = 0.65;
+          ctx.globalAlpha = 0.65 * pupilOp;
           ctx.fillStyle = pupilSrc ? rgbaCss(pupilSrc) : '#141416';
           ctx.beginPath();
           ctx.ellipse(c.x, c.y, 2.5 * PART_VIEW.eyes.scale, 6.8 * PART_VIEW.eyes.scale, 0, 0, Math.PI * 2);
@@ -2509,6 +2574,16 @@
 
     if (mountedLayersKey === structSig && layersPaneEl.childElementCount > 0) {
       drawLayerThumbnails(layersPaneEl, texKey);
+      const irisTransPct = Math.round((1 - (typeof opts.irisOpacity === 'number' ? opts.irisOpacity : 1)) * 100);
+      const pupilTransPct = Math.round((1 - (typeof opts.pupilOpacity === 'number' ? opts.pupilOpacity : 1)) * 100);
+      const iEl = layersPaneEl.querySelector('#opt-iris-transparency');
+      const iVal = layersPaneEl.querySelector('#opt-iris-transparency-val');
+      const pEl = layersPaneEl.querySelector('#opt-pupil-transparency');
+      const pVal = layersPaneEl.querySelector('#opt-pupil-transparency-val');
+      if (iEl && document.activeElement !== iEl) iEl.value = String(irisTransPct);
+      if (iVal) iVal.textContent = irisTransPct + '%';
+      if (pEl && document.activeElement !== pEl) pEl.value = String(pupilTransPct);
+      if (pVal) pVal.textContent = pupilTransPct + '%';
       return;
     }
     mountedLayersKey = structSig;
@@ -2579,9 +2654,22 @@
 
     let partOptsHtml = '';
     if (partId === 'eyes') {
+      const irisTransPct = Math.round((1 - (typeof opts.irisOpacity === 'number' ? opts.irisOpacity : 1)) * 100);
+      const pupilTransPct = Math.round((1 - (typeof opts.pupilOpacity === 'number' ? opts.pupilOpacity : 1)) * 100);
       partOptsHtml =
-        '<div class="ps-layer-prop-bar" style="gap:4px;">' +
+        '<div class="ps-layer-prop-bar" style="gap:6px;">' +
           '<label class="ctx-grad-toggle"><input type="checkbox" id="opt-keep-pupil"' + (!opts.hideDefaultPupil ? ' checked' : '') + ' /><span>保留默认动态瞳孔与高光（会随鼠标追焦放大）</span></label>' +
+          '<div class="ps-layer-prop-row">' +
+            '<span style="font-size:11px;color:#6c5e52;min-width:68px;">眼睛透明度</span>' +
+            '<input type="range" id="opt-iris-transparency" min="0" max="100" step="1" value="' + irisTransPct + '" />' +
+            '<span class="tabular" id="opt-iris-transparency-val" style="font-size:11px;color:#5a4e43;min-width:34px;text-align:right;">' + irisTransPct + '%</span>' +
+          '</div>' +
+          '<div class="ps-layer-prop-row">' +
+            '<span style="font-size:11px;color:#6c5e52;min-width:68px;">黑瞳透明度</span>' +
+            '<input type="range" id="opt-pupil-transparency" min="0" max="100" step="1" value="' + pupilTransPct + '" />' +
+            '<span class="tabular" id="opt-pupil-transparency-val" style="font-size:11px;color:#5a4e43;min-width:34px;text-align:right;">' + pupilTransPct + '%</span>' +
+          '</div>' +
+          '<div style="font-size:10.5px;color:#8a7b6e;line-height:1.4;">调至 100% 将隐藏默认眼/黑瞳，透出「头部」贴入照片或原画自带的猫眼</div>' +
         '</div>';
     } else if (partId === 'head') {
       partOptsHtml =
@@ -2775,6 +2863,38 @@
       keepPupilCb.addEventListener('change', function () {
         Layers.setOption('hideDefaultPupil', !this.checked);
         notifyChange(true);
+        requestRedraw();
+      });
+    }
+    const irisTransEl = layersPaneEl.querySelector('#opt-iris-transparency');
+    const irisTransValEl = layersPaneEl.querySelector('#opt-iris-transparency-val');
+    if (irisTransEl) {
+      irisTransEl.addEventListener('input', function () {
+        const pct = Math.max(0, Math.min(100, Number(this.value) || 0));
+        if (irisTransValEl) irisTransValEl.textContent = pct + '%';
+        const api = API();
+        if (api && typeof api.setEyeOpacity === 'function') {
+          api.setEyeOpacity('irisOpacity', 1 - pct / 100, true);
+        } else {
+          Layers.setOption('irisOpacity', 1 - pct / 100, { silent: true });
+          notifyChange(true);
+        }
+        requestRedraw();
+      });
+    }
+    const pupilTransEl = layersPaneEl.querySelector('#opt-pupil-transparency');
+    const pupilTransValEl = layersPaneEl.querySelector('#opt-pupil-transparency-val');
+    if (pupilTransEl) {
+      pupilTransEl.addEventListener('input', function () {
+        const pct = Math.max(0, Math.min(100, Number(this.value) || 0));
+        if (pupilTransValEl) pupilTransValEl.textContent = pct + '%';
+        const api = API();
+        if (api && typeof api.setEyeOpacity === 'function') {
+          api.setEyeOpacity('pupilOpacity', 1 - pct / 100, true);
+        } else {
+          Layers.setOption('pupilOpacity', 1 - pct / 100, { silent: true });
+          notifyChange(true);
+        }
         requestRedraw();
       });
     }

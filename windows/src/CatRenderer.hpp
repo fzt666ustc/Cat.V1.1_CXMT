@@ -14,6 +14,7 @@
 #include <string>
 #include "CatPhysics.hpp"
 #include "TabbyCoat.hpp"
+#include "SangouGreetings.hpp"
 #include "../../shared/CoatPatterns.hpp"
 #include "../../shared/SkinSpec.hpp"
 #include "../../shared/Rig.hpp"
@@ -460,8 +461,8 @@ public:
                 g.Restore(poseState);
                 drawSparkles(g, physics, settings.eyeTheme, false);
             } else {
+                drawDeskDecorations(g, physics, skin, flipped);
                 drawBeagleScene(g, physics, skin, kbSkin, settings);
-                drawDeskDecorations(g, physics, skin);
                 drawSparkles(g, physics, settings.eyeTheme, flipped);
                 if (!physics.floatingKeycaps.empty()) drawFloatingKeycaps(g, physics, flipped);
             }
@@ -479,8 +480,8 @@ public:
                 g.TranslateTransform(-380.0f, -472.0f);
                 drawDouniV1LoafInSpace(g, physics, skin, settings.eyeTheme, true, false, true);
             } else {
+                drawDeskDecorations(g, physics, skin, flipped);
                 drawDouniScene(g, physics, skin, kbSkin, settings.eyeTheme, settings.keyboardMarquee, flipped);
-                drawDeskDecorations(g, physics, skin);
                 if (!physics.floatingKeycaps.empty()) drawFloatingKeycaps(g, physics, flipped);
             }
             g.Restore(flipState);
@@ -493,10 +494,10 @@ public:
         // Universal Scruff-Lifted Drag Pose (ALL non-Douni cat skins keep their own authentic KuroCat face/head/ears/markings in front,
         // with scruff-lifted arched neck/back, 4 dangling swinging paws, carried peripherals, and limp drooping tail!)
         if (!peek && scruff > 0.005f) {
+            drawDeskDecorations(g, physics, skin, flipped);
             drawNativeScruffDragCat(g, physics, skin, settings.eyeTheme, kbSkin, settings.keyboardTheme,
                                     settings.showKeyLegends, settings.keyboardMarquee, settings.overrideSkinIris, scruff,
                                     settings.flipHorizontal);
-            drawDeskDecorations(g, physics, skin);
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(g, physics, settings.flipHorizontal);
             }
@@ -523,6 +524,8 @@ public:
                 drawMouse(g, physics, kbSkin);
             }
             drawKeyboard(g, physics, kbSkin, settings.eyeTheme, settings.showKeyLegends, settings.keyboardMarquee, flipped);
+            // Fixed tabletop props (摆件/长鑫工位牌) sit behind the cat silhouette & typing arms
+            if (!seatedOnlyPass()) drawDeskDecorations(g, physics, skin, flipped);
         }
 
         GraphicsState fallState = g.Save();
@@ -583,7 +586,7 @@ public:
 
         // 7c. Neck stickers (collar/scarf/bowtie) over chest & arm roots, cleanly behind head features
         if (!skin.decorations.empty()) {
-            drawDecorations(g, seatX, seatY, headCenter, physics, skin, nullptr, nullptr, anchorBit(SkinAnchorPoint::Neck));
+            drawDecorations(g, seatX, seatY, headCenter, physics, skin, nullptr, nullptr, anchorBit(SkinAnchorPoint::Neck), flipped);
         }
 
         // 8. 2.5D Eyes & Whiskers (+ optional nose/mouth, yawn, angry vein)
@@ -592,7 +595,7 @@ public:
         // 8b. Face & head-top stickers cleanly above eyes, ears & features
         if (!skin.decorations.empty()) {
             drawDecorations(g, seatX, seatY, headCenter, physics, skin, nullptr, nullptr,
-                            anchorBit(SkinAnchorPoint::Face) | anchorBit(SkinAnchorPoint::HeadTop));
+                            anchorBit(SkinAnchorPoint::Face) | anchorBit(SkinAnchorPoint::HeadTop), flipped);
         }
 
         // 8c. Meeting headphones with audio activity waves.
@@ -603,12 +606,11 @@ public:
         if (tailInFront) {
             drawTail(g, seatX, seatY, physics, skin, false, tailSplitT, 1.0f);
             if (!skin.decorations.empty()) {
-                drawDecorations(g, seatX, seatY, headCenter, physics, skin, nullptr, nullptr, anchorBit(SkinAnchorPoint::TailTip));
+                drawDecorations(g, seatX, seatY, headCenter, physics, skin, nullptr, nullptr, anchorBit(SkinAnchorPoint::TailTip), flipped);
             }
         }
 
         g.Restore(fallState);
-        if (!peek && !seatedOnlyPass()) drawDeskDecorations(g, physics, skin);
 
         // Upright orbiting golden dizzy stars floating right above the head (appear FIRST before falling!)
         if (dizzy > 0.10f) {
@@ -2915,30 +2917,42 @@ private:
         expression.SetStartCap(LineCapRound);
         expression.SetEndCap(LineCapRound);
         expression.SetLineJoin(LineJoinRound);
-        if (physics.yawnAmount > 0.03f) {
-            float yawn = std::clamp(physics.yawnAmount, 0.0f, 1.0f);
-            GraphicsState mouthState = g.Save();
-            // Keep the opening inside the hood and in the same plane as the rest of the face.
-            g.TranslateTransform(0.0f, 17.5f + yawn * 2.0f);
-            g.ScaleTransform(1.0f, 0.75f);
-            drawYawnMouth(g, {0.0f, 0.0f}, yawn, skin);
-            g.Restore(mouthState);
-        } else {
-            GraphicsPath mouth;
-            mouth.AddBezier(-6.5f, 12.0f, -5.9f, 17.0f, -1.8f, 17.5f, 0.0f, 13.4f);
-            mouth.AddBezier(0.0f, 13.4f, 1.8f, 17.5f, 5.9f, 17.0f, 6.5f, 12.0f);
-            g.DrawPath(&expression, &mouth);
+        if (!skin.partTextureOptions.hideDefaultMouth) {
+            if (physics.yawnAmount > 0.03f) {
+                float yawn = std::clamp(physics.yawnAmount, 0.0f, 1.0f);
+                GraphicsState mouthState = g.Save();
+                // Keep the opening inside the hood and in the same plane as the rest of the face.
+                g.TranslateTransform(0.0f, 17.5f + yawn * 2.0f);
+                g.ScaleTransform(1.0f, 0.75f);
+                drawYawnMouth(g, {0.0f, 0.0f}, yawn, skin);
+                g.Restore(mouthState);
+            } else {
+                GraphicsPath mouth;
+                mouth.AddBezier(-6.5f, 12.0f, -5.9f, 17.0f, -1.8f, 17.5f, 0.0f, 13.4f);
+                mouth.AddBezier(0.0f, 13.4f, 1.8f, 17.5f, 5.9f, 17.0f, 6.5f, 12.0f);
+                g.DrawPath(&expression, &mouth);
+            }
         }
-        SolidBrush nose(ink);
-        g.FillEllipse(&nose, -1.9f, 10.1f, 3.8f, 2.8f);
+        if (!skin.partTextureOptions.hideDefaultNose) {
+            SolidBrush nose(ink);
+            g.FillEllipse(&nose, -1.9f, 10.1f, 3.8f, 2.8f);
+        }
+
+        const float irisOpacityOpt = std::clamp(skin.partTextureOptions.irisOpacity, 0.0f, 1.0f);
+        const float pupilOpacityOpt = std::clamp(skin.partTextureOptions.pupilOpacity, 0.0f, 1.0f);
+        const float eyeVisibleAlpha = std::max(irisOpacityOpt, pupilOpacityOpt);
+        if (eyeVisibleAlpha <= 0.002f) return;
+        auto scaleAlpha = [](Color c, float factor) -> Color {
+            return Color((BYTE)std::lround(std::clamp((float)c.GetA() * factor, 0.0f, 255.0f)), c.GetR(), c.GetG(), c.GetB());
+        };
 
         float dazedDizzy = std::clamp(std::max(physics.dizzyIntensity.value, physics.scruffDizzyIntensity.value), 0.0f, 1.0f);
         if (dazedDizzy > 0.28f) {
             for (int side = 0; side < 2; ++side) {
                 float x = (side == 0) ? -11.8f : 11.8f;
-                SolidBrush bg(Color(242, 250, 250, 245));
+                SolidBrush bg(scaleAlpha(Color(242, 250, 250, 245), eyeVisibleAlpha));
                 g.FillEllipse(&bg, x - 8.5f, 1.0f - 8.5f, 17.0f, 17.0f);
-                Pen sp(ink, 1.6f);
+                Pen sp(scaleAlpha(ink, eyeVisibleAlpha), 1.6f);
                 sp.SetStartCap(LineCapRound); sp.SetEndCap(LineCapRound);
                 PointF pts[41];
                 float spin = physics.dizzyPhase * (side == 0 ? 1.0f : -1.0f);
@@ -2955,10 +2969,14 @@ private:
         bool happy = physics.isHappyClosedEyes();
         bool squint = physics.isBlissfulSquint();
         if (happy || squint) {
+            Pen lidPen(scaleAlpha(ink, eyeVisibleAlpha), 1.7f);
+            lidPen.SetStartCap(LineCapRound);
+            lidPen.SetEndCap(LineCapRound);
+            lidPen.SetLineJoin(LineJoinRound);
             for (float x : {-11.8f, 11.8f}) {
                 GraphicsPath lid;
                 addQuadBezier(lid, {x - 7.2f, 2.0f}, {x, happy ? 7.0f : 4.0f}, {x + 7.2f, 2.0f});
-                g.DrawPath(&expression, &lid);
+                g.DrawPath(&lidPen, &lid);
             }
             return;
         }
@@ -2971,24 +2989,28 @@ private:
         float gazeY = std::clamp(gaze.y, -1.0f, 1.0f) * (1.1f - hunt * 0.55f);
         float radius = 8.5f + hunt * 1.0f;
         float pupilRadius = 6.25f + hunt * 1.35f;
-        SolidBrush eyeRim(ink);
-        SolidBrush iris(blendColor(rgb(0xFFF8E5), eyePrimary(eyeTheme), 0.20f));
-        SolidBrush pupil(rgb(0x191825));
-        SolidBrush glint(rgb(0xFFF9EA));
+        SolidBrush eyeRim(scaleAlpha(ink, irisOpacityOpt));
+        SolidBrush iris(scaleAlpha(blendColor(rgb(0xFFF8E5), eyePrimary(eyeTheme), 0.20f), irisOpacityOpt));
+        SolidBrush pupil(scaleAlpha(rgb(0x191825), pupilOpacityOpt));
+        SolidBrush glint(scaleAlpha(rgb(0xFFF9EA), pupilOpacityOpt));
         for (float x : {-11.8f, 11.8f}) {
             GraphicsState eye = g.Save();
             g.TranslateTransform(x, 1.0f);
             g.ScaleTransform(1.0f, open);
-            g.FillEllipse(&eyeRim, -radius, -radius, 2.0f * radius, 2.0f * radius);
-            float irisRadius = radius - 1.25f;
-            g.FillEllipse(&iris, -irisRadius, -irisRadius, 2.0f * irisRadius, 2.0f * irisRadius);
-            g.FillEllipse(&pupil, gazeX - pupilRadius, gazeY - pupilRadius, 2.0f * pupilRadius, 2.0f * pupilRadius);
-            if (hunt > 0.25f) {
-                float shine = 1.1f + hunt * 0.6f;
-                g.FillEllipse(&glint, gazeX - 3.4f, gazeY - 4.2f, 2.0f * shine, 2.0f * shine);
-                if (scruffWide > 0.25f) {
-                    float sr = 1.1f;
-                    g.FillEllipse(&glint, gazeX + 2.2f - sr, gazeY + 2.5f - sr, 2.0f * sr, 2.0f * sr);
+            if (irisOpacityOpt > 0.002f) {
+                g.FillEllipse(&eyeRim, -radius, -radius, 2.0f * radius, 2.0f * radius);
+                float irisRadius = radius - 1.25f;
+                g.FillEllipse(&iris, -irisRadius, -irisRadius, 2.0f * irisRadius, 2.0f * irisRadius);
+            }
+            if (pupilOpacityOpt > 0.002f) {
+                g.FillEllipse(&pupil, gazeX - pupilRadius, gazeY - pupilRadius, 2.0f * pupilRadius, 2.0f * pupilRadius);
+                if (hunt > 0.25f) {
+                    float shine = 1.1f + hunt * 0.6f;
+                    g.FillEllipse(&glint, gazeX - 3.4f, gazeY - 4.2f, 2.0f * shine, 2.0f * shine);
+                    if (scruffWide > 0.25f) {
+                        float sr = 1.1f;
+                        g.FillEllipse(&glint, gazeX + 2.2f - sr, gazeY + 2.5f - sr, 2.0f * sr, 2.0f * sr);
+                    }
                 }
             }
             g.Restore(eye);
@@ -3098,9 +3120,21 @@ private:
         const SkinColor& sideIris = isLeft ? skin.palette.irisLeft : skin.palette.irisRight;
         const SkinColor& activeIris = sideIris.set ? sideIris : skin.palette.iris;
         bool customIris = !overrideSkinIris && activeIris.set; // custom skin iris unless user explicitly switched eye color
-        Color eyeCol = customIris ? col(activeIris) : eyePrimary(eyeTheme);
+        const float irisOpacityOpt = std::clamp(skin.partTextureOptions.irisOpacity, 0.0f, 1.0f);
+        const float pupilOpacityOpt = std::clamp(skin.partTextureOptions.pupilOpacity, 0.0f, 1.0f);
         const SkinColor& sidePupil = isLeft ? skin.palette.pupilLeft : skin.palette.pupilRight;
         const SkinColor& activePupil = sidePupil.set ? sidePupil : skin.palette.pupil;
+        const float effIrisAlpha = (customIris ? std::clamp((float)activeIris.a, 0.0f, 1.0f) : 1.0f) * irisOpacityOpt;
+        const float effPupilAlpha = (activePupil.set ? std::clamp((float)activePupil.a, 0.0f, 1.0f) : 1.0f) * pupilOpacityOpt;
+        const float eyeVisibleAlpha = std::max(effIrisAlpha, effPupilAlpha);
+        if (eyeVisibleAlpha <= 0.002f) return;
+
+        auto scaleAlpha = [](Color c, float factor) -> Color {
+            return Color((BYTE)std::lround(std::clamp((float)c.GetA() * factor, 0.0f, 255.0f)), c.GetR(), c.GetG(), c.GetB());
+        };
+        Color baseEyeCol = customIris ? col(activeIris) : eyePrimary(eyeTheme);
+        Color eyeCol = Color((BYTE)std::lround(std::clamp(effIrisAlpha * 255.0f, 0.0f, 255.0f)),
+                             baseEyeCol.GetR(), baseEyeCol.GetG(), baseEyeCol.GetB());
         Pt proj = projectHead3D(sign * 17.2f, -2.0f, 27.5f, yawRad, pitchRad);
 
         float eyeNormal = yawRad + sign * 0.34f;
@@ -3114,9 +3148,9 @@ private:
         // Mode 0: Dizzy spinning spiral eyes (@ @) after 10s of rapid mouse shaking or scruff shaking
         float dizzy = std::clamp(std::max(physics.dizzyIntensity.value, physics.scruffDizzyIntensity.value), 0.0f, 1.0f);
         if (dizzy > 0.28f) {
-            SolidBrush bg(Color(242, 250, 250, 245));
+            SolidBrush bg(scaleAlpha(Color(242, 250, 250, 245), eyeVisibleAlpha));
             g.FillEllipse(&bg, -11.5f, -11.0f, 23.0f, 22.0f);
-            Pen sp(Color(242, 36, 36, 46), 1.85f);
+            Pen sp(scaleAlpha(Color(242, 36, 36, 46), eyeVisibleAlpha), 1.85f);
             sp.SetStartCap(LineCapRound); sp.SetEndCap(LineCapRound);
             PointF pts[43];
             float spin = physics.dizzyPhase * (isLeft ? 1.0f : -1.0f);
@@ -3137,7 +3171,10 @@ private:
         float bodyLuma = colorLuma(skin.palette.headBody.set ? skin.palette.headBody : skin.palette.body);
         float pointsLuma = skin.palette.points.set ? colorLuma(skin.palette.points) : 1.0f;
         bool isDarkEyeArea = bodyLuma < 0.28f || (skin.colorpoint() && pointsLuma < 0.38f);
-        Color closedLidCol = isTabby(skin) ? tabby::dark() : eyeCol;
+        Color closedLidCol = isTabby(skin)
+            ? scaleAlpha(tabby::dark(), eyeVisibleAlpha)
+            : Color((BYTE)std::lround(std::clamp(eyeVisibleAlpha * 255.0f, 0.0f, 255.0f)),
+                    baseEyeCol.GetR(), baseEyeCol.GetG(), baseEyeCol.GetB());
 
         // Mode 1: Happy closed curved line eyes (petting head!)
         if (physics.isHappyClosedEyes()) {
@@ -3163,12 +3200,14 @@ private:
 
         // Mode 2: Blissful half-squint glowing slits (petting body!)
         if (physics.isBlissfulSquint()) {
-            GraphicsPath sp;
-            addQuadBezier(sp, {-11.5f, -0.5f}, {0.0f, 0.6f}, {11.5f, -0.5f});
-            addQuadBezier(sp, {11.5f, -0.5f}, {0.0f, 4.8f}, {-11.5f, -0.5f});
-            sp.CloseFigure();
-            SolidBrush sb(isTabby(skin) ? tabby::dark() : eyeCol);
-            g.FillPath(&sb, &sp);
+            if (effIrisAlpha > 0.002f) {
+                GraphicsPath sp;
+                addQuadBezier(sp, {-11.5f, -0.5f}, {0.0f, 0.6f}, {11.5f, -0.5f});
+                addQuadBezier(sp, {11.5f, -0.5f}, {0.0f, 4.8f}, {-11.5f, -0.5f});
+                sp.CloseFigure();
+                SolidBrush sb(isTabby(skin) ? scaleAlpha(tabby::dark(), effIrisAlpha) : eyeCol);
+                g.FillPath(&sb, &sp);
+            }
             if (!isDarkEyeArea && !isTabby(skin)) {
                 GraphicsPath rimP;
                 addQuadBezier(rimP, {-11.2f, -0.5f}, {0.0f, 0.6f}, {11.2f, -0.5f});
@@ -3234,32 +3273,36 @@ private:
                 eg.SetClip(&angryCut, CombineModeIntersect);
             }
 
-            SolidBrush irisBrush(eyeCol);
-            eg.FillRectangle(&irisBrush, -rx - 1.0f, -ry - 1.0f, rx * 2.0f + 2.0f, ry * 2.0f + 2.0f);
-            if (siameseBlue) {
-                LinearGradientBrush irisGrad(PointF(0.0f, -ry - 1.0f), PointF(0.0f, ry + 1.0f), Color(255, 143, 196, 230), Color(255, 219, 241, 252));
-                irisGrad.SetWrapMode(WrapModeTileFlipXY);
-                Color iCols[3] = { Color(255, 143, 196, 230), Color(255, 181, 222, 245), Color(255, 219, 241, 252) };
-                REAL iPos[3] = { 0.0f, 0.55f, 1.0f };
-                irisGrad.SetInterpolationColors(iCols, iPos, 3);
-                eg.FillRectangle(&irisGrad, -rx - 1.0f, -ry - 1.0f, rx * 2.0f + 2.0f, ry * 2.0f + 2.0f);
-            }
+            if (effIrisAlpha > 0.002f) {
+                const BYTE irisByteA = (BYTE)std::lround(std::clamp(effIrisAlpha * 255.0f, 0.0f, 255.0f));
+                SolidBrush irisBrush(eyeCol);
+                eg.FillRectangle(&irisBrush, -rx - 1.0f, -ry - 1.0f, rx * 2.0f + 2.0f, ry * 2.0f + 2.0f);
+                if (siameseBlue) {
+                    LinearGradientBrush irisGrad(PointF(0.0f, -ry - 1.0f), PointF(0.0f, ry + 1.0f),
+                                                 Color(irisByteA, 143, 196, 230), Color(irisByteA, 219, 241, 252));
+                    irisGrad.SetWrapMode(WrapModeTileFlipXY);
+                    Color iCols[3] = { Color(irisByteA, 143, 196, 230), Color(irisByteA, 181, 222, 245), Color(irisByteA, 219, 241, 252) };
+                    REAL iPos[3] = { 0.0f, 0.55f, 1.0f };
+                    irisGrad.SetInterpolationColors(iCols, iPos, 3);
+                    eg.FillRectangle(&irisGrad, -rx - 1.0f, -ry - 1.0f, rx * 2.0f + 2.0f, ry * 2.0f + 2.0f);
+                }
 
-            if (!customIris && eyeTheme == EyeColorTheme::OliveGold) {
-                LinearGradientBrush iris(PointF(0, -ry - 1), PointF(0, ry + 1),
-                                         blendColor(eyeCol, tabby::brown(), .39f),
-                                         blendColor(eyeCol, Color(250, 237, 189), .31f));
-                eg.FillRectangle(&iris, -rx - 1.f, -ry - 1.f, 2 * rx + 2, 2 * ry + 2);
-                Pen eyeRim(tabby::dark(), 1.5f);
-                eg.DrawEllipse(&eyeRim, -rx + .4f, -ry + .4f, 2 * rx - .8f, 2 * ry - .8f);
+                if (!customIris && eyeTheme == EyeColorTheme::OliveGold) {
+                    LinearGradientBrush iris(PointF(0, -ry - 1), PointF(0, ry + 1),
+                                             scaleAlpha(blendColor(baseEyeCol, tabby::brown(), .39f), effIrisAlpha),
+                                             scaleAlpha(blendColor(baseEyeCol, Color(250, 237, 189), .31f), effIrisAlpha));
+                    eg.FillRectangle(&iris, -rx - 1.f, -ry - 1.f, 2 * rx + 2, 2 * ry + 2);
+                    Pen eyeRim(scaleAlpha(tabby::dark(), effIrisAlpha), 1.5f);
+                    eg.DrawEllipse(&eyeRim, -rx + .4f, -ry + .4f, 2 * rx - .8f, 2 * ry - .8f);
+                }
             }
 
             Pt gaze = physics.eyeGaze.point();
             float px = gaze.x * (4.2f - hunt * 1.2f);
             float py = gaze.y * (3.6f - hunt * 1.0f);
-            const SkinPartTexture* irisTex = skin.partTexture(isLeft ? "leftIris" : "rightIris");
+            const SkinPartTexture* irisTex = overrideSkinIris ? nullptr : skin.partTexture(isLeft ? "leftIris" : "rightIris");
             bool hidePupilOpt = skin.partTextureOptions.hideDefaultPupil;
-            if (irisTex) {
+            if (irisTex && effIrisAlpha > 0.002f) {
                 if (Bitmap* irisBmp = partTextureBitmap(*irisTex)) {
                     GraphicsState ist = eg.Save();
                     if (hidePupilOpt) {
@@ -3267,15 +3310,31 @@ private:
                         float irisHuntScale = 1.0f + hunt * 0.12f;
                         eg.ScaleTransform(irisHuntScale, irisHuntScale);
                     }
-                    eg.DrawImage(irisBmp, RectF(partwarp::IRIS_UV.x0, partwarp::IRIS_UV.y0,
-                                                partwarp::IRIS_UV.x1 - partwarp::IRIS_UV.x0,
-                                                partwarp::IRIS_UV.y1 - partwarp::IRIS_UV.y0));
+                    if (effIrisAlpha < 0.999f) {
+                        ImageAttributes ia;
+                        ColorMatrix cm = { {
+                            { 1, 0, 0, 0, 0 },
+                            { 0, 1, 0, 0, 0 },
+                            { 0, 0, 1, 0, 0 },
+                            { 0, 0, 0, effIrisAlpha, 0 },
+                            { 0, 0, 0, 0, 1 }
+                        } };
+                        ia.SetColorMatrix(&cm, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
+                        eg.DrawImage(irisBmp, RectF(partwarp::IRIS_UV.x0, partwarp::IRIS_UV.y0,
+                                                    partwarp::IRIS_UV.x1 - partwarp::IRIS_UV.x0,
+                                                    partwarp::IRIS_UV.y1 - partwarp::IRIS_UV.y0),
+                                     0.0f, 0.0f, (REAL)irisBmp->GetWidth(), (REAL)irisBmp->GetHeight(), UnitPixel, &ia);
+                    } else {
+                        eg.DrawImage(irisBmp, RectF(partwarp::IRIS_UV.x0, partwarp::IRIS_UV.y0,
+                                                    partwarp::IRIS_UV.x1 - partwarp::IRIS_UV.x0,
+                                                    partwarp::IRIS_UV.y1 - partwarp::IRIS_UV.y0));
+                    }
                     eg.Restore(ist);
                 }
             }
 
             // Pupil morphs smoothly from vertical slit -> HUGE round black boba pupil!
-            if (!(irisTex && hidePupilOpt)) {
+            if (!(irisTex && hidePupilOpt) && effPupilAlpha > 0.002f) {
                 float pScale = physics.pupilScale.value;
                 float normalW = 5.0f * pScale;
                 float normalH = 13.5f * std::min(1.12f, pScale);
@@ -3284,34 +3343,39 @@ private:
                 float pupilH = normalH + (huntDiam - normalH) * hunt;
 
                 // Reference iris colors, blended only in a narrow ring around the moving pupil.
-                if (!irisTex && !customIris && eyeTheme == EyeColorTheme::ReferenceHazel) {
+                if (!irisTex && !customIris && eyeTheme == EyeColorTheme::ReferenceHazel && effIrisAlpha > 0.002f) {
+                    const BYTE hazelA = (BYTE)std::lround(std::clamp(effIrisAlpha * 255.0f, 0.0f, 255.0f));
                     for (int i = 0; i <= 24; ++i) {
                         float t = i / 24.0f, mix = t*t*(3-2*t), rim = (1-t)*2.2f;
-                        SolidBrush ring(Color(255, (BYTE)std::lround(218-77*mix),
+                        SolidBrush ring(Color(hazelA, (BYTE)std::lround(218-77*mix),
                             (BYTE)std::lround(178-33*mix), (BYTE)std::lround(87+41*mix)));
                         eg.FillEllipse(&ring, px-pupilW*0.5f-rim, py-pupilH*0.5f-rim,
                             pupilW+2*rim, pupilH+2*rim);
                     }
                 }
-                SolidBrush pupilBrush(activePupil.set ? col(activePupil) : catBlack());
+                Color basePupilCol = activePupil.set ? col(activePupil) : catBlack();
+                Color pupilCol((BYTE)std::lround(std::clamp(effPupilAlpha * 255.0f, 0.0f, 255.0f)),
+                               basePupilCol.GetR(), basePupilCol.GetG(), basePupilCol.GetB());
+                SolidBrush pupilBrush(pupilCol);
                 eg.FillEllipse(&pupilBrush, px - pupilW * 0.5f, py - pupilH * 0.5f, pupilW, pupilH);
 
                 // Tiny crisp white sparkle glint as boba hunting pupils dilate (and delicate catchlight on Siamese blue eyes!)
                 if (hunt > 0.25f) {
-                    BYTE ga = (BYTE)(std::min(1.0f, (hunt - 0.25f) / 0.55f) * 235.0f);
+                    BYTE ga = (BYTE)std::lround(std::min(1.0f, (hunt - 0.25f) / 0.55f) * 235.0f * effPupilAlpha);
                     float gr = 2.1f + hunt * 0.9f;
                     SolidBrush gb(Color(ga, 255, 255, 255));
                     eg.FillEllipse(&gb, px - pupilW * 0.22f - gr * 0.5f, py - pupilH * 0.22f - gr * 0.5f, gr * 2.0f, gr * 2.0f);
                     // Second crisp lower specular dot when scruff-lifted aloft for extra watery pleading appeal
                     if (scruffWide > 0.25f) {
-                        BYTE sAlpha = (BYTE)(std::min(1.0f, (scruffWide - 0.25f) / 0.45f) * 0.88f * 255.0f);
+                        BYTE sAlpha = (BYTE)std::lround(std::min(1.0f, (scruffWide - 0.25f) / 0.45f) * 0.88f * 255.0f * effPupilAlpha);
                         SolidBrush sb2(Color(sAlpha, 255, 255, 255));
                         float sr = 1.45f;
                         eg.FillEllipse(&sb2, px + pupilW * 0.16f - sr, py + pupilH * 0.18f - sr, sr * 2.0f, sr * 2.0f);
                     }
                 } else if (siameseBlue) {
                     float gr = 1.65f;
-                    SolidBrush gb(Color(220, 255, 255, 255));
+                    BYTE sa = (BYTE)std::lround(220.0f * effPupilAlpha);
+                    SolidBrush gb(Color(sa, 255, 255, 255));
                     eg.FillEllipse(&gb, px - 2.9f - gr, py - 3.6f - gr, gr * 2.0f, gr * 2.0f);
                 }
             }
@@ -3745,7 +3809,7 @@ private:
     }
 
     static void drawDecorations(Gdiplus::Graphics& g, float seatX, float seatY, Pt head, const CatPhysics& physics, const SkinSpec& skin,
-                                const Pt* neckOverride = nullptr, const Pt* tailTipOverride = nullptr, int anchorMask = 0xF) {
+                                const Pt* neckOverride = nullptr, const Pt* tailTipOverride = nullptr, int anchorMask = 0xF, bool flipped = false) {
         using namespace Gdiplus;
         float yawRad = physics.headYaw.value * kurorig::YawPerUnit, pitchRad = physics.headPitch.value * kurorig::PitchPerUnit;
         const bool isHiddenBaseBody = skin.palette.body.set && skin.palette.body.a < 0.05;
@@ -3813,10 +3877,22 @@ private:
             float w = (float)img->GetWidth(), h = (float)img->GetHeight();
             const float sx = scale * kx;
             const float sy = scale * ky;
+            // When the cat canvas is horizontally mirrored, keep desk props (摆件/工位牌) and
+            // real neck accessories (胸口铭牌/项圈) un-mirrored so text stays left-to-right readable.
+            // Skip Neck counter-flip on hidden-base-body original drawings where `neck` carries the torso cutout!
+            const bool unflipSprite = flipped && (d.anchor == SkinAnchorPoint::Desk || (d.anchor == SkinAnchorPoint::Neck && !isHiddenBaseBody));
+            const float flipDir = unflipSprite ? -1.0f : 1.0f;
             GraphicsState st = g.Save();
             g.TranslateTransform(at.X, at.Y);
-            g.RotateTransform(rot * RadToDeg + d.rotation);
-            g.ScaleTransform(sx, sy);
+            if (unflipSprite) {
+                g.RotateTransform(rot * RadToDeg);
+                g.ScaleTransform(-1.0f, 1.0f);
+                g.RotateTransform(d.rotation);
+                g.ScaleTransform(sx, sy);
+            } else {
+                g.RotateTransform(rot * RadToDeg + d.rotation);
+                g.ScaleTransform(sx, sy);
+            }
             g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
             g.SetPixelOffsetMode(PixelOffsetModeHalf);
 
@@ -3829,8 +3905,8 @@ private:
                 if (pendantMode == SkinPendantMode::CollarSplit) {
                     const float splitPx = std::round(h * splitRatio);
                     const float halfW = w * 0.5f;
-                    const float slidePxX = std::clamp((std::sin(yawRad) * slideUnits) / std::max(0.08f, sx),
-                                                      -halfW * 0.28f, halfW * 0.28f);
+                    const float slidePxX = flipDir * std::clamp((std::sin(yawRad) * slideUnits) / std::max(0.08f, sx),
+                                                                -halfW * 0.28f, halfW * 0.28f);
                     const float leftScaleX = (halfW + slidePxX) / halfW;
                     const float rightScaleX = (halfW - slidePxX) / halfW;
 
@@ -3856,7 +3932,7 @@ private:
                     {
                         const float gravityComp = -rot * 0.85f;
                         const float yawDrape = -std::sin(yawRad) * 0.055f;
-                        const float swingRot = std::clamp(gravityComp + yawDrape + pendulum, -0.48f, 0.48f);
+                        const float swingRot = flipDir * std::clamp(gravityComp + yawDrape + pendulum, -0.48f, 0.48f);
                         const float pendantKx = std::max(0.84f, std::cos(yawRad * 0.76f));
                         GraphicsState ps = g.Save();
                         g.TranslateTransform(slidePxX, -h * 0.5f + splitPx);
@@ -3869,10 +3945,10 @@ private:
                 } else {
                     // TopRing: standalone hanging tag or necktie pivoting from top ring/knot
                     const float hingePx = h * splitRatio;
-                    const float slidePxX = (std::sin(yawRad) * slideUnits) / std::max(0.08f, sx);
+                    const float slidePxX = flipDir * ((std::sin(yawRad) * slideUnits) / std::max(0.08f, sx));
                     const float gravityComp = -rot * 0.84f;
                     const float yawDrape = -std::sin(yawRad) * 0.06f;
-                    const float swingRot = std::clamp(gravityComp + yawDrape + pendulum, -0.48f, 0.48f);
+                    const float swingRot = flipDir * std::clamp(gravityComp + yawDrape + pendulum, -0.48f, 0.48f);
                     const float pendantKx = std::max(0.83f, std::cos(yawRad * 0.78f));
                     GraphicsState ps = g.Save();
                     g.TranslateTransform(slidePxX, -h * 0.5f + hingePx);
@@ -3889,10 +3965,443 @@ private:
         }
     }
 
-    static void drawDeskDecorations(Gdiplus::Graphics& g, const CatPhysics& physics, const SkinSpec& skin) {
-        // Desktop props are rendered after the cat's pose transforms have been restored.
+    /// Optional test/preview override for payday & festival Easter-egg desk ornaments.
+    inline static sangou::greetings::DailyDeskOrnament previewDeskOrnamentOverride = sangou::greetings::DailyDeskOrnament::None;
+
+    static void drawDeskDecorations(Gdiplus::Graphics& g, const CatPhysics& physics, const SkinSpec& skin, bool flipped = false) {
+        // Desktop props are rendered on the desk plane behind the cat & typing arms.
         const Pt desk = CatPhysics::SeatAnchor;
-        drawDecorations(g, desk.x, desk.y, desk, physics, skin, nullptr, nullptr, anchorBit(SkinAnchorPoint::Desk));
+        drawDecorations(g, desk.x, desk.y, desk, physics, skin, nullptr, nullptr, anchorBit(SkinAnchorPoint::Desk), flipped);
+
+        const auto ornament = (previewDeskOrnamentOverride != sangou::greetings::DailyDeskOrnament::None)
+            ? previewDeskOrnamentOverride
+            : sangou::greetings::currentDailyDeskOrnament();
+        if (ornament != sangou::greetings::DailyDeskOrnament::None) {
+            drawDailyDeskOrnament(g, ornament, physics.time, flipped);
+        }
+    }
+
+    static void drawDailyDeskOrnament(Gdiplus::Graphics& g, sangou::greetings::DailyDeskOrnament ornament,
+                                      float time, bool flipped) {
+        using namespace Gdiplus;
+        using Ornament = sangou::greetings::DailyDeskOrnament;
+        const float cx = 296.0f;
+        const float cy = 216.0f;
+        const float pulse = 0.5f + 0.5f * std::sin(time * 2.4f);
+
+        auto rgba = [](int r, int gr, int b, int a = 255) -> Color {
+            return Color(static_cast<BYTE>(std::clamp(a, 0, 255)),
+                         static_cast<BYTE>(std::clamp(r, 0, 255)),
+                         static_cast<BYTE>(std::clamp(gr, 0, 255)),
+                         static_cast<BYTE>(std::clamp(b, 0, 255)));
+        };
+
+        auto drawGlow = [&](float gx, float gy, float rad, Color inner) {
+            GraphicsPath gp;
+            gp.AddEllipse(gx - rad, gy - rad, rad * 2.0f, rad * 2.0f);
+            PathGradientBrush pgb(&gp);
+            pgb.SetCenterColor(inner);
+            Color sur = Color(0, inner.GetR(), inner.GetG(), inner.GetB());
+            int cnt = 1;
+            pgb.SetSurroundColors(&sur, &cnt);
+            g.FillPath(&pgb, &gp);
+        };
+
+        auto drawGlyph = [&](const wchar_t* txt, float x, float y, float sz, Color c) {
+            Font font(L"Microsoft YaHei UI", sz, FontStyleBold, UnitPixel);
+            StringFormat sf;
+            sf.SetAlignment(StringAlignmentCenter);
+            sf.SetLineAlignment(StringAlignmentCenter);
+            SolidBrush br(c);
+            g.DrawString(txt, -1, &font, PointF(x, y), &sf, &br);
+        };
+
+        auto drawSparkle = [&](float sx, float sy, float r, float alpha) {
+            GraphicsState st = g.Save();
+            g.TranslateTransform(sx, sy);
+            GraphicsPath p;
+            addQuadBezier(p, {0.0f, -r}, {r * 0.16f, -r * 0.16f}, {r, 0.0f});
+            addQuadBezier(p, {r, 0.0f}, {r * 0.16f, r * 0.16f}, {0.0f, r});
+            addQuadBezier(p, {0.0f, r}, {-r * 0.16f, r * 0.16f}, {-r, 0.0f});
+            addQuadBezier(p, {-r, 0.0f}, {-r * 0.16f, -r * 0.16f}, {0.0f, -r});
+            p.CloseFigure();
+            SolidBrush br(rgba(255, 250, 210, static_cast<int>(std::lround(alpha * 255.0f))));
+            g.FillPath(&br, &p);
+            g.Restore(st);
+        };
+
+        auto addRoundedRect = [](GraphicsPath& p, float x, float y, float w, float h, float rad) {
+            const float d = std::min(rad * 2.0f, std::min(w, h));
+            p.AddArc(x, y, d, d, 180.0f, 90.0f);
+            p.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+            p.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+            p.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+            p.CloseFigure();
+        };
+
+        auto drawYuanbao = [&](float ox, float oy, float sc) {
+            GraphicsState st = g.Save();
+            g.TranslateTransform(ox, oy);
+            g.ScaleTransform(sc, sc);
+            SolidBrush domeBr(rgba(253, 224, 71));
+            Pen domePen(rgba(161, 98, 7), 1.5f);
+            g.FillEllipse(&domeBr, -10.5f, -12.5f, 21.0f, 15.0f);
+            g.DrawEllipse(&domePen, -10.5f, -12.5f, 21.0f, 15.0f);
+
+            GraphicsPath boat;
+            addQuadBezier(boat, {-20.0f, -5.5f}, {-9.0f, 1.5f}, {0.0f, 0.5f});
+            addQuadBezier(boat, {0.0f, 0.5f}, {9.0f, 1.5f}, {20.0f, -5.5f});
+            addQuadBezier(boat, {20.0f, -5.5f}, {19.5f, 5.5f}, {13.5f, 9.5f});
+            addQuadBezier(boat, {13.5f, 9.5f}, {0.0f, 12.5f}, {-13.5f, 9.5f});
+            addQuadBezier(boat, {-13.5f, 9.5f}, {-19.5f, 5.5f}, {-20.0f, -5.5f});
+            boat.CloseFigure();
+            SolidBrush boatBr(rgba(245, 158, 11));
+            Pen boatPen(rgba(146, 64, 14), 1.6f);
+            boatPen.SetLineJoin(LineJoinRound);
+            g.FillPath(&boatBr, &boat);
+            g.DrawPath(&boatPen, &boat);
+
+            SolidBrush hiBr(rgba(254, 249, 195, 216));
+            g.FillEllipse(&hiBr, -5.5f, -10.0f, 7.0f, 3.2f);
+            g.Restore(st);
+        };
+
+        GraphicsState rootSt = g.Save();
+        g.TranslateTransform(cx, cy);
+        if (flipped) g.ScaleTransform(-1.0f, 1.0f);
+
+        // Soft desktop contact shadow
+        SolidBrush shadowBr(rgba(24, 24, 34, 42));
+        g.FillEllipse(&shadowBr, -21.0f, 11.0f, 42.0f, 9.0f);
+
+        switch (ornament) {
+            case Ornament::Payday: {
+                drawGlow(-2.0f, -2.0f, 24.0f, rgba(254, 240, 138, static_cast<int>((0.36f + 0.16f * pulse) * 255.0f)));
+                GraphicsPath tin;
+                addRoundedRect(tin, 3.0f, -4.0f, 17.5f, 15.0f, 3.5f);
+                SolidBrush tinBr(rgba(56, 189, 248));
+                Pen tinPen(rgba(12, 74, 110), 1.4f);
+                g.FillPath(&tinBr, &tin); g.DrawPath(&tinPen, &tin);
+                SolidBrush lidBr(rgba(224, 242, 254));
+                g.FillEllipse(&lidBr, 3.5f, -6.5f, 16.5f, 5.5f);
+                g.DrawEllipse(&tinPen, 3.5f, -6.5f, 16.5f, 5.5f);
+                drawYuanbao(-4.5f, 4.0f, 0.92f);
+                drawGlyph(L"\u85AA", -4.5f, 7.2f, 7.5f, rgba(140, 56, 10));
+                drawSparkle(-16.0f, -11.0f, 4.5f + pulse * 1.2f, 0.75f + 0.25f * pulse);
+                drawSparkle(13.0f, -13.0f, 3.2f + pulse * 0.9f, 0.65f + 0.30f * pulse);
+                break;
+            }
+            case Ornament::YearEndBonus: {
+                drawGlow(0.0f, -4.0f, 27.0f, rgba(253, 224, 71, static_cast<int>((0.44f + 0.16f * pulse) * 255.0f)));
+                GraphicsState est = g.Save();
+                g.RotateTransform(-5.8f);
+                GraphicsPath env;
+                addRoundedRect(env, -14.0f, -22.0f, 25.0f, 32.0f, 4.0f);
+                SolidBrush envBr(rgba(220, 38, 38));
+                Pen envPen(rgba(153, 27, 27), 1.5f);
+                g.FillPath(&envBr, &env); g.DrawPath(&envPen, &env);
+                GraphicsPath flap;
+                addQuadBezier(flap, {-13.0f, -12.0f}, {-1.5f, -4.0f}, {10.0f, -12.0f});
+                Pen flapPen(rgba(250, 204, 21), 1.4f);
+                g.DrawPath(&flapPen, &flap);
+                SolidBrush coinBr(rgba(250, 204, 21));
+                g.FillEllipse(&coinBr, -6.5f, -12.5f, 10.0f, 10.0f);
+                drawGlyph(L"\u5956", -1.5f, -7.2f, 6.8f, rgba(184, 28, 28));
+                g.Restore(est);
+                drawYuanbao(6.0f, 6.5f, 0.78f);
+                drawSparkle(-17.0f, -17.0f, 4.8f + pulse * 1.1f, 0.80f + 0.20f * pulse);
+                drawSparkle(18.0f, -12.0f, 3.6f + pulse * 0.9f, 0.70f + 0.25f * pulse);
+                break;
+            }
+            case Ornament::SpringFestival: {
+                drawGlow(0.0f, -4.0f, 25.0f, rgba(251, 146, 60, static_cast<int>((0.34f + 0.14f * pulse) * 255.0f)));
+                Pen tassel(rgba(234, 179, 8), 2.0f);
+                tassel.SetStartCap(LineCapRound); tassel.SetEndCap(LineCapRound);
+                g.DrawLine(&tassel, 0.0f, 9.0f, 0.0f, 15.5f);
+                SolidBrush bodyBr(rgba(220, 38, 38));
+                Pen bodyPen(rgba(153, 27, 27), 1.5f);
+                g.FillEllipse(&bodyBr, -15.5f, -18.0f, 31.0f, 24.5f);
+                g.DrawEllipse(&bodyPen, -15.5f, -18.0f, 31.0f, 24.5f);
+                Pen ribPen(rgba(251, 191, 36, 165), 1.1f);
+                g.DrawEllipse(&ribPen, -8.5f, -17.5f, 17.0f, 23.5f);
+                GraphicsPath topCap, botCap;
+                addRoundedRect(topCap, -7.5f, -21.0f, 15.0f, 4.5f, 1.5f);
+                addRoundedRect(botCap, -7.0f, 5.0f, 14.0f, 4.2f, 1.5f);
+                SolidBrush capBr(rgba(245, 158, 11));
+                Pen capPen(rgba(146, 64, 14), 1.3f);
+                g.FillPath(&capBr, &topCap); g.DrawPath(&capPen, &topCap);
+                g.FillPath(&capBr, &botCap); g.DrawPath(&capPen, &botCap);
+                GraphicsState dst = g.Save();
+                g.TranslateTransform(0.0f, -5.8f);
+                g.RotateTransform(45.0f);
+                SolidBrush diaBr(rgba(254, 240, 138));
+                g.FillRectangle(&diaBr, -5.8f, -5.8f, 11.6f, 11.6f);
+                g.Restore(dst);
+                drawGlyph(L"\u798F", 0.0f, -5.5f, 8.5f, rgba(184, 20, 20));
+                break;
+            }
+            case Ornament::LanternFestival: {
+                drawGlow(0.0f, -2.0f, 23.0f, rgba(254, 215, 170, static_cast<int>((0.36f + 0.12f * pulse) * 255.0f)));
+                Pen steam(rgba(255, 255, 255, 170), 1.4f);
+                steam.SetStartCap(LineCapRound); steam.SetEndCap(LineCapRound);
+                for (float sx : {-7.0f, 0.0f, 7.0f}) {
+                    GraphicsPath sp;
+                    addQuadBezier(sp, {sx, -11.0f}, {sx - 2.2f, -15.0f}, {sx + (pulse - 0.5f) * 2.4f, -19.5f});
+                    g.DrawPath(&steam, &sp);
+                }
+                struct Ball { float x, y; Color c; };
+                const Ball balls[] = {
+                    {-6.5f, -5.0f, rgba(255, 250, 240)},
+                    {6.0f, -5.0f, rgba(254, 226, 226)},
+                    {0.0f, -7.8f, rgba(254, 249, 195)}
+                };
+                Pen bp(rgba(168, 162, 158), 1.2f);
+                for (const auto& b : balls) {
+                    SolidBrush br(b.c);
+                    g.FillEllipse(&br, b.x - 5.2f, b.y - 4.8f, 10.4f, 9.6f);
+                    g.DrawEllipse(&bp, b.x - 5.2f, b.y - 4.8f, 10.4f, 9.6f);
+                }
+                GraphicsPath bowl;
+                bowl.AddLine(-17.5f, -3.0f, 17.5f, -3.0f);
+                addQuadBezier(bowl, {17.5f, -3.0f}, {17.0f, 9.5f}, {9.5f, 12.0f});
+                bowl.AddLine(9.5f, 12.0f, -9.5f, 12.0f);
+                addQuadBezier(bowl, {-9.5f, 12.0f}, {-17.0f, 9.5f}, {-17.5f, -3.0f});
+                bowl.CloseFigure();
+                SolidBrush bowlBr(rgba(239, 68, 68));
+                Pen bowlPen(rgba(153, 27, 27), 1.5f);
+                g.FillPath(&bowlBr, &bowl); g.DrawPath(&bowlPen, &bowl);
+                Pen rimPen(rgba(253, 224, 71), 1.4f);
+                g.DrawLine(&rimPen, -15.5f, 0.5f, 15.5f, 0.5f);
+                break;
+            }
+            case Ornament::Qingming: {
+                GraphicsPath leaf;
+                addQuadBezier(leaf, {-20.0f, 8.5f}, {0.0f, -2.0f}, {20.0f, 5.5f});
+                addQuadBezier(leaf, {20.0f, 5.5f}, {0.0f, 16.5f}, {-20.0f, 8.5f});
+                leaf.CloseFigure();
+                SolidBrush leafBr(rgba(134, 239, 172));
+                Pen leafPen(rgba(22, 101, 52), 1.3f);
+                g.FillPath(&leafBr, &leaf); g.DrawPath(&leafPen, &leaf);
+                SolidBrush qtBr(rgba(34, 197, 94));
+                Pen qtPen(rgba(20, 83, 45), 1.6f);
+                g.FillEllipse(&qtBr, -13.5f, -11.0f, 27.0f, 21.0f);
+                g.DrawEllipse(&qtPen, -13.5f, -11.0f, 27.0f, 21.0f);
+                SolidBrush glossBr(rgba(187, 247, 208, 184));
+                g.FillEllipse(&glossBr, -7.5f, -7.5f, 8.5f, 4.0f);
+                SolidBrush flwBr(rgba(249, 168, 212));
+                g.FillEllipse(&flwBr, 6.0f, -13.5f, 7.0f, 7.0f);
+                SolidBrush ctrBr(rgba(253, 224, 71));
+                g.FillEllipse(&ctrBr, 8.2f, -11.3f, 2.6f, 2.6f);
+                break;
+            }
+            case Ornament::LaborDay: {
+                GraphicsPath base;
+                addRoundedRect(base, -11.0f, 7.5f, 22.0f, 6.0f, 2.0f);
+                SolidBrush baseBr(rgba(120, 53, 15));
+                g.FillPath(&baseBr, &base);
+                SolidBrush stemBr(rgba(217, 119, 6));
+                g.FillRectangle(&stemBr, -3.2f, 1.5f, 6.4f, 6.5f);
+                Pen hdlPen(rgba(245, 158, 11), 2.4f);
+                g.DrawEllipse(&hdlPen, -17.0f, -13.0f, 9.0f, 10.5f);
+                g.DrawEllipse(&hdlPen, 8.0f, -13.0f, 9.0f, 10.5f);
+                GraphicsPath cup;
+                cup.AddLine(-12.0f, -16.5f, 12.0f, -16.5f);
+                addQuadBezier(cup, {12.0f, -16.5f}, {11.5f, 1.0f}, {0.0f, 3.0f});
+                addQuadBezier(cup, {0.0f, 3.0f}, {-11.5f, 1.0f}, {-12.0f, -16.5f});
+                cup.CloseFigure();
+                SolidBrush cupBr(rgba(250, 204, 21));
+                Pen cupPen(rgba(161, 98, 7), 1.5f);
+                g.FillPath(&cupBr, &cup); g.DrawPath(&cupPen, &cup);
+                drawGlyph(L"\u2605", 0.0f, -7.8f, 9.5f, rgba(184, 28, 28));
+                drawSparkle(14.0f, -18.0f, 3.8f + pulse * 0.9f, 0.75f + 0.25f * pulse);
+                break;
+            }
+            case Ornament::DragonBoat: {
+                GraphicsPath zongzi;
+                addQuadBezier(zongzi, {0.0f, -17.5f}, {13.5f, -5.5f}, {17.5f, 8.5f});
+                addQuadBezier(zongzi, {17.5f, 8.5f}, {0.0f, 15.0f}, {-17.5f, 8.5f});
+                addQuadBezier(zongzi, {-17.5f, 8.5f}, {-13.5f, -5.5f}, {0.0f, -17.5f});
+                zongzi.CloseFigure();
+                SolidBrush zBr(rgba(34, 197, 94));
+                Pen zPen(rgba(20, 83, 45), 1.6f);
+                zPen.SetLineJoin(LineJoinRound);
+                g.FillPath(&zBr, &zongzi); g.DrawPath(&zPen, &zongzi);
+                Pen foldPen(rgba(21, 128, 61, 190), 1.4f);
+                g.DrawLine(&foldPen, 0.0f, -16.0f, 3.5f, 11.5f);
+                GraphicsPath str;
+                addQuadBezier(str, {-11.0f, 0.0f}, {0.0f, 3.5f}, {11.0f, 0.0f});
+                Pen strPen(rgba(220, 38, 38), 2.0f);
+                g.DrawPath(&strPen, &str);
+                SolidBrush bowBr(rgba(239, 68, 68));
+                g.FillEllipse(&bowBr, -4.2f, -1.0f, 4.5f, 4.0f);
+                g.FillEllipse(&bowBr, -0.2f, -1.0f, 4.5f, 4.0f);
+                break;
+            }
+            case Ornament::Qixi: {
+                auto drawHeart = [&](float hx, float hy, float sc, Color fill, Color stroke) {
+                    GraphicsState hst = g.Save();
+                    g.TranslateTransform(hx, hy);
+                    g.ScaleTransform(sc, sc);
+                    GraphicsPath hp;
+                    hp.AddBezier(0.0f, 10.0f, -11.0f, 4.0f, -13.0f, -2.0f, -12.0f, -2.0f);
+                    hp.AddBezier(-12.0f, -2.0f, -12.0f, -10.0f, -2.0f, -11.0f, 0.0f, -5.0f);
+                    hp.AddBezier(0.0f, -5.0f, 2.0f, -11.0f, 12.0f, -10.0f, 12.0f, -2.0f);
+                    hp.AddBezier(12.0f, -2.0f, 13.0f, -2.0f, 11.0f, 4.0f, 0.0f, 10.0f);
+                    hp.CloseFigure();
+                    SolidBrush br(fill);
+                    Pen pen(stroke, 1.6f);
+                    g.FillPath(&br, &hp); g.DrawPath(&pen, &hp);
+                    g.Restore(hst);
+                };
+                drawHeart(6.5f, -3.5f, 0.82f, rgba(244, 114, 182), rgba(190, 24, 93));
+                drawHeart(-5.5f, 1.5f, 1.0f, rgba(251, 113, 133), rgba(190, 18, 60));
+                drawSparkle(-14.0f, -14.0f, 4.2f + pulse * 1.1f, 0.75f + 0.25f * pulse);
+                drawSparkle(15.0f, -14.0f, 3.4f + pulse * 0.8f, 0.70f + 0.25f * pulse);
+                break;
+            }
+            case Ornament::MidAutumn: {
+                drawGlow(8.0f, -12.0f, 20.0f, rgba(254, 240, 138, static_cast<int>((0.42f + 0.14f * pulse) * 255.0f)));
+                SolidBrush moonBr(rgba(254, 240, 138));
+                g.FillEllipse(&moonBr, 2.0f, -22.0f, 16.0f, 16.0f);
+                SolidBrush cakeBr(rgba(217, 119, 6));
+                Pen cakePen(rgba(120, 53, 15), 1.5f);
+                for (int i = 0; i < 8; ++i) {
+                    const float a = i * (3.1415926f / 4.0f);
+                    g.FillEllipse(&cakeBr, -2.0f + std::cos(a) * 11.5f - 5.2f, 1.5f + std::sin(a) * 8.2f - 4.5f, 10.4f, 9.0f);
+                }
+                g.FillEllipse(&cakeBr, -16.0f, -9.5f, 28.0f, 22.0f);
+                g.DrawEllipse(&cakePen, -16.0f, -9.5f, 28.0f, 22.0f);
+                SolidBrush innerBr(rgba(245, 158, 11));
+                g.FillEllipse(&innerBr, -12.5f, -6.5f, 21.0f, 16.0f);
+                Pen innerPen(rgba(146, 64, 14), 1.1f);
+                g.DrawEllipse(&innerPen, -11.0f, -5.2f, 18.0f, 13.4f);
+                drawGlyph(L"\u6708", -2.0f, 1.8f, 8.5f, rgba(122, 51, 13));
+                break;
+            }
+            case Ornament::NationalDay: {
+                drawGlow(0.0f, -4.0f, 24.0f, rgba(252, 165, 165, static_cast<int>((0.34f + 0.14f * pulse) * 255.0f)));
+                SolidBrush standBr(rgba(180, 83, 9));
+                g.FillRectangle(&standBr, -9.0f, 10.0f, 18.0f, 3.5f);
+                SolidBrush redBr(rgba(220, 38, 38));
+                Pen redPen(rgba(153, 27, 27), 1.5f);
+                g.FillEllipse(&redBr, -15.0f, -17.5f, 30.0f, 26.0f);
+                g.DrawEllipse(&redPen, -15.0f, -17.5f, 30.0f, 26.0f);
+                SolidBrush goldBr(rgba(250, 204, 21));
+                g.FillRectangle(&goldBr, -7.0f, -19.8f, 14.0f, 3.8f);
+                g.FillRectangle(&goldBr, -6.5f, 7.0f, 13.0f, 3.5f);
+                drawGlyph(L"\u2605", 0.0f, -4.2f, 12.0f, rgba(253, 224, 71));
+                drawSparkle(-16.0f, -15.0f, 3.6f + pulse * 0.9f, 0.80f);
+                drawSparkle(16.0f, -14.0f, 3.4f + pulse * 0.9f, 0.75f);
+                break;
+            }
+            case Ornament::WinterSolstice: {
+                Pen steam(rgba(255, 255, 255, 184), 1.4f);
+                steam.SetStartCap(LineCapRound); steam.SetEndCap(LineCapRound);
+                for (float sx : {-6.5f, 0.5f, 7.5f}) {
+                    GraphicsPath sp;
+                    addQuadBezier(sp, {sx, -10.5f}, {sx + 2.2f, -15.0f}, {sx + (pulse - 0.5f) * 2.5f, -19.5f});
+                    g.DrawPath(&steam, &sp);
+                }
+                struct Dmp { float x, y, deg; };
+                const Dmp dmps[] = {{-6.0f, -4.5f, -12.6f}, {5.5f, -5.0f, 13.8f}, {0.0f, -7.2f, 2.3f}};
+                SolidBrush dBr(rgba(255, 251, 235));
+                Pen dPen(rgba(180, 154, 118), 1.2f);
+                for (const auto& d : dmps) {
+                    GraphicsState dst = g.Save();
+                    g.TranslateTransform(d.x, d.y);
+                    g.RotateTransform(d.deg);
+                    GraphicsPath dp;
+                    addQuadBezier(dp, {-7.5f, 2.0f}, {0.0f, -8.0f}, {7.5f, 2.0f});
+                    addQuadBezier(dp, {7.5f, 2.0f}, {0.0f, 5.0f}, {-7.5f, 2.0f});
+                    dp.CloseFigure();
+                    g.FillPath(&dBr, &dp); g.DrawPath(&dPen, &dp);
+                    g.Restore(dst);
+                }
+                GraphicsPath bowl;
+                bowl.AddLine(-17.5f, -2.0f, 17.5f, -2.0f);
+                addQuadBezier(bowl, {17.5f, -2.0f}, {16.5f, 10.0f}, {9.5f, 12.5f});
+                bowl.AddLine(9.5f, 12.5f, -9.5f, 12.5f);
+                addQuadBezier(bowl, {-9.5f, 12.5f}, {-16.5f, 10.0f}, {-17.5f, -2.0f});
+                bowl.CloseFigure();
+                SolidBrush bowlBr(rgba(241, 245, 249));
+                Pen bowlPen(rgba(30, 64, 175), 1.5f);
+                g.FillPath(&bowlBr, &bowl); g.DrawPath(&bowlPen, &bowl);
+                Pen blueLine(rgba(59, 130, 246), 1.8f);
+                g.DrawLine(&blueLine, -14.5f, 2.5f, 14.5f, 2.5f);
+                break;
+            }
+            case Ornament::Christmas: {
+                // Festive Christmas Tree Easter egg (layered evergreen pine, golden star topper, colorful baubles & warm glow)
+                drawGlow(0.0f, -16.0f, 24.0f, rgba(254, 240, 138, static_cast<int>((0.36f + 0.14f * pulse) * 255.0f)));
+                GraphicsPath trunk;
+                addRoundedRect(trunk, -4.2f, 6.5f, 8.4f, 7.5f, 1.5f);
+                SolidBrush trBr(rgba(120, 53, 15));
+                Pen trPen(rgba(69, 26, 3), 1.3f);
+                g.FillPath(&trBr, &trunk); g.DrawPath(&trPen, &trunk);
+                auto drawTier = [&](float topY, float botY, float halfW, Color fill) {
+                    GraphicsPath p;
+                    p.AddLine(0.0f, topY, halfW, botY);
+                    addQuadBezier(p, {halfW, botY}, {0.0f, botY + 3.2f}, {-halfW, botY});
+                    p.AddLine(-halfW, botY, 0.0f, topY);
+                    p.CloseFigure();
+                    SolidBrush br(fill);
+                    Pen pen(rgba(20, 83, 45), 1.4f);
+                    pen.SetLineJoin(LineJoinRound);
+                    g.FillPath(&br, &p); g.DrawPath(&pen, &p);
+                };
+                drawTier(-6.5f, 8.0f, 17.5f, rgba(21, 128, 61));
+                drawTier(-14.5f, 0.5f, 13.8f, rgba(22, 163, 74));
+                drawTier(-22.5f, -7.5f, 9.8f, rgba(34, 197, 94));
+                Pen tinsel(rgba(253, 224, 71, 218), 1.3f);
+                tinsel.SetStartCap(LineCapRound); tinsel.SetEndCap(LineCapRound);
+                {
+                    GraphicsPath t1, t2;
+                    addQuadBezier(t1, {-7.0f, -11.0f}, {1.0f, -7.0f}, {8.5f, -6.0f});
+                    addQuadBezier(t2, {-11.5f, -1.5f}, {0.5f, 3.5f}, {12.0f, 4.5f});
+                    g.DrawPath(&tinsel, &t1); g.DrawPath(&tinsel, &t2);
+                }
+                struct Bauble { float x, y; Color c; };
+                const Bauble baubles[] = {
+                    {-6.5f, 4.5f, rgba(239, 68, 68)},
+                    {7.5f, 4.0f, rgba(250, 204, 21)},
+                    {0.5f, 1.5f, rgba(59, 130, 246)},
+                    {-5.0f, -4.5f, rgba(250, 204, 21)},
+                    {5.0f, -5.0f, rgba(239, 68, 68)},
+                    {0.0f, -12.5f, rgba(244, 114, 182)}
+                };
+                for (const auto& b : baubles) {
+                    SolidBrush br(b.c);
+                    g.FillEllipse(&br, b.x - 2.3f, b.y - 2.3f, 4.6f, 4.6f);
+                }
+                drawSparkle(0.0f, -24.5f, 5.5f + pulse * 0.9f, 0.95f);
+                drawGlyph(L"\u2605", 0.0f, -24.2f, 9.0f, rgba(252, 204, 21));
+                break;
+            }
+            case Ornament::NewYear: {
+                GraphicsPath cone;
+                cone.AddLine(0.0f, -21.0f, 15.0f, 10.5f);
+                addQuadBezier(cone, {15.0f, 10.5f}, {0.0f, 15.0f}, {-15.0f, 10.5f});
+                cone.AddLine(-15.0f, 10.5f, 0.0f, -21.0f);
+                cone.CloseFigure();
+                SolidBrush cBr(rgba(37, 99, 235));
+                Pen cPen(rgba(30, 58, 138), 1.5f);
+                cPen.SetLineJoin(LineJoinRound);
+                g.FillPath(&cBr, &cone); g.DrawPath(&cPen, &cone);
+                Pen stripe(rgba(250, 204, 21), 2.4f);
+                g.DrawLine(&stripe, -5.0f, -8.0f, 7.5f, -2.0f);
+                g.DrawLine(&stripe, -10.5f, 3.0f, 11.5f, 9.0f);
+                SolidBrush pomBr(rgba(253, 224, 71));
+                Pen pomPen(rgba(180, 83, 9), 1.2f);
+                g.FillEllipse(&pomBr, -4.5f, -24.5f, 9.0f, 9.0f);
+                g.DrawEllipse(&pomPen, -4.5f, -24.5f, 9.0f, 9.0f);
+                drawSparkle(-16.0f, -12.0f, 4.0f + pulse * 1.0f, 0.85f);
+                drawSparkle(16.5f, -10.0f, 3.4f + pulse * 0.9f, 0.80f);
+                break;
+            }
+            case Ornament::None:
+                break;
+        }
+        g.Restore(rootSt);
     }
 
     // MARK: - Front Paws
@@ -4896,11 +5405,18 @@ private:
                                smoothstep(0.45f, 0.80f, sleepS) * 34.0f);
             }
             const float slAlpha = peek ? 1.0f : smoothstep(0.45f, 0.65f, sleepS);
-            float hx = seatX - 24.0f, hy = 178.0f + breath * 0.7f;
+            float hx = seatX - 24.0f + (peek ? physics.headYaw.value * 4.5f : 0.0f);
+            float hy = 178.0f + breath * 0.7f + (peek ? physics.headPitch.value * 3.0f : 0.0f);
             drawWithRectLayerAlpha(g, 0.0f, 0.0f, 360.0f, 320.0f, slAlpha, [&](Graphics& lg) {
                 drawBeagleSprite(lg, atlas, SP_SLEEP_TAIL, hx + 158*S, hy + 44*S, S, std::sin(t * 1.8f) * 0.08f);
                 drawBeagleSprite(lg, atlas, SP_SLEEP_HIND_PAW, hx + 104*S, hy + 68*S, S);
                 drawBeagleSprite(lg, atlas, SP_SLEEP_BODY, hx + 54*S, hy + 22*S + breath * 0.35f, S);
+                GraphicsState hst = lg.Save();
+                if (peek && std::fabs(physics.headTilt.value) > 0.002f) {
+                    lg.TranslateTransform(hx, hy);
+                    lg.RotateTransform(physics.headTilt.value * 0.45f * 57.29578f);
+                    lg.TranslateTransform(-hx, -hy);
+                }
                 drawBeagleSprite(lg, atlas, SP_SLEEP_EAR_L, hx - 68*S, hy + 12*S, S);
                 drawBeagleSprite(lg, atlas, SP_SLEEP_FRONT_PAW, hx - 74*S, hy + 72*S, S);
                 drawBeagleSprite(lg, atlas, SP_HEAD, hx, hy, S);
@@ -4908,6 +5424,7 @@ private:
                 const int awakeFace = physics.isMeetingOvertime ? 2 : (happy > 0.22f ? 1 : 0);
                 drawFace(lg, hx, hy, S, peek ? awakeFace : 3);
                 drawBeagleSprite(lg, atlas, SP_SLEEP_EAR_R, hx + 70*S, hy + 18*S, S);
+                lg.Restore(hst);
                 drawBeagleSprite(lg, atlas, SP_SLEEP_FRONT_PAW, hx + 18*S, hy + 74*S, S);
             });
             if (physics.musicIntensity > 0.01f) drawMeetingHeadphones(g, { hx, hy }, physics, eyeTheme, skin);
@@ -8221,7 +8738,8 @@ private:
             if (!skin.decorations.empty()) {
                 Pt dragNeck = { headCenter.x + hipLagX * 0.08f, headCenter.y + 36.0f * hs };
                 drawDecorations(lg, rumpCenterX, torsoBottomY, headCenter, physics, skin, &dragNeck, &tailTip,
-                                anchorBit(SkinAnchorPoint::HeadTop) | anchorBit(SkinAnchorPoint::Face) | anchorBit(SkinAnchorPoint::Neck));
+                                anchorBit(SkinAnchorPoint::HeadTop) | anchorBit(SkinAnchorPoint::Face) | anchorBit(SkinAnchorPoint::Neck),
+                                flipped);
             }
             if (physics.musicIntensity > 0.01f) {
                 drawMeetingHeadphones(lg, headCenter, physics, eyeTheme, skin);

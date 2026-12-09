@@ -70,7 +70,9 @@
   let options = {
     hideDefaultPupil: false,
     hideDefaultNose: true,
-    hideDefaultMouth: true
+    hideDefaultMouth: true,
+    irisOpacity: 1,
+    pupilOpacity: 1
   };
 
   // Scratch canvases reused during compositing (per size)
@@ -299,7 +301,9 @@
     resolvedSkin.partTextureOptions = {
       hideDefaultPupil: !!options.hideDefaultPupil,
       hideDefaultNose: !!liveCanvasMap.head || !!options.hideDefaultNose,
-      hideDefaultMouth: !!liveCanvasMap.head || !!options.hideDefaultMouth
+      hideDefaultMouth: !!liveCanvasMap.head || !!options.hideDefaultMouth,
+      irisOpacity: typeof options.irisOpacity === 'number' ? Math.max(0, Math.min(1, options.irisOpacity)) : 1,
+      pupilOpacity: typeof options.pupilOpacity === 'number' ? Math.max(0, Math.min(1, options.pupilOpacity)) : 1
     };
   }
 
@@ -1435,6 +1439,8 @@
       options.hideDefaultPupil = Boolean(pto.hideDefaultPupil);
       options.hideDefaultNose = pto.hideDefaultNose !== undefined ? Boolean(pto.hideDefaultNose) : Boolean(rawSkin.partTextures.head);
       options.hideDefaultMouth = pto.hideDefaultMouth !== undefined ? Boolean(pto.hideDefaultMouth) : Boolean(rawSkin.partTextures.head);
+      options.irisOpacity = typeof pto.irisOpacity === 'number' && Number.isFinite(pto.irisOpacity) ? Math.max(0, Math.min(1, pto.irisOpacity)) : 1;
+      options.pupilOpacity = typeof pto.pupilOpacity === 'number' && Number.isFinite(pto.pupilOpacity) ? Math.max(0, Math.min(1, pto.pupilOpacity)) : 1;
 
       for (let i = 0; i < PART_KEYS.length; i++) {
         const tk = PART_KEYS[i];
@@ -1452,6 +1458,16 @@
           const layer = parts[tk].layers[0];
           layer.name = '默认肉垫';
           drawDefaultHindPawIntoCtx(layer.canvas.getContext('2d'), pal);
+        } else {
+          const partRegs = (resolvedSkin.regions || []).filter((r) => r.space === tk);
+          const partMarks = (resolvedSkin.marks || []).filter((m) => m.space === tk);
+          if (partRegs.length || partMarks.length) {
+            const layer = parts[tk].layers[0];
+            layer.name = '毛色花纹';
+            const cx = layer.canvas.getContext('2d');
+            for (let ri = 0; ri < partRegs.length; ri++) drawPolyPart(cx, tk, partRegs[ri].flat, rgbaCss(partRegs[ri].fill));
+            for (let mi = 0; mi < partMarks.length; mi++) drawMarkToTex(cx, tk, partMarks[mi]);
+          }
         }
       }
       recompositeAll();
@@ -1464,9 +1480,12 @@
     }
 
     // Legacy vector skin -> auto-rasterize into transparent sheets!
-    options.hideDefaultPupil = false;
+    const rawPto = rawSkin.partTextureOptions || {};
+    options.hideDefaultPupil = Boolean(rawPto.hideDefaultPupil);
     options.hideDefaultNose = Boolean(pal.nose && (!pal.nose.a || pal.nose.a >= 0.01));
     options.hideDefaultMouth = Boolean(pal.mouth && (!pal.mouth.a || pal.mouth.a >= 0.01));
+    options.irisOpacity = typeof rawPto.irisOpacity === 'number' && Number.isFinite(rawPto.irisOpacity) ? Math.max(0, Math.min(1, rawPto.irisOpacity)) : 1;
+    options.pupilOpacity = typeof rawPto.pupilOpacity === 'number' && Number.isFinite(rawPto.pupilOpacity) ? Math.max(0, Math.min(1, rawPto.pupilOpacity)) : 1;
 
     const addInitLayer = (tk, name, drawFn) => {
       const p = parts[tk];
@@ -1739,6 +1758,12 @@
       const tk = PART_KEYS[i];
       const p = parts[tk];
       if (!p) continue;
+      // When iris is 100% transparent, skip exporting untouched auto-seeded '默认虹膜' textures
+      if ((tk === 'leftIris' || tk === 'rightIris') &&
+          typeof options.irisOpacity === 'number' && options.irisOpacity <= 0.002 &&
+          p.layers && p.layers.length === 1 && p.layers[0].name === '默认虹膜') {
+        continue;
+      }
       const b64 = encodeCanvasBase64Png(p.compositeCanvas);
       if (b64) {
         pt[tk] = b64;
@@ -1751,6 +1776,12 @@
       if (options.hideDefaultPupil) out.partTextureOptions.hideDefaultPupil = true;
       if (pt.head || options.hideDefaultNose) out.partTextureOptions.hideDefaultNose = true;
       if (pt.head || options.hideDefaultMouth) out.partTextureOptions.hideDefaultMouth = true;
+      if (typeof options.irisOpacity === 'number' && options.irisOpacity < 0.999) {
+        out.partTextureOptions.irisOpacity = Math.round(Math.max(0, Math.min(1, options.irisOpacity)) * 100) / 100;
+      }
+      if (typeof options.pupilOpacity === 'number' && options.pupilOpacity < 0.999) {
+        out.partTextureOptions.pupilOpacity = Math.round(Math.max(0, Math.min(1, options.pupilOpacity)) * 100) / 100;
+      }
       if (!Object.keys(out.partTextureOptions).length) delete out.partTextureOptions;
       // Clear rasterized vector arrays so legacy geometry doesn't double-render underneath
       delete out.regions;
@@ -1766,12 +1797,36 @@
     return rawSkin;
   }
 
-  function setOption(key, value) {
+  function setOption(key, value, opts) {
     if (!(key in options)) return;
-    pushUndoEntry([], '修改透明贴图选项');
-    options[key] = Boolean(value);
-    emitChange('options');
-    scheduleSave();
+    const silent = !!(opts && opts.silent);
+    if (!silent) pushUndoEntry([], '修改透明贴图选项');
+    if (key === 'irisOpacity' || key === 'pupilOpacity') {
+      const n = Number(value);
+      options[key] = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 1;
+    } else {
+      options[key] = Boolean(value);
+    }
+    if (!silent) {
+      emitChange('options');
+      scheduleSave();
+    }
+  }
+
+  function refreshDefaultIrisColor(resolvedSkin, eyeThemeName) {
+    if (!resolvedSkin || !resolvedSkin.palette) return false;
+    const pal = resolvedSkin.palette;
+    let changed = false;
+    for (const tk of ['leftIris', 'rightIris']) {
+      const p = parts[tk];
+      if (!p || !p.layers || p.layers.length !== 1 || p.layers[0].name !== '默认虹膜') continue;
+      const ctx = p.layers[0].canvas.getContext('2d');
+      ctx.clearRect(0, 0, p.layers[0].canvas.width, p.layers[0].canvas.height);
+      drawDefaultIrisIntoCtx(ctx, tk === 'leftIris' ? (pal.irisLeft || pal.iris) : (pal.irisRight || pal.iris), eyeThemeName);
+      recompositePart(tk);
+      changed = true;
+    }
+    return changed;
   }
 
   function getOptions() {
@@ -1820,7 +1875,9 @@
       options = {
         hideDefaultPupil: Boolean(proj.options.hideDefaultPupil),
         hideDefaultNose: Boolean(proj.options.hideDefaultNose),
-        hideDefaultMouth: Boolean(proj.options.hideDefaultMouth)
+        hideDefaultMouth: Boolean(proj.options.hideDefaultMouth),
+        irisOpacity: typeof proj.options.irisOpacity === 'number' && Number.isFinite(proj.options.irisOpacity) ? Math.max(0, Math.min(1, proj.options.irisOpacity)) : 1,
+        pupilOpacity: typeof proj.options.pupilOpacity === 'number' && Number.isFinite(proj.options.pupilOpacity) ? Math.max(0, Math.min(1, proj.options.pupilOpacity)) : 1
       };
     }
     const loads = [];
@@ -1994,6 +2051,7 @@
     applyLiveTexturesIntoRaw,
     setOption,
     getOptions,
+    refreshDefaultIrisColor,
     serializeProject,
     restoreProject,
     setRawSkinGetter,

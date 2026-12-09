@@ -8,7 +8,7 @@
   <meta name="author" content="chanke17" />
   <title>Cat 离线皮肤工坊</title>
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20261207a" />
+  <link rel="stylesheet" href="./styles.css?v=20261209b" />
 </head>
 <body>
   <div class="studio-shell sidebar-collapsed">
@@ -310,6 +310,7 @@
               <div class="fpet-set-row">
                 <span>默认瞳色</span>
                 <select id="eye-theme-select">
+                  <option value="skin" selected>跟随皮肤默认</option>
                   <option value="neonChartreuse">荧光黄绿</option>
                   <option value="siameseBlue">暹罗冰蓝</option>
                   <option value="warmAmber">琥珀金瞳</option>
@@ -484,6 +485,14 @@ SOFTWARE.</pre>
                 </div>
               </div>
 
+              <div class="source-mode-bar" id="photo-render-mode-bar" style="margin-top:-2px;">
+                <span class="source-mode-label">生成方式</span>
+                <div class="pill-grid" id="photo-render-pills" role="group" aria-label="照片生成方式">
+                  <button type="button" class="pill active" data-pmode="vector">毛色提取（动态猫眼）</button>
+                  <button type="button" class="pill" data-pmode="photoFace">照片原脸（保留真眼）</button>
+                </div>
+              </div>
+
               <div class="drawing-mode-panel" id="drawing-mode-panel" hidden>
                 <div class="drawing-template-card">
                   <div class="drawing-template-copy">
@@ -560,6 +569,31 @@ SOFTWARE.</pre>
                   <div class="seg-preview-bar">
                     <img id="photo-seg-img" class="seg-thumb" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="提取的色块分布图" />
                     <div class="swatch-row" id="photo-swatches"></div>
+                  </div>
+
+                  <div class="control-block" id="photo-eye-opacity-block" style="margin:10px 0;padding:10px 12px;border-radius:10px;background:rgba(217,119,54,0.06);border:1px solid rgba(217,119,54,0.16);">
+                    <div class="control-label" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                      <span>默认眼睛与黑色瞳孔透明度</span>
+                      <div style="display:flex;gap:6px;">
+                        <button type="button" class="mini-btn" id="btn-photo-eyes-clear" title="将眼睛和黑色瞳孔都调成 100% 透明，保留照片/原画眼睛">一键全透明</button>
+                        <button type="button" class="mini-btn" id="btn-photo-eyes-reset" title="恢复默认不透明眼睛和瞳孔">恢复默认</button>
+                      </div>
+                    </div>
+                    <div class="slider-row" style="margin-bottom:6px;">
+                      <label for="photo-iris-transparency">眼睛（虹膜）透明度</label>
+                      <input type="range" id="photo-iris-transparency" min="0" max="100" step="1" value="0" />
+                      <span class="slider-val" id="photo-iris-transparency-val">0%</span>
+                    </div>
+                    <div class="slider-row" style="margin-bottom:0;">
+                      <label for="photo-pupil-transparency">黑色瞳孔透明度</label>
+                      <input type="range" id="photo-pupil-transparency" min="0" max="100" step="1" value="0" />
+                      <span class="slider-val" id="photo-pupil-transparency-val">0%</span>
+                    </div>
+                    <div class="muted-note" id="photo-eye-opacity-note" style="margin-top:6px;font-size:11.5px;">0% = 正常显示，100% = 完全透明隐藏（与照片自带眼睛风格不搭时可拉满）</div>
+                    <div id="photo-eyeless-warn" hidden style="margin-top:6px;padding:6px 8px;border-radius:7px;background:rgba(217,119,54,0.12);font-size:11.5px;color:#7C3A12;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                      <span>当前「毛色提取」不含照片原脸，全透明会看不到眼睛。</span>
+                      <button type="button" class="mini-btn active" id="btn-switch-photo-face">切到「照片原脸」显示真眼</button>
+                    </div>
                   </div>
 
                   <div id="photo-vector-controls">
@@ -974,15 +1008,15 @@ SOFTWARE.</pre>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="./i18n.js?v=20261207a"></script>
-  <script src="./spec.js?v=20261207a"></script>
-  <script src="./renderer.js?v=20261207a"></script>
-  <script src="./pixel-layers.js?v=20261207a"></script>
-  <script src="./decorations.js?v=20261207a"></script>
-  <script src="./photo-analyzer.js?v=20261207a"></script>
-  <script src="./templates.js?v=20261207a"></script>
-  <script src="./app.js?v=20261207a"></script>
-  <script src="./exploded-studio.js?v=20261207a"></script>
-  <script src="./paint-studio.js?v=20261207a"></script>
+  <script src="./i18n.js?v=20261209b"></script>
+  <script src="./spec.js?v=20261209b"></script>
+  <script src="./renderer.js?v=20261209b"></script>
+  <script src="./pixel-layers.js?v=20261209b"></script>
+  <script src="./decorations.js?v=20261209b"></script>
+  <script src="./photo-analyzer.js?v=20261209b"></script>
+  <script src="./templates.js?v=20261209b"></script>
+  <script src="./app.js?v=20261209b"></script>
+  <script src="./exploded-studio.js?v=20261209b"></script>
+  <script src="./paint-studio.js?v=20261209b"></script>
 </body>
 </html>

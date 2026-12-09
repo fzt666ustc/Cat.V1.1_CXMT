@@ -1443,6 +1443,1599 @@
         ctx.fillText('CXMT', 52, 86);
         ctx.restore();
       }
+    },
+
+    // =========================================================================
+    // 新增 50 款精致 2× 矢量装饰品（摆件 / 头顶 / 脸部 / 颈部 / 尾尖 各 +10 款）
+    // =========================================================================
+
+    // --- 摆件 (desk) +10 ---
+    {
+      id: 'deskGoldIngot',
+      name: '发薪金元宝',
+      category: 'desk',
+      anchor: 'desk',
+      offsetX: -108,
+      offsetY: 16,
+      scale: 0.78,
+      rotation: 0,
+      w: 116,
+      h: 82,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(40, 28, 12, 0.18)';
+        ctx.beginPath(); ctx.ellipse(58, 70, 40, 8, 0, 0, Math.PI * 2); ctx.fill();
+        // Red festive mat
+        ctx.fillStyle = '#D93B3B';
+        ctx.strokeStyle = '#7E1A1A';
+        ctx.lineWidth = 2.6;
+        drawRoundedRectPath(ctx, 18, 57, 80, 14, 7);
+        ctx.fill(); ctx.stroke();
+        // Golden dome center
+        const dg = ctx.createRadialGradient(54, 22, 4, 58, 30, 26);
+        dg.addColorStop(0, '#FFF8C4'); dg.addColorStop(0.55, '#F5B938'); dg.addColorStop(1, '#C98316');
+        ctx.fillStyle = dg;
+        ctx.strokeStyle = '#7D4B0A';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.ellipse(58, 34, 23, 18, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Boat-shaped ingot body
+        const bg = ctx.createLinearGradient(14, 24, 14, 62);
+        bg.addColorStop(0, '#FFE478'); bg.addColorStop(0.55, '#F2AE2E'); bg.addColorStop(1, '#C77E12');
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        ctx.moveTo(14, 34);
+        ctx.quadraticCurveTo(36, 46, 58, 46);
+        ctx.quadraticCurveTo(80, 46, 102, 34);
+        ctx.quadraticCurveTo(96, 60, 58, 62);
+        ctx.quadraticCurveTo(20, 60, 14, 34);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        // Sparkle glint
+        ctx.fillStyle = '#FFFDF0';
+        ctx.beginPath(); ctx.arc(46, 28, 3.2, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(82, 45, 2.2, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'deskFishTin',
+      name: '小鱼干罐头',
+      category: 'desk',
+      anchor: 'desk',
+      offsetX: 112,
+      offsetY: 16,
+      scale: 0.78,
+      rotation: 0,
+      w: 112,
+      h: 92,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(24, 34, 54, 0.16)';
+        ctx.beginPath(); ctx.ellipse(56, 80, 38, 8, 0, 0, Math.PI * 2); ctx.fill();
+        // Open curled lid on back
+        ctx.fillStyle = '#DCE4EE';
+        ctx.strokeStyle = '#536275';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.ellipse(66, 25, 24, 10, -0.35, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(86, 17, 5, 0, Math.PI * 2); ctx.stroke();
+        // Can cylinder body
+        drawRoundedRectPath(ctx, 18, 38, 76, 40, 10);
+        const cg = ctx.createLinearGradient(18, 38, 94, 38);
+        cg.addColorStop(0, '#3B82F6'); cg.addColorStop(0.5, '#60A5FA'); cg.addColorStop(1, '#2563EB');
+        ctx.fillStyle = cg;
+        ctx.strokeStyle = '#1E3A8A';
+        ctx.lineWidth = 3;
+        ctx.fill(); ctx.stroke();
+        // Rim ellipse
+        ctx.fillStyle = '#F3F7FC';
+        ctx.strokeStyle = '#536275';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.ellipse(56, 40, 38, 12, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Cute fish icon on label
+        ctx.fillStyle = '#FFE484';
+        ctx.strokeStyle = '#854D0E';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(54, 61, 14, 7.5, 0, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(67, 61); ctx.lineTo(76, 54); ctx.lineTo(76, 68); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#1E293B';
+        ctx.beginPath(); ctx.arc(46, 60, 1.8, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'deskMilkTea',
+      name: '续命珍珠奶茶',
+      category: 'desk',
+      anchor: 'desk',
+      offsetX: -112,
+      offsetY: -8,
+      scale: 0.78,
+      rotation: 0,
+      w: 96,
+      h: 124,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(40, 28, 18, 0.16)';
+        ctx.beginPath(); ctx.ellipse(48, 114, 26, 7, 0, 0, Math.PI * 2); ctx.fill();
+        // Straw
+        ctx.fillStyle = '#F97316';
+        ctx.strokeStyle = '#7C2D12';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(48, 10); ctx.lineTo(58, 10); ctx.lineTo(52, 54); ctx.lineTo(42, 54); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        // Dome lid
+        ctx.fillStyle = 'rgba(255,255,255,0.82)';
+        ctx.strokeStyle = '#8C6239';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.arc(48, 46, 26, Math.PI, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Cup body
+        ctx.beginPath();
+        ctx.moveTo(22, 46); ctx.lineTo(74, 46); ctx.lineTo(66, 110); ctx.lineTo(30, 110); ctx.closePath();
+        const tg = ctx.createLinearGradient(0, 46, 0, 110);
+        tg.addColorStop(0, '#F5DEC4'); tg.addColorStop(0.55, '#DFB07C'); tg.addColorStop(1, '#BD844D');
+        ctx.fillStyle = tg; ctx.fill(); ctx.stroke();
+        // Boba pearls at bottom
+        ctx.fillStyle = '#3B2314';
+        for (const [bx, by] of [[37, 101], [47, 103], [57, 101], [42, 93], [52, 94], [60, 93]]) {
+          ctx.beginPath(); ctx.arc(bx, by, 4.3, 0, Math.PI * 2); ctx.fill();
+        }
+        // Lid rim
+        drawRoundedRectPath(ctx, 18, 42, 60, 8, 4);
+        ctx.fillStyle = '#FFFFFF'; ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'deskCxmtFoup',
+      name: '长鑫晶圆盒 FOUP',
+      category: 'desk',
+      cxmt: true,
+      anchor: 'desk',
+      offsetX: -110,
+      offsetY: -2,
+      scale: 0.76,
+      rotation: 0,
+      w: 112,
+      h: 108,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(18, 53, 122, 0.18)';
+        ctx.beginPath(); ctx.ellipse(56, 98, 36, 7.5, 0, 0, Math.PI * 2); ctx.fill();
+        // Top OHT flange
+        drawRoundedRectPath(ctx, 40, 10, 32, 10, 4);
+        ctx.fillStyle = '#1E5CC7'; ctx.strokeStyle = '#12357A'; ctx.lineWidth = 2.6;
+        ctx.fill(); ctx.stroke();
+        ctx.fillRect(50, 18, 12, 8);
+        // Main FOUP shell
+        drawRoundedRectPath(ctx, 18, 24, 76, 70, 12);
+        const fg = ctx.createLinearGradient(18, 24, 94, 94);
+        fg.addColorStop(0, '#F8FBFF'); fg.addColorStop(1, '#D8E7FA');
+        ctx.fillStyle = fg; ctx.strokeStyle = '#12357A'; ctx.lineWidth = 3;
+        ctx.fill(); ctx.stroke();
+        // Front smoked window with stacked glowing wafers
+        drawRoundedRectPath(ctx, 28, 34, 56, 42, 7);
+        ctx.fillStyle = '#172554'; ctx.fill(); ctx.stroke();
+        for (let wy = 41; wy <= 69; wy += 7) {
+          ctx.fillStyle = wy === 55 ? '#60A5FA' : '#93C5FD';
+          ctx.fillRect(34, wy, 44, 3);
+        }
+        // CXMT blue bottom bar
+        drawRoundedRectPath(ctx, 26, 80, 60, 10, 4);
+        ctx.fillStyle = '#1E5CC7'; ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '800 8.5px "PingFang SC", system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('FOUP · CXMT', 56, 85);
+        ctx.restore();
+      }
+    },
+    {
+      id: 'deskCxmtOscillo',
+      name: '示波器小屏',
+      category: 'desk',
+      cxmt: true,
+      anchor: 'desk',
+      offsetX: 112,
+      offsetY: -10,
+      scale: 0.78,
+      rotation: 0,
+      w: 118,
+      h: 92,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
+        ctx.beginPath(); ctx.ellipse(59, 82, 42, 7, 0, 0, Math.PI * 2); ctx.fill();
+        // Chassis
+        drawRoundedRectPath(ctx, 12, 16, 94, 62, 10);
+        ctx.fillStyle = '#E2E8F0'; ctx.strokeStyle = '#1E293B'; ctx.lineWidth = 3;
+        ctx.fill(); ctx.stroke();
+        // Dark green/navy CRT screen
+        drawRoundedRectPath(ctx, 20, 24, 58, 46, 6);
+        ctx.fillStyle = '#0F172A'; ctx.fill();
+        // Grid lines
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)'; ctx.lineWidth = 1;
+        for (let gx = 32; gx < 76; gx += 12) { ctx.beginPath(); ctx.moveTo(gx, 25); ctx.lineTo(gx, 69); ctx.stroke(); }
+        for (let gy = 36; gy < 68; gy += 11) { ctx.beginPath(); ctx.moveTo(21, gy); ctx.lineTo(77, gy); ctx.stroke(); }
+        // Crisp DRAM green waveform
+        ctx.strokeStyle = '#4ADE80'; ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(23, 52); ctx.lineTo(31, 52); ctx.lineTo(34, 34); ctx.lineTo(44, 34);
+        ctx.lineTo(47, 56); ctx.lineTo(56, 56); ctx.lineTo(59, 36); ctx.lineTo(68, 36); ctx.lineTo(74, 52);
+        ctx.stroke();
+        // Knobs on right panel
+        ctx.fillStyle = '#1E5CC7';
+        ctx.beginPath(); ctx.arc(91, 34, 6.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#F59E0B';
+        ctx.beginPath(); ctx.arc(91, 52, 5.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#22C55E';
+        ctx.beginPath(); ctx.arc(91, 65, 3, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'deskLuckyCat',
+      name: '迷你招财猫',
+      category: 'desk',
+      anchor: 'desk',
+      offsetX: 112,
+      offsetY: -6,
+      scale: 0.78,
+      rotation: 0,
+      w: 96,
+      h: 114,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(40, 28, 18, 0.16)';
+        ctx.beginPath(); ctx.ellipse(48, 104, 28, 7, 0, 0, Math.PI * 2); ctx.fill();
+        // Cushion
+        drawRoundedRectPath(ctx, 18, 90, 60, 13, 6);
+        ctx.fillStyle = '#DC2626'; ctx.strokeStyle = '#7F1D1D'; ctx.lineWidth = 2.6;
+        ctx.fill(); ctx.stroke();
+        // White chubby body + head
+        ctx.fillStyle = '#FFFDF9'; ctx.strokeStyle = '#473E3A'; ctx.lineWidth = 2.8;
+        ctx.beginPath(); ctx.ellipse(48, 72, 26, 22, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Ears
+        ctx.beginPath(); ctx.moveTo(28, 36); ctx.lineTo(24, 16); ctx.lineTo(40, 26); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(68, 36); ctx.lineTo(72, 16); ctx.lineTo(56, 26); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#FDA4AF';
+        ctx.beginPath(); ctx.moveTo(29, 32); ctx.lineTo(27, 21); ctx.lineTo(36, 27); ctx.closePath(); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(67, 32); ctx.lineTo(69, 21); ctx.lineTo(60, 27); ctx.closePath(); ctx.fill();
+        // Head
+        ctx.fillStyle = '#FFFDF9';
+        ctx.beginPath(); ctx.ellipse(48, 40, 24, 19, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Raised left paw
+        ctx.beginPath(); ctx.ellipse(22, 42, 8.5, 13, -0.3, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Red collar + gold coin (Koban)
+        ctx.strokeStyle = '#DC2626'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.arc(48, 52, 16, 0.25, Math.PI - 0.25); ctx.stroke();
+        ctx.fillStyle = '#FACC15'; ctx.strokeStyle = '#92400E'; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.ellipse(54, 74, 11, 14, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Happy eyes
+        ctx.strokeStyle = '#292524'; ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.arc(39, 39, 4.5, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
+        ctx.beginPath(); ctx.arc(57, 39, 4.5, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'deskDeskLamp',
+      name: '护眼小台灯',
+      category: 'desk',
+      anchor: 'desk',
+      offsetX: -112,
+      offsetY: -16,
+      scale: 0.78,
+      rotation: 0,
+      w: 112,
+      h: 126,
+      draw(ctx) {
+        ctx.save();
+        // Warm glow cone
+        const lg = ctx.createRadialGradient(72, 48, 4, 76, 86, 46);
+        lg.addColorStop(0, 'rgba(254, 240, 138, 0.55)');
+        lg.addColorStop(1, 'rgba(254, 240, 138, 0)');
+        ctx.fillStyle = lg;
+        ctx.beginPath(); ctx.moveTo(56, 42); ctx.lineTo(106, 110); ctx.lineTo(44, 110); ctx.closePath(); ctx.fill();
+        // Lamp arm
+        ctx.strokeStyle = '#334155'; ctx.lineWidth = 6.5;
+        ctx.beginPath(); ctx.moveTo(36, 108); ctx.lineTo(24, 66); ctx.lineTo(54, 28); ctx.stroke();
+        ctx.strokeStyle = '#94A3B8'; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.moveTo(36, 108); ctx.lineTo(24, 66); ctx.lineTo(54, 28); ctx.stroke();
+        // Base
+        ctx.fillStyle = '#1E5CC7'; ctx.strokeStyle = '#12357A'; ctx.lineWidth = 2.8;
+        ctx.beginPath(); ctx.ellipse(38, 110, 22, 8, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Lamp shade
+        ctx.beginPath();
+        ctx.moveTo(46, 22); ctx.lineTo(66, 14); ctx.lineTo(86, 44); ctx.lineTo(50, 50); ctx.closePath();
+        ctx.fillStyle = '#F59E0B'; ctx.strokeStyle = '#92400E'; ctx.lineWidth = 2.8;
+        ctx.fill(); ctx.stroke();
+        // Bulb
+        ctx.fillStyle = '#FEF08A';
+        ctx.beginPath(); ctx.arc(68, 45, 7, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'deskStickyNote',
+      name: '摸鱼便利贴',
+      category: 'desk',
+      anchor: 'desk',
+      offsetX: 110,
+      offsetY: 4,
+      scale: 0.78,
+      rotation: 0,
+      w: 100,
+      h: 100,
+      draw(ctx) {
+        ctx.save();
+        ctx.translate(50, 52);
+        ctx.rotate(-0.07);
+        // Shadow
+        ctx.fillStyle = 'rgba(40, 32, 16, 0.16)';
+        drawRoundedRectPath(ctx, -34, -30, 72, 70, 6); ctx.fill();
+        // Yellow paper pad
+        const pg = ctx.createLinearGradient(-36, -34, 36, 36);
+        pg.addColorStop(0, '#FEF08A'); pg.addColorStop(1, '#FDE047');
+        ctx.fillStyle = pg; ctx.strokeStyle = '#A16207'; ctx.lineWidth = 2.8;
+        drawRoundedRectPath(ctx, -36, -34, 72, 70, 6); ctx.fill(); ctx.stroke();
+        // Red pushpin
+        ctx.fillStyle = '#EF4444'; ctx.strokeStyle = '#991B1B'; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(0, -28, 7.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,0.65)';
+        ctx.beginPath(); ctx.arc(-2.5, -30, 2.2, 0, Math.PI * 2); ctx.fill();
+        // Cute Chinese text
+        ctx.fillStyle = '#713F12';
+        ctx.font = '800 13.5px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('早点', 0, -4);
+        ctx.fillText('下班!', 0, 15);
+        ctx.restore();
+      }
+    },
+    {
+      id: 'deskCannedPeach',
+      name: '鲜甜大橘子',
+      category: 'desk',
+      anchor: 'desk',
+      offsetX: -108,
+      offsetY: 16,
+      scale: 0.76,
+      rotation: 0,
+      w: 94,
+      h: 92,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(40, 28, 12, 0.16)';
+        ctx.beginPath(); ctx.ellipse(47, 80, 29, 7, 0, 0, Math.PI * 2); ctx.fill();
+        const og = ctx.createRadialGradient(38, 38, 4, 47, 50, 32);
+        og.addColorStop(0, '#FDBA74'); og.addColorStop(0.55, '#F97316'); og.addColorStop(1, '#C2410C');
+        ctx.fillStyle = og; ctx.strokeStyle = '#7C2D12'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.ellipse(47, 52, 30, 26, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Leaf
+        ctx.fillStyle = '#4ADE80'; ctx.strokeStyle = '#166534'; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.ellipse(58, 22, 13, 6.5, -0.42, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Stem
+        ctx.strokeStyle = '#713F12'; ctx.lineWidth = 3.2;
+        ctx.beginPath(); ctx.moveTo(47, 27); ctx.lineTo(44, 18); ctx.stroke();
+        // Highlight
+        ctx.fillStyle = 'rgba(255,255,255,0.45)';
+        ctx.beginPath(); ctx.ellipse(35, 42, 7, 4.5, -0.4, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'deskMiniCalendar',
+      name: '发薪日历牌',
+      category: 'desk',
+      cxmt: true,
+      anchor: 'desk',
+      offsetX: 112,
+      offsetY: 8,
+      scale: 0.78,
+      rotation: 0,
+      w: 100,
+      h: 98,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(18, 53, 122, 0.16)';
+        ctx.beginPath(); ctx.ellipse(50, 88, 34, 6.5, 0, 0, Math.PI * 2); ctx.fill();
+        // Tent stand
+        drawRoundedRectPath(ctx, 16, 20, 68, 66, 9);
+        ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = '#12357A'; ctx.lineWidth = 3;
+        ctx.fill(); ctx.stroke();
+        // Header bar
+        ctx.save();
+        drawRoundedRectPath(ctx, 16, 20, 68, 66, 9); ctx.clip();
+        ctx.fillStyle = '#1E5CC7';
+        ctx.fillRect(16, 20, 68, 22);
+        ctx.restore();
+        drawRoundedRectPath(ctx, 16, 20, 68, 66, 9);
+        ctx.strokeStyle = '#12357A'; ctx.lineWidth = 3; ctx.stroke();
+        // Spiral rings
+        ctx.strokeStyle = '#64748B'; ctx.lineWidth = 3.2;
+        for (const rx of [32, 50, 68]) {
+          ctx.beginPath(); ctx.moveTo(rx, 12); ctx.lineTo(rx, 24); ctx.stroke();
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '800 9.5px "PingFang SC", system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('PAYDAY', 50, 32);
+        ctx.fillStyle = '#DC2626';
+        ctx.font = '900 30px "PingFang SC", system-ui, sans-serif';
+        ctx.fillText('5', 50, 65);
+        ctx.restore();
+      }
+    },
+
+    // --- 头顶 (headTop) +10 ---
+    {
+      id: 'headSafetyHelmet',
+      name: '长鑫工程安全帽',
+      category: 'headTop',
+      cxmt: true,
+      anchor: 'headTop',
+      offsetX: 0,
+      offsetY: -6,
+      scale: 0.94,
+      rotation: 0,
+      w: 146,
+      h: 88,
+      draw(ctx) {
+        ctx.save();
+        // Dome
+        const hg = ctx.createLinearGradient(0, 14, 0, 68);
+        hg.addColorStop(0, '#3B82F6'); hg.addColorStop(0.65, '#1E5CC7'); hg.addColorStop(1, '#164396');
+        ctx.fillStyle = hg; ctx.strokeStyle = '#0F2A63'; ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.arc(73, 62, 52, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        // Top center ridge
+        drawRoundedRectPath(ctx, 64, 10, 18, 34, 8);
+        ctx.fillStyle = '#60A5FA'; ctx.fill(); ctx.stroke();
+        // Brim
+        ctx.beginPath();
+        ctx.ellipse(73, 65, 62, 12, 0, 0, Math.PI * 2);
+        ctx.fillStyle = '#1D4ED8'; ctx.fill(); ctx.stroke();
+        // White reflective stripe + badge
+        drawRoundedRectPath(ctx, 51, 36, 44, 18, 6);
+        ctx.fillStyle = '#FFFFFF'; ctx.fill();
+        ctx.fillStyle = '#1E5CC7';
+        ctx.font = '900 10.5px "PingFang SC", system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('CXMT', 73, 45.5);
+        ctx.restore();
+      }
+    },
+    {
+      id: 'headChefHat',
+      name: '大厨高帽',
+      category: 'headTop',
+      anchor: 'headTop',
+      offsetX: 0,
+      offsetY: -16,
+      scale: 0.92,
+      rotation: -4,
+      w: 128,
+      h: 102,
+      draw(ctx) {
+        ctx.save();
+        // Fluffy puffs
+        ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = '#64748B'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(40, 38, 22, Math.PI * 0.65, Math.PI * 1.9);
+        ctx.arc(64, 28, 24, Math.PI * 1.05, Math.PI * 1.95);
+        ctx.arc(88, 38, 22, Math.PI * 1.1, Math.PI * 0.35);
+        ctx.lineTo(96, 78); ctx.lineTo(32, 78); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        // Band
+        drawRoundedRectPath(ctx, 30, 68, 68, 20, 6);
+        ctx.fillStyle = '#F1F5F9'; ctx.fill(); ctx.stroke();
+        // Pleat lines
+        ctx.strokeStyle = '#CBD5E1'; ctx.lineWidth = 2.2;
+        for (const px of [48, 64, 80]) {
+          ctx.beginPath(); ctx.moveTo(px, 44); ctx.lineTo(px, 65); ctx.stroke();
+        }
+        ctx.restore();
+      }
+    },
+    {
+      id: 'headStrawHat',
+      name: '夏日草帽',
+      category: 'headTop',
+      anchor: 'headTop',
+      offsetX: 0,
+      offsetY: -7,
+      scale: 0.95,
+      rotation: 4,
+      w: 160,
+      h: 78,
+      draw(ctx) {
+        ctx.save();
+        // Wide brim
+        ctx.fillStyle = '#F3CF7A'; ctx.strokeStyle = '#9A6B22'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.ellipse(80, 56, 72, 16, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Crown
+        ctx.beginPath();
+        ctx.moveTo(38, 52);
+        ctx.bezierCurveTo(38, 16, 122, 16, 122, 52);
+        ctx.closePath();
+        ctx.fillStyle = '#F7DC94'; ctx.fill(); ctx.stroke();
+        // Red ribbon
+        ctx.beginPath();
+        ctx.moveTo(38, 43); ctx.quadraticCurveTo(80, 53, 122, 43);
+        ctx.lineTo(122, 53); ctx.quadraticCurveTo(80, 63, 38, 53); ctx.closePath();
+        ctx.fillStyle = '#E11D48'; ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'headSantaHat',
+      name: '圣诞小红帽',
+      category: 'headTop',
+      anchor: 'headTop',
+      offsetX: 4,
+      offsetY: -12,
+      scale: 0.94,
+      rotation: 6,
+      w: 146,
+      h: 98,
+      draw(ctx) {
+        ctx.save();
+        // Red drooping cone
+        ctx.fillStyle = '#DC2626'; ctx.strokeStyle = '#7F1D1D'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(24, 68);
+        ctx.bezierCurveTo(38, 14, 96, 8, 126, 46);
+        ctx.bezierCurveTo(106, 40, 96, 52, 102, 68);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        // White fluffy trim
+        drawRoundedRectPath(ctx, 18, 60, 90, 22, 11);
+        ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = '#CBD5E1'; ctx.lineWidth = 2.8;
+        ctx.fill(); ctx.stroke();
+        // Pom-pom
+        ctx.beginPath(); ctx.arc(128, 50, 12, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'headGraduationCap',
+      name: '学士帽',
+      category: 'headTop',
+      anchor: 'headTop',
+      offsetX: 0,
+      offsetY: -12,
+      scale: 0.94,
+      rotation: -5,
+      w: 152,
+      h: 82,
+      draw(ctx) {
+        ctx.save();
+        // Cap skull base
+        ctx.fillStyle = '#1E293B'; ctx.strokeStyle = '#0F172A'; ctx.lineWidth = 2.8;
+        ctx.beginPath(); ctx.moveTo(42, 42); ctx.lineTo(110, 42); ctx.lineTo(104, 66); ctx.quadraticCurveTo(76, 74, 48, 66); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        // Diamond board
+        ctx.beginPath();
+        ctx.moveTo(76, 12); ctx.lineTo(142, 34); ctx.lineTo(76, 54); ctx.lineTo(10, 34); ctx.closePath();
+        ctx.fillStyle = '#334155'; ctx.fill(); ctx.stroke();
+        // Golden tassel
+        ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 3.2;
+        ctx.beginPath(); ctx.moveTo(76, 33); ctx.lineTo(122, 42); ctx.lineTo(128, 66); ctx.stroke();
+        ctx.fillStyle = '#FBBF24';
+        ctx.beginPath(); ctx.arc(76, 33, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(128, 69, 5, 8, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'headTangerine',
+      name: '顶颗小橘子',
+      category: 'headTop',
+      anchor: 'headTop',
+      offsetX: 0,
+      offsetY: -10,
+      scale: 0.86,
+      rotation: 0,
+      w: 84,
+      h: 78,
+      draw(ctx) {
+        ctx.save();
+        const og = ctx.createRadialGradient(34, 34, 4, 42, 46, 26);
+        og.addColorStop(0, '#FDBA74'); og.addColorStop(0.55, '#F97316'); og.addColorStop(1, '#C2410C');
+        ctx.fillStyle = og; ctx.strokeStyle = '#7C2D12'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.ellipse(42, 46, 25, 21, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#4ADE80'; ctx.strokeStyle = '#166534'; ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.ellipse(52, 20, 12, 5.5, -0.45, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,0.45)';
+        ctx.beginPath(); ctx.ellipse(32, 38, 6, 3.8, -0.4, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'headLittleDuck',
+      name: '头顶小黄鸭',
+      category: 'headTop',
+      anchor: 'headTop',
+      offsetX: 2,
+      offsetY: -14,
+      scale: 0.88,
+      rotation: 0,
+      w: 98,
+      h: 86,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#FDE047'; ctx.strokeStyle = '#A16207'; ctx.lineWidth = 2.8;
+        // Body
+        ctx.beginPath(); ctx.ellipse(50, 58, 28, 18, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Head
+        ctx.beginPath(); ctx.arc(38, 34, 17, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Wing
+        ctx.fillStyle = '#FACC15';
+        ctx.beginPath(); ctx.ellipse(54, 58, 12, 7.5, -0.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Orange beak
+        ctx.fillStyle = '#F97316'; ctx.strokeStyle = '#9A3412'; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.ellipse(20, 38, 9, 5, -0.1, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Eye
+        ctx.fillStyle = '#1C1917';
+        ctx.beginPath(); ctx.arc(33, 31, 2.8, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'headCloud',
+      name: '发呆小云朵',
+      category: 'headTop',
+      anchor: 'headTop',
+      offsetX: 0,
+      offsetY: -22,
+      scale: 0.90,
+      rotation: 0,
+      w: 122,
+      h: 72,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = '#93C5FD'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(36, 44, 18, Math.PI * 0.5, Math.PI * 1.65);
+        ctx.arc(60, 30, 22, Math.PI * 1.05, Math.PI * 1.95);
+        ctx.arc(86, 42, 18, Math.PI * 1.35, Math.PI * 0.5);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'headWitchHat',
+      name: '魔法小尖帽',
+      category: 'headTop',
+      anchor: 'headTop',
+      offsetX: 0,
+      offsetY: -16,
+      scale: 0.94,
+      rotation: -6,
+      w: 148,
+      h: 108,
+      draw(ctx) {
+        ctx.save();
+        // Brim
+        ctx.fillStyle = '#4C1D95'; ctx.strokeStyle = '#2E1065'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.ellipse(74, 86, 64, 14, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Pointed cone
+        ctx.beginPath();
+        ctx.moveTo(34, 82);
+        ctx.quadraticCurveTo(56, 34, 88, 12);
+        ctx.quadraticCurveTo(92, 46, 114, 82);
+        ctx.closePath();
+        ctx.fillStyle = '#5B21B6'; ctx.fill(); ctx.stroke();
+        // Gold band + buckle
+        ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 8;
+        ctx.beginPath(); ctx.moveTo(38, 76); ctx.quadraticCurveTo(74, 84, 110, 76); ctx.stroke();
+        drawRoundedRectPath(ctx, 64, 68, 20, 16, 4);
+        ctx.fillStyle = '#FDE047'; ctx.strokeStyle = '#92400E'; ctx.lineWidth = 2.4;
+        ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'headFrogHat',
+      name: '青蛙眼发箍',
+      category: 'headTop',
+      anchor: 'headTop',
+      offsetX: 0,
+      offsetY: -4,
+      scale: 0.94,
+      rotation: 0,
+      w: 144,
+      h: 74,
+      draw(ctx) {
+        ctx.save();
+        // Green headband arch
+        ctx.strokeStyle = '#22C55E'; ctx.lineWidth = 10;
+        ctx.beginPath(); ctx.arc(72, 74, 52, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+        ctx.strokeStyle = '#15803D'; ctx.lineWidth = 2.8;
+        ctx.beginPath(); ctx.arc(72, 74, 57, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+        // Two big frog eyes
+        for (const fx of [42, 102]) {
+          ctx.fillStyle = '#4ADE80'; ctx.strokeStyle = '#15803D'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(fx, 28, 19, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath(); ctx.arc(fx, 28, 12.5, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#111827';
+          ctx.beginPath(); ctx.arc(fx, 28, 6.2, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath(); ctx.arc(fx - 2.5, 25.5, 2.2, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+      }
+    },
+
+    // --- 脸部 (face) +10 ---
+    {
+      id: 'faceGoggles',
+      name: 'FAB 护目镜',
+      category: 'face',
+      cxmt: true,
+      anchor: 'face',
+      offsetX: 0,
+      offsetY: -6,
+      scale: 0.96,
+      rotation: 0,
+      w: 138,
+      h: 58,
+      draw(ctx) {
+        ctx.save();
+        // White cleanroom shield frame
+        drawRoundedRectPath(ctx, 10, 10, 118, 38, 16);
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.52)';
+        ctx.strokeStyle = '#F8FAFC';
+        ctx.lineWidth = 6;
+        ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = '#1E5CC7';
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+        // Nose arch cutout shadow
+        ctx.fillStyle = '#1E5CC7';
+        ctx.beginPath(); ctx.arc(69, 46, 10, Math.PI, 0); ctx.fill();
+        // Crisp diagonal lens reflections
+        ctx.strokeStyle = 'rgba(255,255,255,0.78)'; ctx.lineWidth = 3.5;
+        ctx.beginPath(); ctx.moveTo(26, 38); ctx.lineTo(42, 16); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(86, 38); ctx.lineTo(102, 16); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'faceHeartGlasses',
+      name: '爱心墨镜',
+      category: 'face',
+      anchor: 'face',
+      offsetX: 0,
+      offsetY: -5,
+      scale: 0.96,
+      rotation: 0,
+      w: 136,
+      h: 58,
+      draw(ctx) {
+        ctx.save();
+        const drawHeart = (cx, cy) => {
+          ctx.beginPath();
+          ctx.moveTo(cx, cy + 18);
+          ctx.bezierCurveTo(cx - 26, cy + 4, cx - 26, cy - 18, cx - 10, cy - 18);
+          ctx.bezierCurveTo(cx - 2, cy - 18, cx, cy - 10, cx, cy - 8);
+          ctx.bezierCurveTo(cx, cy - 10, cx + 2, cy - 18, cx + 10, cy - 18);
+          ctx.bezierCurveTo(cx + 26, cy - 18, cx + 26, cy + 4, cx, cy + 18);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(244, 63, 94, 0.82)';
+          ctx.strokeStyle = '#FFF1F2';
+          ctx.lineWidth = 3.2;
+          ctx.fill(); ctx.stroke();
+        };
+        ctx.strokeStyle = '#FB7185'; ctx.lineWidth = 3.5;
+        ctx.beginPath(); ctx.moveTo(56, 22); ctx.lineTo(80, 22); ctx.stroke();
+        drawHeart(36, 28);
+        drawHeart(100, 28);
+        ctx.restore();
+      }
+    },
+    {
+      id: 'facePixelShades',
+      name: '像素墨镜',
+      category: 'face',
+      anchor: 'face',
+      offsetX: 0,
+      offsetY: -6,
+      scale: 0.98,
+      rotation: 0,
+      w: 138,
+      h: 44,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#0F172A';
+        ctx.fillRect(10, 10, 118, 8);
+        ctx.fillRect(18, 18, 42, 16);
+        ctx.fillRect(78, 18, 42, 16);
+        ctx.fillRect(26, 34, 26, 6);
+        ctx.fillRect(86, 34, 26, 6);
+        // Classic 8-bit white specular pixels
+        ctx.fillStyle = '#FFFFFF';
+        for (const bx of [24, 84]) {
+          ctx.fillRect(bx, 18, 7, 6);
+          ctx.fillRect(bx + 7, 24, 7, 6);
+        }
+        ctx.restore();
+      }
+    },
+    {
+      id: 'faceMonocle',
+      name: '绅士单片镜',
+      category: 'face',
+      anchor: 'face',
+      offsetX: 20,
+      offsetY: 2,
+      scale: 0.92,
+      rotation: 0,
+      w: 76,
+      h: 92,
+      draw(ctx) {
+        ctx.save();
+        // Dangling gold chain
+        ctx.strokeStyle = '#D97706'; ctx.lineWidth = 2.4; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(52, 34); ctx.quadraticCurveTo(64, 62, 54, 86); ctx.stroke();
+        ctx.setLineDash([]);
+        // Glass lens + gold rim
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.35)';
+        ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(34, 30, 20, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.arc(34, 30, 14, -2.5, -1.7); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'faceCleanMask',
+      name: '无尘室口罩',
+      category: 'face',
+      cxmt: true,
+      anchor: 'face',
+      offsetX: 0,
+      offsetY: 11,
+      scale: 0.94,
+      rotation: 0,
+      w: 112,
+      h: 58,
+      draw(ctx) {
+        ctx.save();
+        // Ear loops
+        ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.moveTo(22, 18); ctx.quadraticCurveTo(4, 24, 20, 40); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(90, 18); ctx.quadraticCurveTo(108, 24, 92, 40); ctx.stroke();
+        // Sky blue medical/cleanroom mask body
+        ctx.fillStyle = '#BAE6FD'; ctx.strokeStyle = '#0284C7'; ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.moveTo(20, 14); ctx.quadraticCurveTo(56, 8, 92, 14);
+        ctx.lineTo(88, 44); ctx.quadraticCurveTo(56, 54, 24, 44); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        // Pleats
+        ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = 2;
+        for (const py of [23, 32, 40]) {
+          ctx.beginPath(); ctx.moveTo(26, py); ctx.quadraticCurveTo(56, py + 4, 86, py); ctx.stroke();
+        }
+        ctx.restore();
+      }
+    },
+    {
+      id: 'faceStarSticker',
+      name: '眼角小星星',
+      category: 'face',
+      anchor: 'face',
+      offsetX: 0,
+      offsetY: 4,
+      scale: 0.95,
+      rotation: 0,
+      w: 128,
+      h: 48,
+      draw(ctx) {
+        ctx.save();
+        const star = (cx, cy, r, fill, stroke) => {
+          ctx.beginPath();
+          for (let i = 0; i < 10; i++) {
+            const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+            const rad = i % 2 === 0 ? r : r * 0.45;
+            if (i === 0) ctx.moveTo(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad);
+            else ctx.lineTo(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad);
+          }
+          ctx.closePath();
+          ctx.fillStyle = fill; ctx.strokeStyle = stroke; ctx.lineWidth = 2.2;
+          ctx.fill(); ctx.stroke();
+        };
+        star(22, 24, 12, '#FDE047', '#CA8A04');
+        star(106, 24, 12, '#FDE047', '#CA8A04');
+        star(37, 34, 6, '#F9A8D4', '#BE185D');
+        star(91, 34, 6, '#F9A8D4', '#BE185D');
+        ctx.restore();
+      }
+    },
+    {
+      id: 'faceMustache',
+      name: '卷翘小胡子',
+      category: 'face',
+      anchor: 'face',
+      offsetX: 0,
+      offsetY: 8,
+      scale: 0.90,
+      rotation: 0,
+      w: 112,
+      h: 42,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#3F2A1D'; ctx.strokeStyle = '#1E130C'; ctx.lineWidth = 2.4;
+        for (const s of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(56, 20);
+          ctx.bezierCurveTo(56 + s * 14, 6, 56 + s * 36, 12, 56 + s * 46, 24);
+          ctx.bezierCurveTo(56 + s * 38, 34, 56 + s * 16, 32, 56, 24);
+          ctx.closePath();
+          ctx.fill(); ctx.stroke();
+        }
+        ctx.restore();
+      }
+    },
+    {
+      id: 'faceSweatDrop',
+      name: '加班小汗珠',
+      category: 'face',
+      anchor: 'face',
+      offsetX: 30,
+      offsetY: -18,
+      scale: 0.88,
+      rotation: 8,
+      w: 56,
+      h: 72,
+      draw(ctx) {
+        ctx.save();
+        const sg = ctx.createLinearGradient(28, 8, 28, 64);
+        sg.addColorStop(0, '#E0F2FE'); sg.addColorStop(0.55, '#38BDF8'); sg.addColorStop(1, '#0284C7');
+        ctx.fillStyle = sg; ctx.strokeStyle = '#0369A1'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(28, 8);
+        ctx.bezierCurveTo(46, 32, 48, 62, 28, 62);
+        ctx.bezierCurveTo(8, 62, 10, 32, 28, 8);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath(); ctx.ellipse(22, 42, 3.5, 7, -0.2, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'faceCatWhiskerBlush',
+      name: '元气桃心腮红',
+      category: 'face',
+      anchor: 'face',
+      offsetX: 0,
+      offsetY: 5,
+      scale: 0.96,
+      rotation: 0,
+      w: 132,
+      h: 44,
+      draw(ctx) {
+        ctx.save();
+        for (const cx of [24, 108]) {
+          const g = ctx.createRadialGradient(cx, 22, 2, cx, 22, 18);
+          g.addColorStop(0, 'rgba(251, 113, 133, 0.78)');
+          g.addColorStop(1, 'rgba(251, 113, 133, 0)');
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.ellipse(cx, 22, 18, 12, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#FFF1F2';
+          ctx.beginPath(); ctx.arc(cx - 3, 20, 3.2, 0, Math.PI * 2); ctx.arc(cx + 3, 20, 3.2, 0, Math.PI * 2);
+          ctx.moveTo(cx - 6, 21); ctx.lineTo(cx, 28); ctx.lineTo(cx + 6, 21); ctx.fill();
+        }
+        ctx.restore();
+      }
+    },
+    {
+      id: 'faceSleepMask',
+      name: '午休眼罩',
+      category: 'face',
+      anchor: 'face',
+      offsetX: 0,
+      offsetY: -22,
+      scale: 0.94,
+      rotation: 0,
+      w: 136,
+      h: 58,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#818CF8'; ctx.strokeStyle = '#3730A3'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(14, 24);
+        ctx.bezierCurveTo(14, 8, 56, 8, 68, 18);
+        ctx.bezierCurveTo(80, 8, 122, 8, 122, 24);
+        ctx.bezierCurveTo(122, 48, 86, 52, 68, 38);
+        ctx.bezierCurveTo(50, 52, 14, 48, 14, 24);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        // Cute sleeping closed-eye arcs on mask
+        ctx.strokeStyle = '#EEF2FF'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(42, 26, 9, 0.2, Math.PI - 0.2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(94, 26, 9, 0.2, Math.PI - 0.2); ctx.stroke();
+        ctx.restore();
+      }
+    },
+
+    // --- 颈部 (neck) +10 ---
+    {
+      id: 'neckGoldLock',
+      name: '平安长命锁',
+      category: 'neck',
+      anchor: 'neck',
+      offsetX: 0,
+      offsetY: 4,
+      scale: 0.42,
+      rotation: 0,
+      w: 500,
+      h: 216,
+      pendant: { mode: 'collarSplit', splitY: 84 / 216, slide: 6.4 },
+      draw(ctx) {
+        ctx.save();
+        // Red braided neck cord
+        ctx.strokeStyle = '#DC2626'; ctx.lineWidth = 18;
+        ctx.beginPath(); ctx.moveTo(112, 26); ctx.quadraticCurveTo(250, 108, 388, 26); ctx.stroke();
+        ctx.strokeStyle = '#7F1D1D'; ctx.lineWidth = 3.5;
+        ctx.beginPath(); ctx.moveTo(112, 17); ctx.quadraticCurveTo(250, 99, 388, 17); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(112, 35); ctx.quadraticCurveTo(250, 117, 388, 35); ctx.stroke();
+        // Jump ring
+        ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.arc(250, 86, 11, 0, Math.PI * 2); ctx.stroke();
+        // Traditional Ruyi peace lock
+        const lg = ctx.createLinearGradient(192, 92, 192, 194);
+        lg.addColorStop(0, '#FFF3B0'); lg.addColorStop(0.5, '#F5B938'); lg.addColorStop(1, '#C98316');
+        ctx.fillStyle = lg; ctx.strokeStyle = '#7C4A0B'; ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(202, 112); ctx.quadraticCurveTo(250, 92, 298, 112);
+        ctx.bezierCurveTo(324, 128, 314, 184, 250, 192);
+        ctx.bezierCurveTo(186, 184, 176, 128, 202, 112);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#7C2D12';
+        ctx.font = '900 32px "PingFang SC", "Songti SC", serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('平安', 250, 148);
+        ctx.restore();
+      }
+    },
+    {
+      id: 'neckPearlNecklace',
+      name: '小珍珠项链',
+      category: 'neck',
+      anchor: 'neck',
+      offsetX: 0,
+      offsetY: 0,
+      scale: 0.90,
+      rotation: 0,
+      w: 156,
+      h: 64,
+      draw(ctx) {
+        ctx.save();
+        for (let i = 0; i <= 10; i++) {
+          const t = i / 10;
+          const x = 18 + t * 120;
+          const y = 16 + Math.sin(t * Math.PI) * 28;
+          const g = ctx.createRadialGradient(x - 2, y - 2, 1, x, y, 7.5);
+          g.addColorStop(0, '#FFFFFF'); g.addColorStop(0.65, '#FDF2F8'); g.addColorStop(1, '#CBD5E1');
+          ctx.fillStyle = g; ctx.strokeStyle = '#94A3B8'; ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.arc(x, y, 7.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+        ctx.restore();
+      }
+    },
+    {
+      id: 'neckCxmtBadge',
+      name: '长鑫蓝色工牌',
+      category: 'neck',
+      cxmt: true,
+      anchor: 'neck',
+      offsetX: 0,
+      offsetY: 5,
+      scale: 0.42,
+      rotation: 0,
+      w: 500,
+      h: 216,
+      pendant: { mode: 'collarSplit', splitY: 84 / 216, slide: 6.4 },
+      draw(ctx) {
+        ctx.save();
+        ctx.strokeStyle = '#1E5CC7'; ctx.lineWidth = 18;
+        ctx.beginPath(); ctx.moveTo(116, 22); ctx.quadraticCurveTo(250, 108, 384, 22); ctx.stroke();
+        ctx.strokeStyle = '#12357A'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(116, 13); ctx.quadraticCurveTo(250, 99, 384, 13); ctx.stroke();
+        // Clip clasp
+        drawRoundedRectPath(ctx, 238, 76, 24, 20, 5);
+        ctx.fillStyle = '#CBD5E1'; ctx.strokeStyle = '#475569'; ctx.lineWidth = 3.5;
+        ctx.fill(); ctx.stroke();
+        // Vertical CXMT ID card
+        drawRoundedRectPath(ctx, 204, 94, 92, 112, 12);
+        ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = '#12357A'; ctx.lineWidth = 4.5;
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#1E5CC7';
+        ctx.fillRect(206, 96, 88, 28);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '900 16px "PingFang SC", system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('CXMT', 250, 111);
+        // Mini blue cat avatar circle
+        ctx.fillStyle = '#DBEAFE';
+        ctx.beginPath(); ctx.arc(250, 152, 20, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#1E5CC7';
+        ctx.fillRect(224, 182, 52, 8);
+        ctx.restore();
+      }
+    },
+    {
+      id: 'neckCamera',
+      name: '复古小相机',
+      category: 'neck',
+      anchor: 'neck',
+      offsetX: 0,
+      offsetY: 5,
+      scale: 0.42,
+      rotation: 0,
+      w: 500,
+      h: 216,
+      pendant: { mode: 'collarSplit', splitY: 84 / 216, slide: 6.4 },
+      draw(ctx) {
+        ctx.save();
+        ctx.strokeStyle = '#78350F'; ctx.lineWidth = 14;
+        ctx.beginPath(); ctx.moveTo(120, 24); ctx.quadraticCurveTo(250, 108, 380, 24); ctx.stroke();
+        // Retro camera body
+        drawRoundedRectPath(ctx, 184, 102, 132, 86, 14);
+        ctx.fillStyle = '#27272A'; ctx.strokeStyle = '#09090B'; ctx.lineWidth = 4.5;
+        ctx.fill(); ctx.stroke();
+        // Silver top cap
+        drawRoundedRectPath(ctx, 184, 102, 132, 26, 12);
+        ctx.fillStyle = '#E4E4E7'; ctx.fill(); ctx.stroke();
+        // Lens
+        ctx.fillStyle = '#3F3F46'; ctx.strokeStyle = '#D4D4D8'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.arc(250, 150, 28, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#0EA5E9';
+        ctx.beginPath(); ctx.arc(250, 150, 16, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.beginPath(); ctx.arc(243, 143, 5, 0, Math.PI * 2); ctx.fill();
+        // Shutter button
+        ctx.fillStyle = '#EF4444';
+        ctx.fillRect(282, 92, 18, 10);
+        ctx.restore();
+      }
+    },
+    {
+      id: 'neckRibbonBell',
+      name: '樱花丝带铃',
+      category: 'neck',
+      anchor: 'neck',
+      offsetX: 0,
+      offsetY: 3,
+      scale: 0.42,
+      rotation: 0,
+      w: 500,
+      h: 216,
+      pendant: { mode: 'collarSplit', splitY: 84 / 216, slide: 6.4 },
+      draw(ctx) {
+        ctx.save();
+        ctx.strokeStyle = '#F472B6'; ctx.lineWidth = 20;
+        ctx.beginPath(); ctx.moveTo(112, 26); ctx.quadraticCurveTo(250, 108, 388, 26); ctx.stroke();
+        ctx.strokeStyle = '#9D174D'; ctx.lineWidth = 3.5;
+        ctx.beginPath(); ctx.moveTo(112, 16); ctx.quadraticCurveTo(250, 98, 388, 16); ctx.stroke();
+        // Ribbon tails
+        ctx.fillStyle = '#F9A8D4'; ctx.strokeStyle = '#9D174D'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(250, 96); ctx.lineTo(208, 178); ctx.lineTo(234, 168); ctx.lineTo(250, 118); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(250, 96); ctx.lineTo(292, 178); ctx.lineTo(266, 168); ctx.lineTo(250, 118); ctx.closePath(); ctx.fill(); ctx.stroke();
+        // Gold bell
+        const bg = ctx.createRadialGradient(242, 118, 4, 250, 128, 30);
+        bg.addColorStop(0, '#FEF08A'); bg.addColorStop(0.6, '#F59E0B'); bg.addColorStop(1, '#B45309');
+        ctx.fillStyle = bg; ctx.strokeStyle = '#78350F'; ctx.lineWidth = 4.5;
+        ctx.beginPath(); ctx.arc(250, 128, 28, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#78350F';
+        ctx.beginPath(); ctx.arc(250, 138, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'neckSailorCollar',
+      name: '海军领结',
+      category: 'neck',
+      anchor: 'neck',
+      offsetX: 0,
+      offsetY: 6,
+      scale: 0.92,
+      rotation: 0,
+      w: 156,
+      h: 78,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#1E3A8A'; ctx.strokeStyle = '#0F172A'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(18, 14); ctx.lineTo(78, 42); ctx.lineTo(138, 14);
+        ctx.lineTo(144, 44); ctx.lineTo(78, 66); ctx.lineTo(12, 44); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        // Double white stripes
+        ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(20, 38); ctx.lineTo(78, 58); ctx.lineTo(136, 38); ctx.stroke();
+        // Red sailor scarf knot
+        ctx.fillStyle = '#EF4444'; ctx.strokeStyle = '#7F1D1D'; ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(78, 42); ctx.lineTo(62, 72); ctx.lineTo(78, 62); ctx.lineTo(94, 72); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(78, 44, 7.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'neckWoolScarf',
+      name: '长鑫蓝围巾',
+      category: 'neck',
+      cxmt: true,
+      anchor: 'neck',
+      offsetX: 0,
+      offsetY: 4,
+      scale: 0.94,
+      rotation: 0,
+      w: 162,
+      h: 88,
+      draw(ctx) {
+        ctx.save();
+        // Hanging tail
+        drawRoundedRectPath(ctx, 94, 34, 30, 48, 8);
+        ctx.fillStyle = '#1D4ED8'; ctx.strokeStyle = '#0F2A63'; ctx.lineWidth = 3;
+        ctx.fill(); ctx.stroke();
+        // Main neck wrap
+        ctx.beginPath();
+        ctx.moveTo(16, 18); ctx.quadraticCurveTo(81, 36, 146, 18);
+        ctx.lineTo(142, 44); ctx.quadraticCurveTo(81, 62, 20, 44); ctx.closePath();
+        ctx.fillStyle = '#2563EB'; ctx.fill(); ctx.stroke();
+        // Cozy cream knit stripe
+        ctx.strokeStyle = '#DBEAFE'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(22, 31); ctx.quadraticCurveTo(81, 48, 140, 31); ctx.stroke();
+        ctx.fillRect(98, 64, 22, 5);
+        ctx.restore();
+      }
+    },
+    {
+      id: 'neckFishPendant',
+      name: '小鱼干吊坠',
+      category: 'neck',
+      anchor: 'neck',
+      offsetX: 0,
+      offsetY: 4,
+      scale: 0.42,
+      rotation: 0,
+      w: 500,
+      h: 216,
+      pendant: { mode: 'collarSplit', splitY: 84 / 216, slide: 6.4 },
+      draw(ctx) {
+        ctx.save();
+        ctx.strokeStyle = '#B45309'; ctx.lineWidth = 16;
+        ctx.beginPath(); ctx.moveTo(114, 26); ctx.quadraticCurveTo(250, 108, 386, 26); ctx.stroke();
+        // Jump ring
+        ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.arc(250, 88, 10, 0, Math.PI * 2); ctx.stroke();
+        // Crispy golden dried fish pendant
+        ctx.fillStyle = '#FBBF24'; ctx.strokeStyle = '#78350F'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.ellipse(238, 144, 52, 28, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(286, 144); ctx.lineTo(318, 118); ctx.lineTo(318, 170); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#451A03';
+        ctx.beginPath(); ctx.arc(210, 140, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'neckFlowerWreath',
+      name: '小雏菊花环',
+      category: 'neck',
+      anchor: 'neck',
+      offsetX: 0,
+      offsetY: 2,
+      scale: 0.92,
+      rotation: 0,
+      w: 162,
+      h: 68,
+      draw(ctx) {
+        ctx.save();
+        ctx.strokeStyle = '#22C55E'; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(18, 18); ctx.quadraticCurveTo(81, 64, 144, 18); ctx.stroke();
+        const daisy = (cx, cy) => {
+          ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = '#CBD5E1'; ctx.lineWidth = 1.4;
+          for (let i = 0; i < 6; i++) {
+            const a = (i / 6) * Math.PI * 2;
+            ctx.beginPath(); ctx.arc(cx + Math.cos(a) * 6.5, cy + Math.sin(a) * 6.5, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          }
+          ctx.fillStyle = '#FACC15';
+          ctx.beginPath(); ctx.arc(cx, cy, 4.5, 0, Math.PI * 2); ctx.fill();
+        };
+        for (const [fx, fy] of [[28, 26], [54, 40], [81, 46], [108, 40], [134, 26]]) daisy(fx, fy);
+        ctx.restore();
+      }
+    },
+    {
+      id: 'neckLuckyClover',
+      name: '四叶草吊坠',
+      category: 'neck',
+      anchor: 'neck',
+      offsetX: 0,
+      offsetY: 4,
+      scale: 0.42,
+      rotation: 0,
+      w: 500,
+      h: 216,
+      pendant: { mode: 'collarSplit', splitY: 84 / 216, slide: 6.4 },
+      draw(ctx) {
+        ctx.save();
+        ctx.strokeStyle = '#16A34A'; ctx.lineWidth = 16;
+        ctx.beginPath(); ctx.moveTo(116, 26); ctx.quadraticCurveTo(250, 108, 384, 26); ctx.stroke();
+        ctx.strokeStyle = '#FACC15'; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.arc(250, 88, 10, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#4ADE80'; ctx.strokeStyle = '#14532D'; ctx.lineWidth = 5;
+        for (let i = 0; i < 4; i++) {
+          const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          ctx.beginPath(); ctx.arc(250 + Math.cos(a) * 24, 146 + Math.sin(a) * 24, 22, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+        ctx.fillStyle = '#FEF08A';
+        ctx.beginPath(); ctx.arc(250, 146, 8, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+
+    // --- 尾尖 (tailTip) +10 ---
+    {
+      id: 'tailMoon',
+      name: '弯弯小月亮',
+      category: 'tailTip',
+      anchor: 'tailTip',
+      offsetX: 4,
+      offsetY: -8,
+      scale: 0.88,
+      rotation: 12,
+      w: 74,
+      h: 74,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#FDE047'; ctx.strokeStyle = '#CA8A04'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(38, 37, 24, 0.45, Math.PI * 1.65);
+        ctx.bezierCurveTo(24, 28, 24, 52, 56, 48);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'tailHeart',
+      name: '粉红小爱心',
+      category: 'tailTip',
+      anchor: 'tailTip',
+      offsetX: 4,
+      offsetY: -6,
+      scale: 0.88,
+      rotation: 15,
+      w: 74,
+      h: 70,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#FB7185'; ctx.strokeStyle = '#9F1239'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(37, 58);
+        ctx.bezierCurveTo(6, 38, 8, 12, 24, 12);
+        ctx.bezierCurveTo(32, 12, 37, 20, 37, 22);
+        ctx.bezierCurveTo(37, 20, 42, 12, 50, 12);
+        ctx.bezierCurveTo(66, 12, 68, 38, 37, 58);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,0.6)';
+        ctx.beginPath(); ctx.arc(24, 24, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'tailSakura',
+      name: '樱花尾花',
+      category: 'tailTip',
+      anchor: 'tailTip',
+      offsetX: 2,
+      offsetY: -6,
+      scale: 0.86,
+      rotation: 0,
+      w: 76,
+      h: 76,
+      draw(ctx) {
+        ctx.save();
+        for (let i = 0; i < 5; i++) {
+          ctx.save();
+          ctx.translate(38, 38);
+          ctx.rotate((i / 5) * Math.PI * 2);
+          ctx.fillStyle = '#FBCFE8'; ctx.strokeStyle = '#DB2777'; ctx.lineWidth = 2.4;
+          ctx.beginPath(); ctx.ellipse(0, -16, 10, 14, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.restore();
+        }
+        ctx.fillStyle = '#FDE047';
+        ctx.beginPath(); ctx.arc(38, 38, 6.5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'tailBell',
+      name: '金色尾铃铛',
+      category: 'tailTip',
+      anchor: 'tailTip',
+      offsetX: 2,
+      offsetY: 4,
+      scale: 0.86,
+      rotation: 10,
+      w: 68,
+      h: 72,
+      draw(ctx) {
+        ctx.save();
+        ctx.strokeStyle = '#DC2626'; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(22, 14); ctx.lineTo(46, 14); ctx.stroke();
+        const bg = ctx.createRadialGradient(28, 32, 3, 34, 40, 22);
+        bg.addColorStop(0, '#FEF08A'); bg.addColorStop(0.6, '#F59E0B'); bg.addColorStop(1, '#B45309');
+        ctx.fillStyle = bg; ctx.strokeStyle = '#78350F'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(34, 42, 20, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#78350F';
+        ctx.beginPath(); ctx.arc(34, 48, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'tailCloud',
+      name: '尾尖软云',
+      category: 'tailTip',
+      anchor: 'tailTip',
+      offsetX: 4,
+      offsetY: -4,
+      scale: 0.86,
+      rotation: 0,
+      w: 84,
+      h: 58,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = '#93C5FD'; ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.arc(26, 36, 13, Math.PI * 0.5, Math.PI * 1.65);
+        ctx.arc(42, 26, 16, Math.PI * 1.05, Math.PI * 1.95);
+        ctx.arc(58, 35, 13, Math.PI * 1.35, Math.PI * 0.5);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'tailButterfly',
+      name: '蓝蝶停尾',
+      category: 'tailTip',
+      anchor: 'tailTip',
+      offsetX: 4,
+      offsetY: -10,
+      scale: 0.88,
+      rotation: 12,
+      w: 84,
+      h: 72,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#60A5FA'; ctx.strokeStyle = '#1D4ED8'; ctx.lineWidth = 2.6;
+        for (const s of [-1, 1]) {
+          ctx.beginPath(); ctx.ellipse(42 + s * 18, 28, 16, 13, s * 0.35, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#93C5FD';
+          ctx.beginPath(); ctx.ellipse(42 + s * 14, 47, 11, 10, -s * 0.3, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#60A5FA';
+        }
+        ctx.fillStyle = '#1E293B';
+        ctx.beginPath(); ctx.ellipse(42, 38, 3.8, 15, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'tailCxmtDie',
+      name: '长鑫微芯片',
+      category: 'tailTip',
+      cxmt: true,
+      anchor: 'tailTip',
+      offsetX: 4,
+      offsetY: -4,
+      scale: 0.86,
+      rotation: 14,
+      w: 76,
+      h: 76,
+      draw(ctx) {
+        ctx.save();
+        // Gold pins
+        ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 3.2;
+        for (const p of [24, 38, 52]) {
+          ctx.beginPath(); ctx.moveTo(p, 10); ctx.lineTo(p, 66); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(10, p); ctx.lineTo(66, p); ctx.stroke();
+        }
+        drawRoundedRectPath(ctx, 18, 18, 40, 40, 6);
+        ctx.fillStyle = '#1E293B'; ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = 3;
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#38BDF8';
+        ctx.font = '900 10px "PingFang SC", system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('DRAM', 38, 38.5);
+        ctx.restore();
+      }
+    },
+    {
+      id: 'tailLightning',
+      name: '元气小闪电',
+      category: 'tailTip',
+      anchor: 'tailTip',
+      offsetX: 4,
+      offsetY: -8,
+      scale: 0.88,
+      rotation: 16,
+      w: 68,
+      h: 82,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#FACC15'; ctx.strokeStyle = '#A16207'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(42, 8); ctx.lineTo(14, 44); ctx.lineTo(34, 44);
+        ctx.lineTo(24, 74); ctx.lineTo(54, 36); ctx.lineTo(35, 36);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'tailClover',
+      name: '幸运四叶草',
+      category: 'tailTip',
+      anchor: 'tailTip',
+      offsetX: 3,
+      offsetY: -6,
+      scale: 0.86,
+      rotation: 8,
+      w: 76,
+      h: 76,
+      draw(ctx) {
+        ctx.save();
+        ctx.fillStyle = '#4ADE80'; ctx.strokeStyle = '#15803D'; ctx.lineWidth = 2.6;
+        for (let i = 0; i < 4; i++) {
+          const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          ctx.beginPath(); ctx.arc(38 + Math.cos(a) * 14, 36 + Math.sin(a) * 14, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+        ctx.fillStyle = '#FEF08A';
+        ctx.beginPath(); ctx.arc(38, 36, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    },
+    {
+      id: 'tailFlame',
+      name: '小火苗尾巴',
+      category: 'tailTip',
+      anchor: 'tailTip',
+      offsetX: 4,
+      offsetY: -12,
+      scale: 0.88,
+      rotation: 10,
+      w: 72,
+      h: 86,
+      draw(ctx) {
+        ctx.save();
+        const fg = ctx.createLinearGradient(36, 10, 36, 76);
+        fg.addColorStop(0, '#FEF08A'); fg.addColorStop(0.45, '#F97316'); fg.addColorStop(1, '#DC2626');
+        ctx.fillStyle = fg; ctx.strokeStyle = '#9A3412'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(36, 10);
+        ctx.bezierCurveTo(60, 34, 62, 74, 36, 74);
+        ctx.bezierCurveTo(10, 74, 12, 38, 36, 10);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#FEF08A';
+        ctx.beginPath();
+        ctx.moveTo(36, 36);
+        ctx.bezierCurveTo(48, 50, 48, 66, 36, 66);
+        ctx.bezierCurveTo(24, 66, 24, 50, 36, 36);
+        ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
     }
   ];
 

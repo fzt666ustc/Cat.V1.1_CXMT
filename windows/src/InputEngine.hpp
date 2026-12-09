@@ -42,6 +42,8 @@ public:
     std::function<void(PhysicalKey)> onKeyDown;
     std::function<void(PhysicalKey)> onKeyUp;
     std::function<void(int, bool)> onMouseClick;
+    /// Passive raw virtual-key + modifier mask observer (for screenshot shortcut detection without swallowing keys).
+    std::function<void(UINT, UINT)> onRawVKeyDown;
 
     bool registerRawInput(HWND hwnd) {
         RAWINPUTDEVICE rid[2] = {};
@@ -68,6 +70,7 @@ public:
         if (leftMouseDown) updateMouseButton(0, false);
         if (rightMouseDown) updateMouseButton(1, false);
         if (otherMouseDown) updateMouseButton(2, false);
+        prtScnDown_ = false;
         rawDeltaAccumX = 0.0f;
         rawDeltaAccumY = 0.0f;
         mouseVelocity = { 0.0f, 0.0f };
@@ -100,11 +103,27 @@ public:
             const RAWKEYBOARD& kb = raw->data.keyboard;
             // Ignore synthetic overrun / pause prefix
             if (kb.MakeCode == 0 && kb.VKey == 0xFF) return;
+            const bool isBreak = (kb.Flags & RI_KEY_BREAK) != 0;
             PhysicalKey key = mapRawInputKey(kb.MakeCode, kb.Flags, kb.VKey);
-            if (key == PhysicalKey::None) return;
+            if (key == PhysicalKey::None) {
+                if (kb.VKey == VK_SNAPSHOT) {
+                    if (!isBreak && !prtScnDown_) {
+                        prtScnDown_ = true;
+                        if (onRawVKeyDown) onRawVKeyDown(VK_SNAPSHOT, currentModifierMask());
+                    } else if (isBreak) {
+                        prtScnDown_ = false;
+                    }
+                } else if (!isBreak && kb.VKey != 0 && kb.VKey < 255 && onRawVKeyDown) {
+                    onRawVKeyDown(kb.VKey, currentModifierMask());
+                }
+                return;
+            }
 
-            bool isBreak = (kb.Flags & RI_KEY_BREAK) != 0;
+            const bool wasDown = activeKeys.count(key) > 0;
             setKeyState(key, !isBreak);
+            if (!isBreak && !wasDown && onRawVKeyDown) {
+                onRawVKeyDown(kb.VKey, currentModifierMask());
+            }
         } else if (raw->header.dwType == RIM_TYPEMOUSE) {
             const RAWMOUSE& m = raw->data.mouse;
             double now = nowSeconds();
@@ -164,6 +183,16 @@ public:
 
 private:
     std::deque<double> recentKeyTimes_;
+    bool prtScnDown_ = false;
+
+    UINT currentModifierMask() const {
+        UINT mods = 0;
+        if (activeKeys.count(PhysicalKey::LeftControl) || activeKeys.count(PhysicalKey::RightControl) || (GetAsyncKeyState(VK_CONTROL) & 0x8000)) mods |= MOD_CONTROL;
+        if (activeKeys.count(PhysicalKey::LeftOption) || activeKeys.count(PhysicalKey::RightOption) || (GetAsyncKeyState(VK_MENU) & 0x8000)) mods |= MOD_ALT;
+        if (activeKeys.count(PhysicalKey::LeftShift) || activeKeys.count(PhysicalKey::RightShift) || (GetAsyncKeyState(VK_SHIFT) & 0x8000)) mods |= MOD_SHIFT;
+        if (activeKeys.count(PhysicalKey::LeftCommand) || activeKeys.count(PhysicalKey::RightCommand) || (GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000)) mods |= MOD_WIN;
+        return mods;
+    }
 
     void setKeyState(PhysicalKey key, bool isDown) {
         if (isDown) {

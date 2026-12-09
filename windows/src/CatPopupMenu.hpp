@@ -23,7 +23,8 @@ public:
           infoCard_(dark ? RGB(45, 48, 56) : RGB(242, 239, 233)),
           infoBorder_(dark ? RGB(62, 66, 78) : RGB(228, 223, 214)),
           text_(dark ? RGB(242, 240, 236) : RGB(35, 39, 47)),
-          muted_(dark ? RGB(167, 173, 184) : RGB(94, 100, 112)),
+          headerText_(dark ? RGB(196, 202, 212) : RGB(82, 88, 102)),
+          muted_(dark ? RGB(154, 161, 173) : RGB(114, 120, 132)),
           hover_(dark ? RGB(44, 59, 84) : RGB(230, 239, 252)),
           pressed_(dark ? RGB(57, 78, 112) : RGB(209, 226, 250)),
           submenuOpen_(dark ? RGB(50, 68, 98) : RGB(220, 234, 252)),
@@ -38,9 +39,9 @@ public:
             && (highContrast.dwFlags & HCF_HIGHCONTRASTON)) return;
 
         const wchar_t* face = english ? L"Segoe UI" : L"Microsoft YaHei UI";
-        font_ = createFont(14, FW_NORMAL, face);
-        boldFont_ = createFont(13, FW_SEMIBOLD, face);
-        smallFont_ = createFont(12, FW_NORMAL, face);
+        font_ = createFont(14.0f, FW_NORMAL, face);
+        headerFont_ = createFont(12.0f, FW_NORMAL, face);
+        smallFont_ = createFont(11.5f, FW_NORMAL, face);
         background_ = CreateSolidBrush(surface_);
     }
 
@@ -51,13 +52,13 @@ public:
         if (active_ == this) active_ = nullptr;
         if (background_) DeleteObject(background_);
         if (smallFont_) DeleteObject(smallFont_);
-        if (boldFont_) DeleteObject(boldFont_);
+        if (headerFont_) DeleteObject(headerFont_);
         if (font_) DeleteObject(font_);
     }
 
     template<typename IconForItem>
     void style(HMENU menu, const IconForItem& iconForItem) {
-        if (!background_ || !font_ || !boldFont_ || !smallFont_) return;
+        if (!background_ || !font_ || !headerFont_ || !smallFont_) return;
         HDC dc = GetDC(nullptr);
         if (!dc) return;
         active_ = this;
@@ -149,13 +150,13 @@ public:
         if (row.separator) {
             item->itemHeight = active_->px(11);
         } else if (row.headerSlot == HeaderSlot::Top) {
-            item->itemHeight = active_->px(31);
+            item->itemHeight = active_->px(27);
         } else if (row.headerSlot == HeaderSlot::Middle) {
-            item->itemHeight = active_->px(24);
+            item->itemHeight = active_->px(22);
         } else if (row.headerSlot == HeaderSlot::Bottom) {
-            item->itemHeight = active_->px(28);
+            item->itemHeight = active_->px(25);
         } else if (row.headerSlot == HeaderSlot::Single) {
-            item->itemHeight = active_->px(32);
+            item->itemHeight = active_->px(28);
         } else {
             item->itemHeight = active_->px(34);
         }
@@ -190,16 +191,16 @@ private:
     int maxWidth_;
     int rootWidth_ = 0;
     int submenuWidth_ = 0;
-    COLORREF surface_, infoCard_, infoBorder_, text_, muted_;
+    COLORREF surface_, infoCard_, infoBorder_, text_, headerText_, muted_;
     COLORREF hover_, pressed_, submenuOpen_, divider_, accent_, accentText_, danger_, dangerHover_;
     HFONT font_ = nullptr;
-    HFONT boldFont_ = nullptr;
+    HFONT headerFont_ = nullptr;
     HFONT smallFont_ = nullptr;
     HBRUSH background_ = nullptr;
 
     int px(float dip) const { return static_cast<int>(std::lround(dip * scale_)); }
-    HFONT createFont(int size, int weight, const wchar_t* face) const {
-        return CreateFontW(-px(static_cast<float>(size)), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+    HFONT createFont(float size, int weight, const wchar_t* face) const {
+        return CreateFontW(-px(size), 0, 0, 0, weight, FALSE, FALSE, FALSE,
                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                            DEFAULT_PITCH | FF_SWISS, face);
     }
@@ -262,7 +263,7 @@ private:
             if (!separator) {
                 HFONT measureFont = font_;
                 if (slot == HeaderSlot::Top || slot == HeaderSlot::Middle || slot == HeaderSlot::Single) {
-                    measureFont = boldFont_;
+                    measureFont = headerFont_;
                 } else if (status) {
                     measureFont = smallFont_;
                 }
@@ -271,7 +272,7 @@ private:
                 SelectObject(dc, old);
             }
 
-            const int minimumWidth = px(rootMenu ? (status ? 268 : 216) : 132);
+            const int minimumWidth = px(rootMenu ? (status ? 248 : 216) : 132);
             const int extraPad = item.hSubMenu ? px(74) : px(64);
             const int width = separator ? 0 : std::min(maxWidth_,
                 std::max(minimumWidth, static_cast<int>(extent.cx) + extraPad));
@@ -358,7 +359,9 @@ private:
 
         const bool isSelected = (item.itemState & ODS_SELECTED) != 0 && !row.status;
         const bool mousePressed = (GetKeyState(VK_LBUTTON) < 0) || (GetKeyState(VK_RBUTTON) < 0);
-        const bool isSubmenuExpanded = !row.status && row.subMenu != nullptr && activeSubmenu_ == row.subMenu;
+        // Require ODS_SELECTED so moving focus from one submenu row to a sibling item
+        // immediately clears the previous row's blue highlight even before WM_UNINITMENUPOPUP fires.
+        const bool isSubmenuExpanded = isSelected && row.subMenu != nullptr && activeSubmenu_ == row.subMenu;
         const bool isPressed = isSelected && mousePressed && !isSubmenuExpanded;
         const bool isChecked = (item.itemState & ODS_CHECKED) != 0;
 
@@ -410,7 +413,7 @@ private:
 
                 COLORREF iconColor = muted_;
                 if (row.headerSlot == HeaderSlot::Top || row.headerSlot == HeaderSlot::Middle || row.headerSlot == HeaderSlot::Single) {
-                    iconColor = accent_;
+                    iconColor = muted_;
                 } else if (row.destructive && (isSelected || isPressed)) {
                     iconColor = danger_;
                 } else if (isChecked || isSelected || isSubmenuExpanded) {
@@ -425,8 +428,8 @@ private:
             HFONT useFont = font_;
             COLORREF txtColor = text_;
             if (row.headerSlot == HeaderSlot::Top || row.headerSlot == HeaderSlot::Middle || row.headerSlot == HeaderSlot::Single) {
-                useFont = boldFont_;
-                txtColor = text_;
+                useFont = headerFont_;
+                txtColor = headerText_;
             } else if (row.status) {
                 useFont = smallFont_;
                 txtColor = muted_;
