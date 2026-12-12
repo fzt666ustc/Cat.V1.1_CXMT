@@ -1,1020 +1,869 @@
 #pragma once
 
-#include <array>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <string>
 #include <string_view>
+#include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace sangou::greetings {
 
-enum class GreetingPeriod { opening, lunch, evening, overtime, midnight };
+enum class GreetingPeriod { opening, lunch, evening, overtime, midnight, lunchBreak };
 
 namespace detail {
 
+inline std::wstring utf8ToWide(std::string_view s) {
+  if (s.empty()) return {};
+#ifdef _WIN32
+  int len = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  if (len <= 0) return {};
+  std::wstring out(static_cast<std::size_t>(len), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), len);
+  return out;
+#else
+  std::wstring out;
+  out.reserve(s.size());
+  std::size_t i = 0;
+  while (i < s.size()) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    uint32_t cp = 0;
+    if (c < 0x80) { cp = c; i += 1; }
+    else if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+      cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
+      i += 2;
+    } else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
+      cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
+           (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+      i += 3;
+    } else if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) {
+      cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) |
+           ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) |
+           (static_cast<unsigned char>(s[i + 3]) & 0x3Fu);
+      i += 4;
+    } else { cp = '?'; i += 1; }
+    if (cp <= 0xFFFF || sizeof(wchar_t) >= 4) {
+      out.push_back(static_cast<wchar_t>(cp));
+    } else {
+      cp -= 0x10000;
+      out.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
+      out.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
+    }
+  }
+  return out;
+#endif
+}
+
 struct Line {
-    std::wstring_view zh;
-    std::wstring_view en;
-
-    std::wstring_view localized(bool english) const { return english ? en : zh; }
-};
-
-struct Lines {
-    const Line* data;
-    std::size_t size;
+  const char* zh;
+  const char* en;
 };
 
 inline constexpr std::size_t openingLineCount = 60;
 inline constexpr std::size_t timedLineCount = 20;
-
-struct DayGreetings {
-    std::array<Line, openingLineCount> opening;
-    std::array<Line, timedLineCount> lunch;
-    std::array<Line, timedLineCount> evening;
-};
-
-inline constexpr DayGreetings monday{
-    {{ // Opening
-        {L"又是周一啦，先做件容易的事开个头。", L"Monday again. Pick one easy thing to start."},
-        {L"新的一周，咱们慢慢找回节奏。", L"New week. Let's ease back into it."},
-        {L"周一好呀，先伸个懒腰再开工。", L"Happy Monday! Stretch first, then start."},
-        {L"新一周见，{pet}陪你慢慢开机。", L"New week. {pet} is easing in with you."},
-        {L"周一给自己倒杯热的，慢慢来。", L"Pour yourself something warm this Monday."},
-        {L"一周从今天开始，先做好一件就行。", L"A new week starts with just one small thing."},
-        {L"周一也有小期待，午饭吃点喜欢的吧！", L"A lunch you love can brighten Monday."},
-        {L"周一打个招呼，今天也记得松松肩。", L"Hello, Monday! Remember to relax your shoulders."},
-        {L"新一周开场，愿第一件事就挺顺手。", L"New week. Hope your first task goes smoothly."},
-        {L"周一来了，愿今天留一点时间给自己。", L"It's Monday. Save a little time for yourself."},
-        {L"周一开机中，{pet}先给你递杯热的。", L"Monday is booting up. {pet} brings a warm drink."},
-        {L"新一周到啦，{pet}和你一起慢慢开局！", L"New week! {pet} is taking it one small step with you."},
-        {L"周一先伸个懒腰，今天从一个喵开始！", L"Stretch first. Monday can start with one little meow."},
-        {L"又要上班了，呜呜～你周末过得愉快嘛？", L"Back to work already? Aww. Did you have a good weekend?"},
-        {L"周一也来得太准时了吧，{pet}还想睡。", L"Monday's a little too punctual. {pet} wants more sleep."},
-        {L"闹钟响了，{pet}和被窝都不想承认。", L"The alarm went off. {pet} and the blankets deny it."},
-        {L"人到工位了，心还在周末晒太阳。", L"I'm at my desk. My heart's still in the weekend sun."},
-        {L"周末怎么一眨眼就没了？{pet}不服。", L"How did the weekend go so fast? {pet} objects."},
-        {L"今天能从「再睡五分钟」开始算吗？", L"Can five more minutes of sleep count as starting the day?"},
-        {L"周一敲门啦，{pet}想假装没听见。", L"Monday's knocking. {pet}'s pretending not to hear."},
-        {L"周一能等等嘛？{pet}还有一觉没睡完。", L"Can Monday wait? {pet} has a nap to finish."},
-        {L"人来上班了，精神还在路上堵车。", L"I made it to work. My brain's still stuck in traffic."},
-        {L"一开电脑就想念沙发，它肯定也想你。", L"Turned on the computer and missed the couch. It misses you too."},
-        {L"周一第一杯咖啡，先敬暖乎乎的被窝。", L"Monday's first coffee goes out to those warm blankets."},
-        {L"周末能续个期吗？{pet}愿意按爪印。", L"Can we extend the weekend? {pet} will sign with a paw print."},
-        {L"周一不想开工，先借我一个哈欠。", L"Monday already? Let me borrow one of your yawns."},
-        {L"{pet}的上班动力只剩一格，充电中。", L"{pet}'s work battery is down to one bar. Charging."},
-        {L"周一待办的第一项，就写「缓一缓」吧。", L"First on Monday's list? Give yourself a minute."},
-        {L"刚把周末过顺手，怎么又要切上班模式了？", L"Just got the hang of the weekend. Back to work mode already?"},
-        {L"{pet}都打第三个哈欠了，周一还不肯走。", L"Three yawns in and Monday's still here."},
-        {L"开工前先叹口气，叹完{pet}陪你。", L"Have a good sigh before work. {pet} will keep you company."},
-        {L"周一欠你一点快乐，午饭吃口好的补回来。", L"Monday owes you a little joy. Get something good for lunch."},
-        {L"周一早会能带枕头吗？{pet}只是问问。", L"Can I bring a pillow to the Monday meeting? Asking for a cat."},
-        {L"周一加载成功，睡意还在后台运行。", L"Monday has loaded. Sleepiness is still running in the background."},
-        {L"通勤结束，今天第一关算过啦。", L"Commute complete. That's the first level cleared."},
-        {L"周末撤得飞快，连个招呼都没打。", L"The weekend slipped out without even saying goodbye."},
-        {L"电脑比我先醒，好一个勤奋搭子。", L"My computer woke up before I did. What a keen coworker."},
-        {L"周一先把「到岗」打个勾，开局有分！", L"Check off showing up. That's a point on the board for Monday."},
-        {L"满格的耐心留给自己，邮件分一点。", L"Keep most of that patience for yourself. The inbox can have a little."},
-        {L"谁把周一设成循环播放啦，{pet}要找遥控器。", L"Who put Monday on repeat? {pet} is looking for the remote."},
-        {L"刚进办公室，已经开始惦记家里的拖鞋了。", L"I just got to the office and already miss my slippers."},
-        {L"先把最吵的通知静一静，给脑子腾个座。", L"Quiet the loudest notifications for a minute and make some room to think."},
-        {L"周一的脑子开了省电模式，允许慢一点。", L"Monday brain is in battery-saver mode. A slower start is allowed."},
-        {L"新一周的第一件好事，今天还有午饭可以挑。", L"First good thing this week. We still get to pick lunch."},
-        {L"椅子坐稳，杯子接满，打工仪式完成。", L"Chair settled, cup filled. The workday ritual is complete."},
-        {L"周一像刚拆的耳机线，挑一头慢慢解。", L"Monday's a tangle of headphones. Find one end and start there."},
-        {L"打开待办前，先抢救一下还没醒透的眉毛。", L"Before you open the list, give those sleepy eyebrows a stretch."},
-        {L"要是今天的进度能按爪印，这一格我替你盖啦。", L"If paw prints counted as progress, I'd stamp this square for you."},
-        {L"周一见面礼，送你一个暂停键。", L"A little Monday gift. One pause button, just for you."},
-        {L"{pet}已经蹲好。碰到难题，咱们拆小一点。", L"{pet} is settled in. If it's tricky, let's break it into smaller bits."},
-        {L"好多事都在排队，咱们叫一个号就好。", L"Lots of things are in line. Let's call one number at a time."},
-        {L"第一封邮件发出去，猫爪就给你比个耶。", L"Send that first email and you'll get a little paw salute."},
-        {L"今天的工作脸戴好了，里面还是怕困的小朋友。", L"Work face on. Still a sleepy kid underneath."},
-        {L"周一刚拆封，先留一角给自己喘口气。", L"Brand-new Monday. Save yourself a little corner to breathe in."},
-        {L"忙归忙，记得喝两口水再跟表格讲道理。", L"Before you negotiate with that spreadsheet, have a sip of water."},
-        {L"愿今天的网络稳一点，待办短一点。", L"May the Wi-Fi be steady and the to-do list be short today."},
-        {L"周一的灵感来得慢，先备好它爱吃的小点心。", L"Monday ideas take their time. Set a little snack out for them."},
-        {L"又见周一，给你颁个「准时抵达工位」小奖。", L"Monday again. A tiny award for making it to your desk."},
-        {L"工作台准备完毕，午饭菜单也值得提前研究。", L"Desk ready. Lunch options deserve a little advance research too."},
-        {L"还在找周末的节奏？{pet}等你系好鞋带。", L"Still finding your feet after the weekend? {pet} can wait while you tie your shoes."},
-    }},
-    {{ // 13:05
-        {L"周一午睡退房啦，请带走你的好心情。", L"Check out of your Monday nap and take the good mood with you."},
-        {L"睡没睡着都辛苦啦，先站起来活动一下。", L"Nap or no nap, you made it this far. Stand up and move a little."},
-        {L"午睡还想续钟？{pet}也想，先喝口水吧。", L"Wish nap time ran a little longer? {pet} does too. Have some water first."},
-        {L"周一午后，先找回鼠标，再找回工作感觉。", L"Monday afternoon. Find the mouse first and your work rhythm second."},
-        {L"午休下线了，午后的第一件事挑个简单的。", L"Lunch break has logged off. Start the afternoon with something easy."},
-        {L"午休结束，眯着的眼睛和闪着的光标打个招呼。", L"Nap time's over. Say hello to the blinking cursor, sleepy eyes."},
-        {L"枕头收好，周一下午这段咱们慢慢走。", L"Put the pillow away. We'll take Monday afternoon at our own pace."},
-        {L"中午那点电充够了吗？省着点用，够做到晚饭。", L"Did you get a little charge at lunch? Make it last until dinner."},
-        {L"午饭香气还在，先别急着把自己切成高速档。", L"Lunch still smells good. Ease into the afternoon."},
-        {L"午觉醒啦，上午填好的那一格已经算进度啦。", L"Up from your nap? Whatever you checked off this morning still counts."},
-        {L"{pet}在桌角留了个软位置，醒透了再开工。", L"{pet} saved a soft spot at the desk. Take a moment to wake up."},
-        {L"周一下午开场，先给肩膀做两个小圆圈。", L"Monday afternoon is starting. Roll your shoulders a couple of times."},
-        {L"一点零五啦，午睡的梦先存档，今晚还能接着做。", L"It's 1:05. Save that nap dream and pick it back up tonight."},
-        {L"困意来了就看看窗外，下午还有好几次呼吸的时间。", L"If you're drowsy, look out the window and take a few breaths."},
-        {L"从午休那个舒服的姿势起来，手腕也跟着伸一伸。", L"Getting up from that perfect nap pose? Stretch your wrists too."},
-        {L"先把杯子续上，周一的后半场喝水也算战绩。", L"Refill your cup. Staying hydrated counts as a Monday afternoon win."},
-        {L"午睡枕有点舍不得你，咱们下次午休再见。", L"Your nap pillow will miss you. You'll see it next break."},
-        {L"周一午后，{pet}给你的待办让个最宽敞的位置。", L"For Monday afternoon, {pet} is making room for the one thing that matters."},
-        {L"现在醒一醒，下午的任务从最顺手那条开始。", L"Take a moment to wake up, then start with the easiest item."},
-        {L"午休收尾啦，下午的会议希望说完就能散。", L"Lunch break's ending. May your afternoon meeting finish when the talking does."},
-    }},
-    {{ // 17:30
-        {L"五点半，工作周的第一天已经走完大半啦。", L"It's five thirty. Most of the first workday is already behind you."},
-        {L"周一收个小尾巴，有得收就早点回家。", L"Tie up a loose end on Monday and head home when you can."},
-        {L"还有一点活？先给晚饭排个号，它等挺久了。", L"One more thing to do? Give dinner a place in line. It's been waiting."},
-        {L"五点半啦，哪怕得留一会儿，也记得吃饭。", L"It's five thirty. If you need to stay a bit, remember to eat."},
-        {L"{pet}已经把包拉开了，就等你存最后一个文件。", L"{pet} has opened your bag and is waiting for that last save."},
-        {L"周一这么长，给今天做完的事留一格掌声。", L"Long Monday. Give yourself a tiny round of applause for what got done."},
-        {L"今天的脑袋快没电啦，能收就收，能歇就歇。", L"Your battery's getting low. Wrap up when you can and rest when you get a chance."},
-        {L"下班计划先提交，审批人是自己的肚子。", L"Submitting the plan to go home. Your stomach is the approver."},
-        {L"下午五点半，愿「最后一件事」只出现一次。", L"Five thirty. May the words “one last thing” appear only once."},
-        {L"把明早的第一步写下来，今晚就少惦记一点。", L"Write down tomorrow's first step so you can think about it less tonight."},
-        {L"周一的键盘也想歇一歇，轻轻拍它一下就算晚安。", L"Your keyboard could use a rest after Monday too. Give it a gentle goodnight tap."},
-        {L"电脑上的待办可以续，今天的自己得充电。", L"The list can carry on tomorrow. You need a charge tonight."},
-        {L"该收尾了吧？工作群和{pet}各怀心事。", L"Time to wrap up? The work chat and {pet} have different plans."},
-        {L"能走的时候走慢一点，让外面的风把周一吹散。", L"When you can leave, walk slowly and let the outside air clear away Monday."},
-        {L"今晚想做的小事，也值得出现在日程上。", L"That little thing you want to do tonight deserves a spot on your calendar too."},
-        {L"五点半，先保存，再给家里的灯一个期待。", L"It's five thirty. Hit save and look forward to the lights at home."},
-        {L"周一临下班收到了新消息，先看看它急不急。", L"A new ping just before the end of Monday. Check how urgent it really is."},
-        {L"如果还得加一会儿班，也给眼睛放一分钟假。", L"If you're working late, give your eyes a minute off."},
-        {L"今晚的第一项待办，换舒服衣服。", L"First thing on tonight's list. Change into something comfy."},
-        {L"周一撑到这儿就值得夸，余下的事一件件来。", L"Getting this far on Monday is worth a cheer. Take whatever's left one thing at a time."},
-    }},
-};
-
-inline constexpr DayGreetings tuesday{
-    {{ // Opening
-        {L"周二报到，周一那关已经打完啦！", L"Tuesday check-in. The Monday level is already cleared!"},
-        {L"今天往前挪一小步，周三就在下一站。", L"One little step today and Wednesday's the next stop."},
-        {L"周二的难题先拿一块试吃，整盘慢慢来。", L"Take a bite of Tuesday's tricky task. The whole plate can wait."},
-        {L"周二给周末发个表情包，看它离我们近一点。", L"Send the weekend a sticker and watch it get a tiny bit closer."},
-        {L"今天的通勤奖品，给自己选一首返程歌。", L"Today's commute prize is picking a song for the trip home."},
-        {L"周二来啦，已经有昨天积攒的那点经验了。", L"Tuesday's here and you've already got yesterday's practice behind you."},
-        {L"{pet}叼来了周二的第一口好运，请签收。", L"{pet} brought Tuesday's first bite of good luck. Delivery complete."},
-        {L"打工第二天，进度开始看得见啦。", L"Workday two. The progress is starting to show."},
-        {L"昨天存的档都在，今天从上次的地方接着走。", L"Yesterday's save is still there. Pick up where you left off."},
-        {L"周二一到，工位上最香的大概还是早餐。", L"It's Tuesday, and breakfast is probably still the best smell at your desk."},
-        {L"今天不如给自己挑个甜点，会议多也有点盼头。", L"Pick a dessert for later. Even a meeting-heavy day could use something to look forward to."},
-        {L"周二的工作流程，建议插播一次散步。", L"Suggested Tuesday workflow update. Insert a short walk."},
-        {L"昨天的难题要是又来，今天已经知道从哪儿下手了。", L"If yesterday's puzzle comes back, you already know where to start."},
-        {L"{pet}给周二的努力准备了一盒虚拟小鱼干。", L"{pet} brought a box of virtual fish snacks for your Tuesday effort."},
-        {L"工作日还在路上，咱们今天先把鞋带系好。", L"The workweek is still rolling along. Let's get our shoes tied for today."},
-        {L"周二的桌面主题，做完一小格就奖励一小口。", L"Tuesday desktop theme. Finish one little square and earn one little bite."},
-        {L"要是疲惫会报警，周二的桌子可能已经嘀嘀两声。", L"If tiredness had an alarm, the desk might have beeped twice by Tuesday."},
-        {L"盼周末的心可以先跑，手上的活按自己的步子来。", L"Your heart can race ahead to the weekend. The work can go at your own pace."},
-        {L"周二先吃颗糖，礼貌地跟待办打个招呼。", L"Have a sweet first, then say a polite hello to Tuesday's list."},
-        {L"中途喝水也是正经安排，记得给它留两分钟。", L"Water breaks belong on the schedule too. Save a couple of minutes for one."},
-        {L"一杯茶一项任务，周二就这样慢慢过。", L"A cup of tea and one task. An easy rhythm for Tuesday."},
-        {L"周二的进度条动了一丢丢，动了就有戏。", L"Tuesday's progress bar moved a tiny bit. Moving is something."},
-        {L"今天的小目标，少对着电脑皱一次眉。", L"Today's tiny goal. Frown at the computer one fewer time."},
-        {L"{pet}蹲在待办旁边，提醒你休息也可以打勾。", L"{pet} is perched beside the list, reminding you that rest can get a check mark too."},
-        {L"祝周二的文件都找得到，改完还能找得回来。", L"May you find all your Tuesday files, even after saving a new version."},
-        {L"今天也给工位留一点笑声，电脑应该听得懂。", L"Leave a little laughter at the desk today. The computer can probably understand it."},
-        {L"周二的第一件事，给昨天努力的自己点个赞。", L"First order of Tuesday. Give yesterday's hard-working self a thumbs-up."},
-        {L"离周末还有几步，脚步小一点也算数。", L"There are a few steps to the weekend. Little steps count."},
-        {L"想休息的念头按个收藏，今天记得实际歇一回。", L"Bookmark the thought of a break, and make sure you actually take one today."},
-        {L"周二感觉慢了一点，午饭已经在路上啦。", L"Tuesday's taking its time, and lunch is already on the way."},
-        {L"今天手上的活先排一下队，让最容易的走前面。", L"Put today's tasks in a queue and let the easiest one go first."},
-        {L"周二的快乐由自己捏一捏，先从选杯好喝的开始。", L"Make yourself a little Tuesday joy. Start by picking a drink you like."},
-        {L"键盘已经到岗，手指申请先热个身。", L"The keyboard clocked in. Your fingers would like a warm-up."},
-        {L"今天忙起来时，也要听见自己说「有点累」。", L"When things get busy, leave room to hear yourself say you're tired."},
-        {L"开工前深呼吸两下，第二天也给自己一点耐心。", L"Take two breaths before starting. Save some patience for yourself on day two."},
-        {L"给周二一个明确的小愿望，能少接一通会就好。", L"One small Tuesday wish. One fewer meeting call."},
-        {L"{pet}今天负责陪坐，其他活儿咱们拆开做。", L"{pet}'s job today is keeping you company. We'll split the rest into pieces."},
-        {L"周二的工位不缺数据，缺的是一盆想晒太阳的我。", L"There's plenty of data at this desk. I could use some sun."},
-        {L"先挑个最有把握的点做，给今天打个好开头。", L"Start with something you're sure of and give today a good opening."},
-        {L"今天要是顺手，就早点给自己放个小假。", L"If work goes smoothly, take a little break early."},
-        {L"周二见，今天的脑子已经比昨天多找回半格。", L"Hello, Tuesday. Your brain has found half a bar more charge than yesterday."},
-        {L"工位上的时钟走得慢，楼下买咖啡的队也一样。", L"The clock at work moves slowly. So does the coffee line downstairs."},
-        {L"周二先写两条能做完的事，清单还可以有留白。", L"Write down two things you can finish. The rest of the list can stay open."},
-        {L"给今天定个珍惜自己的小指标，水要喝到位。", L"One small way to look after yourself today. Drink enough water."},
-        {L"昨天被会议吃掉的时间，今天想办法留一点给自己。", L"Yesterday's meetings took a bite out of the day. Try to save a little for yourself today."},
-        {L"周二的困意又趴上来了，一口热茶先哄哄它。", L"Tuesday sleepiness is leaning on you again. Soothe it with a sip of tea."},
-        {L"再往前走一段，周三就可以摸到一周的中间啦。", L"Go a little farther and you'll be at the middle of the week on Wednesday."},
-        {L"愿今天的安排少打架，让午饭踏踏实实吃完。", L"May today's plans play nicely together so you can eat lunch in peace."},
-        {L"周二的工作包里，可以塞一个专门用来偷乐的零食。", L"Pack a snack whose only job is to make Tuesday a little happier."},
-        {L"今天被流程卡住的话，站起来溜一圈也值。", L"If the process gets stuck today, a short walk is worth taking."},
-        {L"周二，我的工作姿势和求休息的姿势逐渐重合。", L"It's Tuesday, and my working pose is starting to look like a resting pose."},
-        {L"没有灵感的时候，清理一下杯垫也叫顺手准备。", L"When ideas are slow, clearing your coaster counts as getting ready."},
-        {L"周二小任务，替忙起来的自己留个伸懒腰的位置。", L"Tiny Tuesday task. Leave room for a stretch when things get busy."},
-        {L"今天的好运从一件没返工的小事开始。", L"Good luck today starts with one thing that doesn't need a second pass."},
-        {L"周末想睡到自然醒这件事，可以先在心里排队。", L"Sleeping in this weekend can take an early place in the queue."},
-        {L"点开工作群之前，先吸一口属于自己的空气。", L"Before you open the work chat, take one breath that's yours."},
-        {L"周二早早收到的好消息，可以只是鞋子今天很舒服。", L"Good Tuesday news can be as simple as comfortable shoes."},
-        {L"今天在电脑前忙着长进，记得起来活动活动腿。", L"Making progress at your computer today? Get up and move those legs too."},
-        {L"周二的加油声小一点，留口气等会儿吹热茶。", L"A quieter cheer for Tuesday. Save some breath to cool your tea."},
-        {L"{pet}请你给自己开个会，议题是「等会儿吃啥」。", L"{pet} calls a meeting just for you. The agenda is what to eat later."},
-    }},
-    {{ // 13:05
-        {L"周二午睡到站啦，眼睛慢慢睁开。", L"Tuesday nap time has reached its stop. Open your eyes slowly."},
-        {L"趴一会儿的好处是，周二终于能分成两段过。", L"The nice thing about a little nap is that Tuesday comes in two pieces."},
-        {L"午休结束啦，先喝点水，再回来陪光标眨眼。", L"Nap time's over. Have a sip of water before you go back to the blinking cursor."},
-        {L"午休刚结束，{pet}陪你用最低档启动。", L"Lunch break just ended. {pet} is starting up with you in low gear."},
-        {L"周二下午的脑回路，走慢一点也能到。", L"Tuesday afternoon thoughts can take the scenic route and still get there."},
-        {L"午睡睡浅了？伸伸胳膊，让下午先轻轻开始。", L"Light nap? Stretch your arms and let the afternoon start gently."},
-        {L"餐盒已经空了，接下来给下午那格填点进度。", L"Lunch is packed away. Put a little progress in the afternoon box."},
-        {L"午休起身，先让僵住的肩膀重新营业。", L"Up from your nap? Gently bring those stiff shoulders back online."},
-        {L"午休打卡成功，再走一下午就离周三不远啦。", L"Lunch break complete. One more afternoon and Wednesday's close."},
-        {L"午睡梦到放假了吧？回来的路先给自己放慢五秒。", L"Dreaming of a day off? Take five slow seconds on your way back."},
-        {L"周二午后一杯水，敬那个还想靠一会儿的自己。", L"A glass of Tuesday afternoon water to the part of you that wants to keep leaning."},
-        {L"一点零五啦，哪怕只做出一点点，也是进度。", L"It's 1:05. Even a little progress is still something."},
-        {L"上午已经做好的那件事，午休后也记得夸夸自己。", L"After lunch, remember to give yourself credit for what you finished this morning."},
-        {L"如果午饭吃得很急，现在给自己留两分钟安静。", L"If lunch was rushed, take two quiet minutes now."},
-        {L"{pet}守着周二下午的第一个小目标。", L"{pet} is keeping watch over your first little Tuesday afternoon goal."},
-        {L"下午开场啦，怎么过还可以由你排一排。", L"The afternoon's underway. You still get to decide what comes first."},
-        {L"周二午后给窗外一分钟，眼睛也想换张背景图。", L"Give the window a minute on Tuesday afternoon. Your eyes could use a new wallpaper."},
-        {L"午休的好心情装进口袋，下午卡壳就掏一点。", L"Pocket any good mood from lunch and pull some out when the afternoon stalls."},
-        {L"下午第一轮先挑最顺手那个，免得午睡刚醒就拔河。", L"Pick an easy first round. No need for a tug-of-war straight after a nap."},
-        {L"周二下午的加油打在静音键上，{pet}陪你慢慢来。", L"A quiet cheer for Tuesday afternoon. {pet} will take it slowly with you."},
-    }},
-    {{ // 17:30
-        {L"五点半啦，周二能按时收尾就是今日小幸运。", L"It's five thirty. Getting out on time would be a lovely Tuesday win."},
-        {L"周二快收工，明天就能喊「一周过半啦」。", L"Tuesday's nearly done. Tomorrow we can call it halfway through the week."},
-        {L"五点半，先把今天的成果存个档。", L"It's five thirty. Save a copy of what you got done today."},
-        {L"公司楼下的风已经开始叫你下班了。", L"The breeze downstairs is already calling you home."},
-        {L"要是还得忙一阵，周二晚饭也值得认真安排。", L"If there's more work to do, Tuesday dinner still deserves a plan."},
-        {L"{pet}正在催你关掉多余的标签页，留个清爽桌面。", L"{pet} is nudging you to close a few tabs and leave a clear desktop."},
-        {L"到了五点半，愿工作群也有个准时收尾的习惯。", L"At five thirty, here's hoping the work chat knows how to wrap up too."},
-        {L"今天做不完的事，先给它写清下一步再放下。", L"For anything unfinished, write the next step so you can set it down."},
-        {L"周二晚上的时间先在心里给自己圈一圈。", L"Set aside a little of Tuesday evening for yourself."},
-        {L"收完这点就走？{pet}先把这句话记在小本上。", L"Home after this bit? {pet} is writing that down."},
-        {L"周二的键盘打了一天字，可以给它递个停工牌了。", L"The keyboard's been typing all Tuesday. It could use a closed sign now."},
-        {L"五点半了，万一又有临时会议，散会也记得吃饭。", L"Five thirty. If another meeting pops up, remember dinner after it ends."},
-        {L"快下班啦，脚已经偷偷往家的方向摆好了。", L"Nearly quitting time. Your feet are already angled toward home."},
-        {L"下班前只剩几件事？做完多少都给自己算清楚。", L"A few things left before you go? Give yourself credit for everything you finished."},
-        {L"今晚可以只做一件小事，喜欢什么就做什么。", L"Tonight can be one small thing you actually enjoy."},
-        {L"周二努力了一整天，坐车回家可以就看看路。", L"After a full Tuesday, you can just watch the road on the way home."},
-        {L"{pet}守着五点半，随时等你说「我先撤啦」。", L"{pet} is watching the clock and ready to hear you say you're heading out."},
-        {L"如果能准点走，给今天加一颗小星星。", L"If you can leave on time, give today a little star."},
-        {L"周二收尾状态，先把桌边空杯子带走。", L"Tuesday wrap-up mode. Take the empty cup with you."},
-        {L"五点半啦，走得了就回去，得留就先缓口气。", L"It's five thirty. Head home if you can, or take a breather if you're staying."},
-    }},
-};
-
-inline constexpr DayGreetings wednesday{
-    {{ // Opening
-        {L"周三报到！走到周中了，先给自己鼓个掌。", L"Wednesday check-in! Give yourself a hand for making it halfway through."},
-        {L"周三怎么才到？哦，原来已经到啦。", L"Only Wednesday? Oh, hey, it's already Wednesday."},
-        {L"这一周走了一半，辛苦可都是真的。", L"Halfway through the week. All that hard work counts."},
-        {L"周三的待办先排队，一个一个来。", L"Wednesday tasks, line up. One at a time."},
-        {L"周中卡在这儿也没事，{pet}陪你捋一捋。", L"Stuck in the middle of the week? {pet} can help you think it through."},
-        {L"没听见周末的脚步声？再等等，它在路上。", L"Can't hear the weekend coming? Give it a minute. It's on its way."},
-        {L"周三适合把肩膀放下来一点。", L"Wednesday seems like a good day to drop your shoulders a little."},
-        {L"今天慢点开机也行，谁还没个启动动画。", L"Take your time booting up. Everyone needs a loading screen."},
-        {L"工作日过半的仪式感，从喝口水开始。", L"A sip of water feels right for the halfway point."},
-        {L"周三先挑个顺手的活，给自己找点手感。", L"Start with something easy today and get into your rhythm."},
-        {L"周三啦，今天也给好心情留个工位。", L"It's Wednesday! Save a seat for a good mood."},
-        {L"周三只求午饭好吃，事情好办。", L"All I want this Wednesday is a good lunch and easy tasks."},
-        {L"闹钟叫得急，今天的你可以慢一点。", L"The alarm was in a hurry. You can take it slower."},
-        {L"周中啦，忙归忙，水杯可别当摆设。", L"It's midweek. Even if you're busy, give that water bottle a job."},
-        {L"今天的一小步，算进这一周的大努力里。", L"Today's small step counts toward this week's big effort."},
-        {L"周三任务有点多，先把最碍眼的那个拿下。", L"Wednesday's list is long. Pick the one that's bugging you most."},
-        {L"困了就伸个懒腰，像{pet}这么大方地伸。", L"Sleepy? Do a big, shameless stretch like {pet}."},
-        {L"周三的快乐，有时候就是一场会准时结束。", L"Sometimes Wednesday joy is a meeting that ends on time."},
-        {L"干了这么多活，你很值得一顿好饭。", L"You've done enough to deserve a really good meal."},
-        {L"到周中了，别忘了回头看看已经搞定了多少。", L"At midweek, take a look back at how much you've already done."},
-        {L"今天给待办松松绑，能分开做就分开做。", L"Loosen up today's list. Break things into smaller bits where you can."},
-        {L"周三也有顺利的时候，比如突然少了一个待办。", L"Wednesday has its good moments, like a task suddenly disappearing."},
-        {L"一周的中点到啦，差不多该补颗糖。", L"We've hit the week's midpoint. Time for a little treat."},
-        {L"今早状态一般？先把自己调到舒适档。", L"Feeling a bit off? Set yourself to a comfortable pace."},
-        {L"周三想躺平一下，{pet}已经替你躺好啦。", L"Want to lie down for a bit? {pet} is already doing it for you."},
-        {L"今天别让所有事都挤在脑袋里，写下来就轻一点。", L"Get a few things out of your head and onto paper."},
-        {L"周三的脑袋有点挤，先让一件事出门。", L"Wednesday brain is crowded. Let one task out first."},
-        {L"谁说周中就要满电？有一格也够起步啦。", L"Who says you need a full charge midweek? One bar can get you started."},
-        {L"愿你今天改一遍就过，发一封就结。", L"May your first edit get approved and your first email settle it."},
-        {L"给周三加点糖，至少下午有点盼头。", L"Give Wednesday a little sweetness. Your afternoon could use something to look forward to."},
-        {L"又是认真打工的一天，认真休息也算数。", L"Another day of working hard. Taking a real break counts, too."},
-        {L"周三的任务别抢跑，先把正在做的这件做完。", L"No jumping the queue, Wednesday tasks. Let's finish this one first."},
-        {L"今天已经过了最远离周末的那一段啦。", L"You're past the part of the week that's furthest from the weekend."},
-        {L"今日愿望很朴素，文件能开，消息能回，饭能吃热的。", L"Today's humble wish is for files to open, replies to arrive and lunch to stay hot."},
-        {L"周三还有个优点，过完它就轮到周四啦。", L"One nice thing about Wednesday is that Thursday comes next."},
-        {L"没安排好一整天也行，先安排好接下来十分钟。", L"The whole day can wait. Plan the next ten minutes."},
-        {L"周三不妨先问问自己，哪一件事做完最轻松？", L"Ask yourself which task would feel best to get out of the way."},
-        {L"今天想按暂停？喝水的时候偷偷按一下。", L"Want to hit pause today? Sneak it in while you get a drink."},
-        {L"愿你这周忙而有序，乱也只乱一小会儿。", L"May your week be busy but manageable, with only a little chaos."},
-        {L"工作日过到中间了，记得给自己说句辛苦啦。", L"You're halfway through the workweek. Take a moment to credit yourself."},
-        {L"状态没跟上进度，也可以让进度等两分钟。", L"If your energy hasn't caught up, the schedule can wait two minutes."},
-        {L"愿今天的会有重点，点完就散。", L"May today's meetings have a point and wrap up once they make it."},
-        {L"周三好！你喝水，{pet}替你盯着时钟。", L"Happy Wednesday! Get a drink. {pet} will watch the clock."},
-        {L"忙里偷个懒，给窗外分一分钟。", L"Steal a quiet moment and spend it looking out the window."},
-        {L"周中别赶着把整周过完，今天有今天的节奏。", L"No need to sprint through the rest of the week. Today has its own pace."},
-        {L"周三签到成功，可以领取一口深呼吸。", L"Wednesday check-in complete. You may now collect one deep breath."},
-        {L"消息有点挤，让它们一个个排好。", L"Lots of messages today. They can take turns."},
-        {L"周三的饭点请准时到，其他事晚一点也行。", L"Wednesday mealtimes, please be punctual. The other stuff can wait a little."},
-        {L"今天别光完成别人交代的事，也给自己留个小愿望。", L"Alongside everyone else's requests, leave room for something you want today."},
-        {L"周中打个气，吹走一点点「我还没准备好」。", L"A little midweek encouragement to blow away some of that not-ready-yet feeling."},
-        {L"昨天已经翻篇，今天先把第一行写好。", L"Yesterday's page is turned. Just write the first line of today's."},
-        {L"今天别总拧着眉头，皱纹又不发奖金。", L"Give that frown a break. Wrinkles don't come with a bonus."},
-        {L"周三适合解决点实在的事，再吃点实在的饭。", L"Wednesday is good for solving something practical and eating something hearty."},
-        {L"你做到哪儿了都行，走到周中就值得拍拍自己。", L"Wherever you are on that list, give yourself credit for making it to midweek."},
-        {L"愿今天的麻烦都够小，小到一次只来一个。", L"May today's problems be small enough to show up one at a time."},
-        {L"周三开门营业，先营业一下自己的心情。", L"Wednesday is open for business. Start by looking after your own mood."},
-        {L"这周已经啃掉一大块啦，剩下的慢慢嚼。", L"You've taken a big bite out of the week. Chew the rest at your own pace."},
-        {L"周三发来温柔提醒，饭点和休息也在日程里。", L"A gentle Wednesday reminder that meals and breaks belong on your schedule."},
-        {L"今天的第一个好消息是，{pet}已经先来啦。", L"Today's first bit of good news is that {pet} got here early."},
-        {L"周三不需要气势磅礴，踏踏实实往前挪就好。", L"Wednesday doesn't need a grand gesture. A steady step will do."},
-    }},
-    {{ // 13:05
-        {L"午休结束啦，允许自己再慢慢醒一会儿。", L"Lunch break is over. Give yourself another moment to wake up."},
-        {L"周三午后，先认领一杯水，再认领一个待办。", L"Wednesday afternoon. Claim a glass of water, then claim one task."},
-        {L"刚睡醒的脑袋正在登录，下午场稍等片刻。", L"Your nap brain is logging in. Give the afternoon a moment."},
-        {L"揉揉眼睛，周三的下半场慢慢开。", L"Rub your eyes. Wednesday's second half can start gently."},
-        {L"午休充上电啦，先把手边这个活接起来。", L"A little lunchtime recharge. Pick up the task that's right in front of you."},
-        {L"枕头舍不得你，{pet}也懂。下午先缓着来。", L"Your pillow misses you. {pet} gets it. Ease into the afternoon."},
-        {L"午睡没睡够？那就先给自己倒杯热的。", L"Nap too short? Start by pouring yourself something warm."},
-        {L"午后别着急立大功，先把坐姿调舒服。", L"No afternoon heroics yet. Find a comfortable seat first."},
-        {L"醒醒神，给周三下午选一个容易完成的开头。", L"Shake off the sleep and give Wednesday afternoon an easy opening."},
-        {L"午饭吃饱也算成就，下午继续攒小小的成就。", L"A good lunch is an achievement. Collect a few more little wins this afternoon."},
-        {L"周三午睡醒来，先让窗边的光帮你开个机。", L"Waking up from a Wednesday nap? Let the light by the window help."},
-        {L"脑子还在午休？先把昨天那杯水换成今天的。", L"Brain still on break? Start by swapping yesterday's water for a fresh glass."},
-        {L"下午的任务已经来了，先请它们在门口等你伸个懒腰。", L"The afternoon tasks are here. They can wait outside while you stretch."},
-        {L"午休结束，{pet}负责眨眼，你负责慢慢回神。", L"Lunch break is over. {pet} will blink while you come round."},
-        {L"醒来有点懵也正常，先翻一眼做到哪儿了。", L"A little grogginess is fine. See where you left off."},
-        {L"下午这一轮，忙的时候也记得看远一点。", L"For this afternoon round, remember to look up from the screen once in a while."},
-        {L"周三下午好，午休那点好心情可以带回来。", L"Happy Wednesday afternoon. Bring a little of your lunch-break mood with you."},
-        {L"慢慢开始下午，今天还有时间把事情做顺。", L"Ease into the afternoon. There's still time to get things flowing."},
-        {L"午睡告一段落，下一段请从喝水开始。", L"Nap chapter closed. The next one starts with a drink of water."},
-        {L"下午要是卡壳，试试把下一件事写得小一点。", L"If you get stuck this afternoon, make your next step a little smaller."},
-    }},
-    {{ // 17:30
-        {L"五点半啦，手头这点做完就试着收工吧。", L"It's half past five. Finish what's in front of you and see if you can wrap up."},
-        {L"周三傍晚，先把能关的窗口关了，也关掉一点紧绷。", L"Wednesday evening. Close what you can, and let go of a little tension."},
-        {L"愿你五点半以后只剩收尾，没有新的开头。", L"May half past five bring wrap-ups and no fresh starts."},
-        {L"今天能准时走就走，{pet}帮你在心里举个爪。", L"If you can leave on time, do. {pet} is raising a paw for you."},
-        {L"傍晚啦，今天做过的事可以打上一个大勾。", L"It's evening. Give yourself a big check mark for what you did today."},
-        {L"下班在望，也可能还在加载。先伸个懒腰。", L"The end of the workday is in sight. It might still be loading. Have a stretch."},
-        {L"五点半，愿你的最后一条消息真的只是最后一条。", L"Half past five. May your last message really be your last."},
-        {L"周三收尾中，明天再做的事先留在纸上吧。", L"Wrapping up Wednesday? Put tomorrow's tasks on paper for now."},
-        {L"要是暂时还走不开，先去续点水，给自己留个间歇。", L"If you can't leave yet, get some water and take a breather."},
-        {L"今天已经费了不少力，回去记得吃点喜欢的。", L"You've put in a lot today. Get yourself something you like to eat later."},
-        {L"五点半到，先把晚饭放回你的计划里。", L"It's half past five. Put dinner back on the schedule."},
-        {L"把文件存好，顺便把今天的辛苦也记上一笔。", L"Save your files and give yourself some credit for today's work."},
-        {L"收工还差一点点？那就只做眼前这一点点。", L"A tiny bit left before you can finish? Just do that tiny bit."},
-        {L"忙到这个点，记得抬头看看外面的天。", L"If you've worked this late, take a second to look at the sky."},
-        {L"愿今天要改的最后一版，文件名真的可以写「最终」。", L"May your final revision be the one you can honestly name final."},
-        {L"下班这件事，真希望也有个一键保存。", L"If only clocking off came with a one-click save."},
-        {L"周三的背包可以准备啦，能回家是今晚的小确幸。", L"Get your Wednesday bag ready. Heading home is tonight's small joy."},
-        {L"还有点事得做的话，记得先取消「一直憋着不喝水」。", L"If there's more to do, at least cancel your no-water streak."},
-        {L"五点半啦，今天没来得及做完的事情可以先列出来。", L"Half past five. Make a quick list of whatever didn't get done."},
-        {L"周三辛苦啦，留一点精神给下班后的自己。", L"You worked hard this Wednesday. Save a little energy for the part after work."},
-    }},
-};
-
-inline constexpr DayGreetings thursday{
-    {{ // Opening
-        {L"周四到啦，周五已经在前面招手了。", L"It's Thursday, and Friday is waving from just up ahead."},
-        {L"再熬过一个周四，就能喊「终于周五」啦。", L"Get through Thursday and you can finally say it's Friday."},
-        {L"周四的风里有一点点周末味道。", L"Thursday's air smells a little like the weekend."},
-        {L"离周末又近一步，{pet}的尾巴已经摇起来啦。", L"One step closer to the weekend, and {pet}'s tail is already waving."},
-        {L"周四啦，先把脚下这一步踩稳，周末会自己走近。", L"It's Thursday. Take this step steadily. The weekend will come closer on its own."},
-        {L"愿周四的待办少一点，周末的睡眠多一点。", L"May Thursday's list be shorter and your weekend sleep be longer."},
-        {L"今天可以悄悄想想周末去哪吃饭。", L"Today you can quietly start thinking about where to eat this weekend."},
-        {L"周四上工，周五预热，先找件能顺手做完的事。", L"Thursday at work, Friday on the horizon. Start with an easy win."},
-        {L"今天的好消息是，周四一过，明天就不用再等周五。", L"The nice thing about Thursday is that tomorrow you finally stop waiting for Friday."},
-        {L"周四请喝杯水，给盼周末的劲儿续个航。", L"Get some water this Thursday. Looking forward to the weekend takes energy."},
-        {L"周四的你已经攒了三天经验值，今天稳稳过。", L"You've picked up three days of experience. Take Thursday in stride."},
-        {L"周四的冷笑话，明天再来上班就是周五了。", L"Thursday's dad joke is that the next time you come in, it's Friday."},
-        {L"把今天的几个小尾巴收好，周末要腾地方睡觉。", L"Tie up a few loose ends today so there's room for a weekend nap."},
-        {L"周四的待办别叠太高，叠高了{pet}看不见脸。", L"Don't stack Thursday's tasks too high, or {pet} won't see your face."},
-        {L"愿今天发出去的消息都有人接，临下班的会都能往前挪。", L"May people answer your messages and late meetings get moved earlier."},
-        {L"周四啦，可以提前给周末的闹钟放个假。", L"It's Thursday. Start planning a little holiday for your alarm clock."},
-        {L"周四清一件待办，未来的你就能松一口气。", L"Clear one Thursday task and give your future self a breather."},
-        {L"周末那么近，今天可一定要按时吃饭呀。", L"The weekend's getting close. Make sure you eat on time today."},
-        {L"周四工作单开张，营业前先活动一下胳膊。", L"Thursday's work list is open. Stretch your arms before business starts."},
-        {L"朋友，周四到了，今天也记得循序渐进地忙。", L"Friend, Thursday's here. Remember to ease into the busy bits."},
-        {L"把今天过顺一点，周五就轻一点。", L"Make today run a little smoother and Friday will feel lighter."},
-        {L"周四不比谁跑得快，知道该停一停就很厉害。", L"Thursday isn't a race. Knowing when to pause is a real skill."},
-        {L"周四剩几格电都行，{pet}在这儿陪你省电。", L"Whatever charge you have left, {pet} is here to conserve energy with you."},
-        {L"今天放一首周末想听的歌，先预热一下心情。", L"Play something you'd like to hear this weekend and warm up your mood."},
-        {L"周四工作顺序，能做的先做，能续杯的先续杯。", L"Thursday priorities are doing what you can and refilling your cup."},
-        {L"愿今天多几个不用返工的小惊喜。", L"May today bring a few nice surprises that don't need redoing."},
-        {L"这个周四，先把目标定成「顺利吃到午饭」。", L"Set a modest Thursday goal of getting to lunch smoothly."},
-        {L"周四来了，精神走得慢就让脚步等一等。", L"Thursday is here. If your energy is lagging, let your pace wait for it."},
-        {L"多过一个周四，便多接近一场不用定闹钟的早晨。", L"One more Thursday gets you closer to a morning without an alarm."},
-        {L"今天的愿望是午饭不凑合，进度不打结。", L"Today's wish is a proper lunch and a schedule that doesn't tangle."},
-        {L"不急，周四的杯子也可以泡第二遍。", L"No rush. Your Thursday tea can have a second steep."},
-        {L"周四温柔提醒，今天不用把明天的活全抢过来。", L"A gentle Thursday reminder that tomorrow's work can stay with tomorrow."},
-        {L"快到周末啦，今天就先给眼睛放个一分钟小假。", L"The weekend is close. Give your eyes a one-minute vacation today."},
-        {L"周四开场先来口水，今天有精神就赚一分。", L"Start Thursday with a sip of water and earn yourself a little energy."},
-        {L"晚点再操心别的，先把今天第一口热饭吃香。", L"Worry about the other stuff later. Enjoy your first bite of hot food today."},
-        {L"周四也可以拥有一点不赶时间的快乐。", L"Thursday can have a little joy that isn't on a timer."},
-        {L"看到今天的日期，{pet}已经开始想周末在哪儿晒太阳。", L"One look at the date and {pet} is already picking a sunny spot for the weekend."},
-        {L"让周四的会议简短点，快乐长一点。", L"Here's to shorter Thursday meetings and longer stretches of joy."},
-        {L"今天没状态也别急，周四同样允许慢速起步。", L"If you aren't feeling it today, Thursday allows slow starts too."},
-        {L"周四这页翻得动就行，翻得漂亮是附赠。", L"Getting through this Thursday page is enough. Making it pretty is a bonus."},
-        {L"周四适合把难办的事讲清楚，把简单的事快办完。", L"Thursday is a fine time to make the hard stuff clearer and the easy stuff quicker."},
-        {L"盼周末的心可以很急，做事情的手可以很稳。", L"You can be impatient for the weekend and still take your work steadily."},
-        {L"周四小目标，少吃一顿冷饭，多伸一次懒腰。", L"One small Thursday goal is less cold food and one more stretch."},
-        {L"别让周四把心情打成一团，呆一会儿再拆。", L"If Thursday knots up your mood, sit with it a moment before untangling it."},
-        {L"今天值得来份好吃的，周末计划也值得留点空。", L"You deserve something tasty today and a little blank space in your weekend plans."},
-        {L"给周四一个好开头，先把窗户开条缝透透气。", L"Give Thursday a fresh start. Crack a window for a little air."},
-        {L"周末的门已经能看见了，再陪{pet}走几步。", L"You can see the weekend door from here. Walk a few more steps with {pet}."},
-        {L"周四的任务有长有短，先做完一个好过同时愁三个。", L"Thursday's list has big and small tasks. Finish one before worrying about three."},
-        {L"今天适合稳住，也适合为小小的顺利欢呼。", L"Today is good for staying steady and cheering the little things that go right."},
-        {L"周四早一点做完的事，都是给周五省的力气。", L"Anything you finish a little early on Thursday saves Friday some effort."},
-        {L"周四啦，偷瞄一眼周末，然后先把这件事做完。", L"It's Thursday. Sneak a peek at the weekend, then finish this one thing."},
-        {L"愿周四的工作有个清楚的收尾，周末的懒觉有个安静的开头。", L"May Thursday's work wrap up neatly and your weekend lie-in start quietly."},
-        {L"今天说声加油，也记得把「歇一歇」说给自己。", L"Tell yourself you've got this today, and remember to tell yourself to take a break."},
-        {L"周四过得不快也没关系，你正在一点点接近周末。", L"Even a slow Thursday gets you a little closer to the weekend."},
-        {L"先照顾好今天的自己，周末才有个开心的搭子。", L"Look after yourself today so you've got good company this weekend."},
-        {L"周四的小幸福是，明天的闹钟响过就可以休一休。", L"A little Thursday joy is knowing there's only one work alarm to go."},
-        {L"周四签到，{pet}今天也负责陪你盼周末。", L"Thursday check-in. {pet} will be looking forward to the weekend with you."},
-        {L"盼着休息没什么丢人的，工作再急也需要留喘气的缝。", L"It's fine to look forward to rest. Even urgent work needs breathing room."},
-        {L"上班的心还在路上？给它捎杯咖啡。", L"Your work mood still on its way? Save it a coffee."},
-        {L"周四再努力一点点就好，收拾好自己比填满日程重要。", L"A little effort is enough this Thursday. Looking after yourself matters more than filling the schedule."},
-    }},
-    {{ // 13:05
-        {L"午休结束啦，周四的后半段也能慢慢走。", L"Lunch break is over. You can take Thursday's second half at your own pace."},
-        {L"先伸个懒腰，再把周四下午请进来。", L"Stretch first, then let Thursday afternoon in."},
-        {L"下午啦，摆在面前的是待办，摆在前面的是周末。", L"It's afternoon. The tasks are in front of you and the weekend is further ahead."},
-        {L"午睡结束，周四下午上场，离周末又少了一个午休。", L"Nap time is over and Thursday afternoon is here. That's one less lunch break before the weekend."},
-        {L"新鲜出炉的周四午后，醒来的你先喝口水。", L"A freshly baked Thursday afternoon. Start with some water after your nap."},
-        {L"下午脑子转得慢，就从一件简单的事转起来。", L"If your brain's turning slowly, start it up with something easy."},
-        {L"周四午后，{pet}陪你回工位，先揉揉眼睛。", L"Thursday afternoon. {pet} will walk you back to your desk. Rub your eyes first."},
-        {L"好想给午睡加钟，可周四下午已经来敲门了。", L"I'd love a longer nap, but Thursday afternoon is already knocking."},
-        {L"午饭和午睡已经做好充电的工作，下午看你的啦。", L"Lunch and your nap have done their bit. The afternoon is yours."},
-        {L"慢慢醒，周四这颗电池可以从一小格开始用。", L"Wake up slowly. It's okay to start Thursday afternoon with one little bar of charge."},
-        {L"周四下午适合把上午没收掉的小尾巴理顺。", L"Thursday afternoon is good for sorting out what you left unfinished this morning."},
-        {L"忙完这点再盼周末？也可以边盼边忙。", L"Wait until you're done to think about the weekend? You can do both."},
-        {L"午后开工啦，先听听自己还有没有口渴和肚子饿。", L"Back to work. Check whether you're still thirsty or hungry first."},
-        {L"下午先选个能结束的小活，为周四攒点顺利。", L"Pick a small task you can finish to get Thursday afternoon moving."},
-        {L"午休前放下的事，醒来再捡起来也来得及。", L"There's time to pick up what you set down before lunch."},
-        {L"周四下午，离周末近着呢，先把该喝的水喝了。", L"It's Thursday afternoon and the weekend is close. Drink that water first."},
-        {L"枕头留在原地，人在工位慢慢上线。", L"The pillow stays put. You're coming back online at your desk."},
-        {L"午睡醒来的小迷糊可以先给{pet}，下午你慢慢来。", L"Leave the post-nap fuzziness with {pet}. Take the afternoon slowly."},
-        {L"愿这个周四下午的返工都能一次改好。", L"May this Thursday afternoon's revisions only take one round."},
-        {L"午睡这段保存成功，今天剩下的部分继续慢慢写。", L"The nap has been saved. Write the rest of today at your own pace."},
-    }},
-    {{ // 17:30
-        {L"五点半啦，今天再收个尾，就能离周五近一点。", L"It's half past five. One last loose end and you'll be a little closer to Friday."},
-        {L"周四傍晚，离周末还差一个周五，先盼今晚能早点回。", L"Thursday evening. There's still a Friday to go. Here's to getting home early tonight."},
-        {L"干完这点就能下班吗？{pet}先替你期待一下。", L"Can you head home once this bit is done? {pet} is hoping for you."},
-        {L"五点半的愿望是，发出去的最后一封邮件收到一个「好」。", L"The half-past-five wish is that your last email gets a simple yes."},
-        {L"今天能收工就收吧，累出来的加班不值得炫耀。", L"Wrap up if you can. Being exhausted from overtime isn't a trophy."},
-        {L"周四快收尾了，记得给晚饭让出一点正经时间。", L"Thursday's nearly wrapped. Give dinner some proper time."},
-        {L"下班进度条走到哪里了？卡住也先喝口水。", L"Where's the clocking-off progress bar? If it's stuck, get a drink first."},
-        {L"如果还有一点没做完，给它划个边界，再往前做。", L"If there's a little more to do, decide where to stop before you carry on."},
-        {L"五点半，别让今天的任务一路跟进饭碗里。", L"It's half past five. Don't let today's tasks follow you right into dinner."},
-        {L"周四的傍晚送你一个提醒，好好吃饭也算收工。", L"A Thursday evening reminder that a decent dinner is part of wrapping up."},
-        {L"今天做完的已经够多了，没做完的可以先写给明天。", L"You've got plenty done today. Leave a note for tomorrow about the rest."},
-        {L"周五明天见，今天的你先把肩膀放松一点。", L"See you tomorrow, Friday. For now, drop your shoulders a little."},
-        {L"五点半啦，希望你的下班时间真的能按计划下班。", L"Half past five. I hope your planned finish time actually works out."},
-        {L"再忙也给自己留一口热饭，{pet}认真说的。", L"Save yourself some hot food even if you're busy. {pet} means it."},
-        {L"周四晚上先不做周末计划也行，回家再好好想。", L"You can leave weekend planning until you're home this Thursday evening."},
-        {L"能走就背上包，暂时走不了也先站起来走两步。", L"Grab your bag if you can leave. If you can't, at least stand up and walk a little."},
-        {L"要是五点半还是中场，给自己安排个补给。", L"If half past five is still halftime, get yourself a little refuel."},
-        {L"今天的最后一版之后，愿聊天窗只剩一声「明天见」。", L"After the last revision, may the chat have nothing left but see you tomorrow."},
-        {L"晚一点回家也辛苦了，先在傍晚给自己留个喘气口。", L"It's tough heading home late. Give yourself room to breathe this evening."},
-        {L"周四辛苦啦，周五还没到，今晚的休息可以先到。", L"Good work this Thursday. Friday can wait. Tonight's rest can start first."},
-    }},
-};
-
-inline constexpr DayGreetings friday{
-    {{ // Opening
-        {L"周五啦，离周末又近了一丢丢！", L"It's Friday! The weekend's getting closer."},
-        {L"周五开心，今晚吃点想吃的吧！", L"Happy Friday! Have something you love tonight."},
-        {L"周末快到，{pet}先替你摇个尾巴！", L"Weekend soon! {pet}'s tail is already up."},
-        {L"周五到啦，先想想周末怎么放松。", L"Friday's here. What would feel restful this weekend?"},
-        {L"周五好呀，愿今天收工得刚刚好。", L"Happy Friday! Hope you wrap up right on time."},
-        {L"忙到周五了，给自己留点小快乐！", L"You made it to Friday. Save a little joy for you."},
-        {L"周末在前面招手，今天慢慢收尾。", L"The weekend's waving. Take your time wrapping up."},
-        {L"周五啦，给今天配一首喜欢的歌！", L"It's Friday! Put on a song you love."},
-        {L"这周快收工啦，愿周末有个好觉。", L"The week is winding down. Sleep well this weekend."},
-        {L"周五打卡，今天也为你的努力鼓掌！", L"It's Friday! A little applause for your week."},
-        {L"周五啦，{pet}的尾巴已经开始过周末了！", L"It's Friday! {pet}'s tail has started its weekend."},
-        {L"周五到，{pet}已经在想周末吃点啥啦！", L"It's Friday! {pet} is already planning weekend snacks."},
-        {L"周五收尾中，{pet}给你留了个软垫位！", L"Wrapping up Friday? {pet} saved you a soft cushion."},
-        {L"马上要周末休息啦，加油加油～", L"Weekend rest is almost here. You've got this!"},
-        {L"周五盖章！明天的闹钟可以休息啦。", L"Friday stamped and approved! Give the alarm tomorrow off."},
-        {L"今天的待办有一项很简单，开心等下班！", L"One easy thing on today's list? Look forward to clocking out!"},
-        {L"周末还没到，{pet}已经把睡衣找出来了。", L"The weekend's not here yet. {pet}'s already found the pajamas."},
-        {L"今天的风都像在说，快收工啦！", L"Even the wind sounds like it's saying, almost time to go home!"},
-        {L"今晚回家先把沙发坐暖，周末快乐！", L"Get home, get comfy on the couch, and enjoy your weekend!"},
-        {L"周五的好消息，明早可以慢慢醒。", L"The good news this Friday? A slow morning tomorrow."},
-        {L"离周末只差今天这一班啦，稳稳收尾！", L"One shift until the weekend. Finish at your own pace!"},
-        {L"周五啦，今晚想看的那集可以留给自己。", L"Friday! Save tonight for that episode you've been waiting for."},
-        {L"过了今天，早餐就能慢慢吃啦！", L"Get through today and take your time over breakfast tomorrow!"},
-        {L"这周走到最后一格啦，再走一步就休息。", L"Last square of the workweek. One more step and you can rest."},
-        {L"周末留俩空档吧，一个发呆，一个晒太阳。", L"Leave two spots open this weekend, one for daydreaming and one for sunshine."},
-        {L"周五到了，{pet}已经在工位上小声欢呼。", L"It's Friday and {pet}'s quietly cheering at the desk."},
-        {L"下班后把电脑合上，给喜欢的事留一晚上。", L"Close the laptop after work and spend the evening on something you love."},
-        {L"周五到！今晚回家换上最软的那双拖鞋。", L"Friday! Put on your softest slippers when you get home."},
-        {L"收工后去见想见的人，或见软软的枕头。", L"After work, go see someone you miss. A pillow counts."},
-        {L"周五啦，连回家的路都感觉短了一截。", L"It's Friday. Even the trip home feels a little shorter."},
-        {L"再忙一小会儿，周末就能理直气壮地赖床啦。", L"A little more work, then you can stay in bed without a second thought."},
-        {L"周五开心！明天的日程先给自己留个大空白。", L"Happy Friday! Leave a big blank spot in tomorrow's calendar."},
-        {L"{pet}给周五按个爪，周末通行！", L"{pet} paw-stamped Friday. Weekend access granted!"},
-        {L"早呀，周五这口气终于喘顺了～", L"Morning! Friday feels like a deep breath."},
-        {L"今早的通勤路上，连红灯都没那么气人。", L"Even the red lights feel less annoying this Friday."},
-        {L"工作周最后一关，愿你一路绿灯！", L"Last level of the workweek. Here's to all green lights!"},
-        {L"今日份小愿望：会议短一点，饭菜香一点。", L"Today's little wish: shorter meetings and a tastier lunch."},
-        {L"终于周五，开工前先在心里蹦一下！", L"Finally Friday! A little happy hop before we start."},
-        {L"周五不急着做超人，做个准时吃饭的人。", L"No superheroics this Friday. Just eat on time."},
-        {L"这一周攒下的哈欠，周末慢慢还。", L"Pay off this week's yawns one nap at a time."},
-        {L"周五的咖啡，喝出了放学铃的味道。", L"Friday coffee tastes a little like the last school bell."},
-        {L"今天适合清一清桌面，也清一清脑袋。", L"A good day to clear your desk and your head."},
-        {L"周末安排太多？可以只留一项：自在。", L"Too many weekend plans? Keep one: do what feels good."},
-        {L"周五到账！愿你今天少遇到几个「顺手帮一下」。", L"Friday is here! May there be fewer 'quick favors' today."},
-        {L"这周走得不容易，给自己买颗喜欢的糖吧。", L"It was a long week. Treat yourself to your favorite candy."},
-        {L"周五先许个愿：下班路上刚好赶上车。", L"A Friday wish: catch your ride home right on time."},
-        {L"有些事留到下周，也给今天留条回家路。", L"Give yourself a way home. Some things can wait till Monday."},
-        {L"一想到周末可以穿睡衣，工位上都暖和了。", L"Just thinking about weekend pajamas makes this desk cozier."},
-        {L"今天把难题拆小一点，周末把快乐放大一点。", L"Smaller tasks today, bigger joys this weekend."},
-        {L"本周最后一次问：咱今天能顺顺利利吗？", L"One last wish for the week: may today go smoothly."},
-        {L"{pet}替你看了一眼日历，真的是周五！", L"{pet} checked the calendar for you. It really is Friday!"},
-        {L"下班想吃什么？提前想好，回家少纠结一次。", L"Pick dinner now and save yourself one decision later."},
-        {L"这周打工辛苦啦，今天也记得给自己撑腰。", L"You've worked hard this week. Be on your own team today."},
-        {L"愿周五的消息提示音，响一次就够。", L"May each ping this Friday be the only one in its thread."},
-        {L"周五最喜欢的进度条，是离休息越来越近。", L"My favorite Friday progress bar? The one counting down to rest."},
-        {L"先把今天过顺，待会儿再去想哪家奶茶好喝。", L"Get through today, then comes the big bubble tea decision."},
-        {L"待办别全挤在周五呀，下周也有格子。", L"Easy there, to-do list. Next week has boxes too."},
-        {L"这周的疲惫先放桌角，给周五腾个位子。", L"Set the week's tiredness aside. Make a little room for Friday."},
-        {L"要是周五能掏出张免开会券就好了，喵。", L"I wish Fridays came with a no-meeting coupon. Meow."},
-        {L"工牌戴上，周末的好心情也别落下。", L"Badge on. Bring a little weekend cheer along too."},
-    }},
-    {{ // 13:05
-        {L"午休结束啦，先伸个懒腰，周五下午慢慢启动。", L"Nap time's over. Stretch first, then ease into Friday afternoon."},
-        {L"午睡结束，脸上的枕头印可以慢慢消。", L"Nap's over. The pillow marks can take their time."},
-        {L"刚醒先喝口水，工作和周末都会等你一下。", L"Have some water first. Work and the weekend can wait a second."},
-        {L"睁眼还是周五，{pet}又确认了一遍。", L"You woke up and it's still Friday. {pet} double-checked."},
-        {L"午休关机成功，下午请低速重启。", L"Lunch break shutdown complete. Restart slowly this afternoon."},
-        {L"午睡醒来先把椅子坐稳，再把待办翻开。", L"Up from your nap? Get comfy before you open the to-do list."},
-        {L"午觉没睡够？先挑一件最省脑子的活。", L"Nap too short? Start with the task that takes the least brainpower."},
-        {L"下午上线，睫毛上的困意可晚点打卡。", L"You're back online. Your sleepy eyelashes can clock in later."},
-        {L"睡意还趴在桌上，{pet}给它挪了个位。", L"Sleepiness is still on the desk. {pet} made room for it."},
-        {L"周五下午的第一项任务：找回自己的水杯。", L"First Friday afternoon task: locate your water bottle."},
-        {L"午休收好啦，下午分成几小块慢慢做。", L"Lunch break's done. Take the afternoon in small chunks."},
-        {L"醒了先别猛点鼠标，手也要热个身。", L"Go easy on the mouse. Your hands need a warm-up too."},
-        {L"没睡着也算休息，闭过眼就有加成。", L"Rest counts even if you didn't sleep. Eyes closed is a bonus."},
-        {L"下午还有点事，周末还有很多好吃的。", L"A few things left this afternoon. Lots of good food this weekend."},
-        {L"一点零五啦，困意慢慢退，周末慢慢来。", L"It's 1:05. Shake off the sleep and let the weekend come to you."},
-        {L"领一份小猫午后打气，趁热用，喵。", L"A little afternoon encouragement from the cat. Use it while it's warm."},
-        {L"剩下半天，先挑件能划掉的事试试。", L"Half a day left. Pick one thing you can cross off."},
-        {L"午睡醒来的第一分钟，允许自己只负责醒。", L"For the first minute after your nap, just focus on waking up."},
-        {L"周五下午开张啦，先从顺手的事情开始。", L"Friday afternoon is open for business. Start with something easy."},
-        {L"刚睁眼别急着拼，手一暖、脑子就跟上啦。", L"No rush after a nap. Warm up and your brain will catch up."},
-    }},
-    {{ // 17:30
-        {L"五点半啦，先存个档，看看能不能收工。", L"It's five-thirty. Save your work and see if you can wrap up."},
-        {L"能下班的话，把这周轻轻放在工位上吧。", L"If you can head home, gently leave this week at your desk."},
-        {L"手里还卡一点？留个备注，回来就能接上。", L"One loose end? Leave a note so it's easy to pick up later."},
-        {L"快收工啦……如果待办也同意的话。", L"Nearly quitting time… if the to-do list agrees."},
-        {L"五点半，{pet}已经在心里提好包了。", L"It's five-thirty. In {pet}'s head, the bag is already packed."},
-        {L"最后一封消息慢慢写，别把周末也抄送了。", L"Take your time with that last email. No need to CC the weekend."},
-        {L"如果还得忙一阵，先给晚饭留个位子。", L"If you've got more to do, leave some time for dinner first."},
-        {L"周末在门口探头，你收好手边这件就见它。", L"The weekend's peeking around the door. Meet it after this one thing."},
-        {L"五点半提醒：桌上那杯水，也该喝完啦。", L"Five-thirty reminder: finish that glass of water too."},
-        {L"能合电脑就合，暂时合不了也先松松肩。", L"Close the laptop if you can. If you can't, relax your shoulders."},
-        {L"你负责收尾，{pet}负责提前替你高兴。", L"You wrap up. {pet} will get excited for you in advance."},
-        {L"今晚还有事也记得起来走走，猫都不一直趴着。", L"Still working tonight? Get up and stretch. Even cats change spots."},
-        {L"下班前检查三样：存档、水杯、门卡。", L"Before you leave: save your work, grab your cup and badge."},
-        {L"五点半一到，外套好像在问：咱走吗？", L"At five-thirty, your coat starts asking if it's time to go."},
-        {L"手边能交接就放心交接，今晚留一点给自己。", L"Hand off what you can and save a little evening for yourself."},
-        {L"准点走是好事，晚一点也别空着肚子扛。", L"On time is lovely. If you're staying, have something to eat."},
-        {L"这个点想家里的猫了？它也在等你开饭呢。", L"Missing the cat at home? It's waiting for dinner too."},
-        {L"周五最后这段，做完一项就划一项，别揣回家。", L"Cross off what you can this Friday. Leave the list at your desk."},
-        {L"走之前给下周的自己留句提示，就到这儿啦。", L"Leave next-week-you a little note, then call it there."},
-        {L"真走得了吗？能走就冲，不能走先吃口饭～", L"Can we actually leave? If yes, go! If not, grab a bite."},
-    }},
-};
-
-inline constexpr DayGreetings saturday{
-    {{ // Opening
-        {L"周末还要加班啊～好辛苦，也要注意身体哦～", L"Working this weekend? That's tough. Take care of yourself."},
-        {L"周末开工辛苦啦，记得给午饭留点时间。", L"On the weekend shift? Make time for a proper lunch."},
-        {L"周末还在忙呀，{pet}陪你歇口气。", L"Busy this weekend? {pet} can take a breather with you."},
-        {L"如果今天要值班，{pet}送你一声加油喵。", L"On duty today? Here's a little meow to cheer you on."},
-        {L"周末的小提醒，忙得再起劲也要喝水呀。", L"A weekend reminder to sip some water when you're busy."},
-        {L"周末好呀，今天的节奏可以松一点。", L"Happy weekend! Take things a little slower today."},
-        {L"周末来啦，{pet}先伸个大懒腰！", L"It's the weekend! {pet} is having a big stretch."},
-        {L"周末给自己留点空儿，发会儿呆也好。", L"Leave a little space this weekend to let your mind wander."},
-        {L"周末好，愿你喝到刚刚好的热茶。", L"Happy weekend! May your tea be just the right warmth."},
-        {L"周末到了，今天也有喜欢的东西等你。", L"It's the weekend! Something you love is waiting for you."},
-        {L"周末的{pet}，把一小片好心情递给你。", L"A little weekend cheer from {pet}."},
-        {L"周末见到你啦，{pet}给你打个软乎乎的招呼。", L"Good to see you this weekend! A soft little hello."},
-        {L"周末快乐，愿今天有口好吃的、有个好觉。", L"Happy weekend! Here's to good food and a good sleep."},
-        {L"周六早呀，想赖会儿床的话，{pet}给你守五分钟。", L"Saturday morning! {pet} will guard five more minutes in bed."},
-        {L"今天也要开工呀？辛苦啦，先吃口热乎的。", L"Working today? That's rough. Start with something warm to eat."},
-        {L"周六的闹钟一响，连猫都替你皱了下眉。", L"Even the cat frowned when the Saturday alarm rang."},
-        {L"不上班的话，今天的被窝可以继续续杯。", L"Off today? Your blanket has free refills."},
-        {L"周六先选个好心情，其他的慢慢选。", L"Pick something to feel good about this Saturday. The rest can wait."},
-        {L"值班路上也留意一下，今天有没有好看的云。", L"On your way to a shift? Look for a nice cloud."},
-        {L"周六嘛，能穿软衣服的时候就穿软衣服。", L"It's Saturday. Wear something soft whenever you can."},
-        {L"昨天盼周末，今天记得真给自己一点周末。", L"You waited for the weekend. Give yourself a bit of it today."},
-        {L"工位没放假，喝水休息还是照常安排喵。", L"The desk may be working. Water and breaks are still on the schedule."},
-        {L"周六要忙也行，忙前先给肚子打个招呼。", L"Busy Saturday? Check in with your stomach before you start."},
-        {L"今天不妨走慢几步，就当把周六多过一会儿。", L"Walk a little slower and make Saturday last a little longer."},
-        {L"周六第一问，今天有什么想吃的？", L"Saturday's first question: what sounds good to eat today?"},
-        {L"周末拎着小点心来了，你也给自己留一口。", L"The weekend brought snacks. Save one for yourself."},
-        {L"周六也见到你啦，{pet}悄悄把窗边的位置留给你。", L"Hello, Saturday! {pet} saved you a spot by the window."},
-        {L"休息和办事可以轮着来，谁也不要挤掉谁。", L"Alternate errands and rest. Make room for both."},
-        {L"今天如果得赶进度，鞋带系松松，节奏放稳稳。", L"If you're on a deadline, stay comfy and find a steady pace."},
-        {L"周六醒来先看看天，消息晚两分钟也可以。", L"Look at the sky first this Saturday. Messages can wait two minutes."},
-        {L"临时被叫来忙？先把眉头放下来，慢慢弄。", L"Called in at the last minute? Breathe and take it one thing at a time."},
-        {L"有事做事，没事就跟沙发好好相处。", L"Do what needs doing. Then spend some quality time with the couch."},
-        {L"周六辛苦一下也要软着陆，给自己安排个小奖励。", L"A tough Saturday deserves a soft landing. Plan a small treat."},
-        {L"该晒太阳的衣服去晒太阳，你也去晒两分钟。", L"Put the laundry in the sun and join it for a minute."},
-        {L"周六是个能把早餐叫早午饭的好日子。", L"Saturday is a fine day to call breakfast brunch."},
-        {L"今天不必赶在谁前面，把自己的事情过顺就行。", L"You don't have to race anyone today. Find your own pace."},
-        {L"还在值班的你，{pet}给你递个看不见的热手宝。", L"On call today? {pet} hands you an invisible hand warmer."},
-        {L"周六的待办只留必做的，其他的让它们排会儿队。", L"Keep the must-dos this Saturday. Let the rest wait their turn."},
-        {L"周六好！先把脑袋从工作周里晃出来一点。", L"Happy Saturday! Give your brain a little shake out of work mode."},
-        {L"能歇的话歇个痛快，得忙的话也别忘喘气。", L"If you can rest, enjoy it. If you have to work, take a breather."},
-        {L"今天的快乐可以很小，小到一筷子喜欢的菜。", L"Today's joy can be as small as one bite of your favorite dish."},
-        {L"周六工位打卡辛苦啦，愿今天少等几轮回复。", L"Thanks for showing up on Saturday. May replies come quickly."},
-        {L"不必把周末过得很厉害，过得舒服就挺厉害。", L"Your weekend doesn't have to be impressive. Comfortable is plenty."},
-        {L"周六如果下雨，就把雨声当免费背景音乐。", L"If it rains this Saturday, you've got a free soundtrack."},
-        {L"今天谁要是问忙不忙，就说忙着给自己充电。", L"If anyone asks whether you're busy, say you're busy getting recharged."},
-        {L"周六先把鞋换舒服一点，去哪儿都轻松些。", L"Put on comfy shoes. Anywhere you go will feel a little easier."},
-        {L"如果还有活没做完，先给自己划个吃饭时间。", L"Still have work left? Block out a mealtime first."},
-        {L"周六到了，喜欢的那家早餐店也在等你。", L"Saturday's here. Your favorite breakfast place is waiting."},
-        {L"醒来看见{pet}，算收到一枚周六的爪印。", L"If you woke up to {pet}, count it as a Saturday paw stamp."},
-        {L"今天的脑子能省电就省电，不用一直满格运转。", L"Let your brain use low-power mode today whenever it can."},
-        {L"周六的小奢侈，是慢慢把一杯好喝的喝完。", L"A little Saturday luxury: finish a good drink slowly."},
-        {L"不管今天去哪儿，出门前都给自己一个笑。", L"Wherever you're going, give yourself a smile on the way out."},
-        {L"别把今天排成工作日二号，给自己点自由时间。", L"Don't turn Saturday into an extra weekday. Leave yourself some free time."},
-        {L"若还有一段硬仗，先把手边这口饭吃软乎。", L"If a tough stretch is ahead, have a comforting meal first."},
-        {L"周六是个好借口，没事就出门走一小圈。", L"Saturday's a good excuse to wander around the block."},
-        {L"今天的充电口在这里：水、饭、再坐一会儿。", L"Here's today's charger: water, food, and a little time to sit."},
-        {L"要给周六打个卡的话，就打在甜点店门口吧。", L"If Saturday needs a check-in, make it outside a bakery."},
-        {L"周末见面先不聊进度，聊聊你今天吃得香不香。", L"No progress reports yet. Tell me if you ate something good today."},
-        {L"周六不用一下子变得有精神，慢慢暖机就好。", L"You don't have to perk up all at once. Warm up slowly."},
-        {L"周六顺利，愿你今天关掉几个不必点开的窗口。", L"Have a smooth Saturday. Close a few tabs you don't really need."},
-    }},
-    {{ // 13:05
-        {L"周六午觉醒来，可以先坐着发会儿呆。", L"After your Saturday nap, sit and daydream a little."},
-        {L"下午还在工位？先喝水，再把任务翻到下一页。", L"Still at your desk this afternoon? Drink some water before the next task."},
-        {L"睡着了就好，没睡着也算把脑子放了会儿假。", L"Sleep is great. Even a quiet pause gives your brain a break."},
-        {L"周六下午的脑袋刚开机，第一件事可以小一点。", L"Your Saturday brain just booted up. Start small."},
-        {L"一点零五播报，{pet}的懒腰还没伸完呢。", L"1:05 check-in: {pet} hasn't finished stretching yet."},
-        {L"还想睡也正常，谁规定午休要醒得像打了鸡血。", L"Still sleepy? No one said a lunch break had to make you bounce off the walls."},
-        {L"午睡够不够，先别追问自己，找口水喝。", L"Don't quiz yourself on how well you napped. Get some water first."},
-        {L"下午能歇就接着歇，得回工位就先活动活动手。", L"Keep resting if you can. If you're going back to work, warm up your hands first."},
-        {L"刚醒先挺一挺背，你的椅子已经等热乎啦。", L"Sit up and stretch. Your chair is already warmed up."},
-        {L"午后啦，太阳还在，忙完可以去沾一点。", L"There's still sun to catch after you finish up."},
-        {L"周六午后事情不少？从最顺手的一件开始喵。", L"Busy Saturday afternoon? Start with the easiest thing. Meow."},
-        {L"给周六下午留杯茶，也留几分钟不看屏幕。", L"Save your Saturday afternoon a cup of tea and a few screen-free minutes."},
-        {L"午休结束，午饭后的那点满足感可以继续带着。", L"Lunch break's over. Hang on to that nice post-lunch feeling."},
-        {L"值班别急着一口气顶到晚饭，先走两步。", L"On duty? Don't push straight through to dinner. Walk a little."},
-        {L"还没吃午饭吗？等手边能停下，先把饭补上。", L"Haven't had lunch? As soon as you can pause, go eat."},
-        {L"午休醒醒神，也把下午的步子放缓点。", L"Wake up gently and slow the afternoon down a little."},
-        {L"午休回来先理一下桌面，乱糟糟也不用急。", L"Ease out of your break by tidying a little. The mess can wait."},
-        {L"午觉借给了工作？那就先给自己借两分钟安静。", L"Did work borrow your nap? Borrow back two quiet minutes."},
-        {L"周六下午，{pet}先帮你把困意撸平一点。", L"Saturday afternoon! {pet} smooths down the sleepiness a little."},
-        {L"上午那一段过去啦，下午给自己留个喜欢的小盼头。", L"The morning's done. Give yourself something nice to look forward to."},
-    }},
-    {{ // 17:30
-        {L"五点半，周六忙到这会儿辛苦啦，能收尾就收尾。", L"It's five-thirty. If you've worked this far into Saturday, wrap up if you can."},
-        {L"周六傍晚也想听下班铃呀，哪怕是心里那声。", L"Even on Saturday, it'd be nice to hear a quitting bell, if only in your head."},
-        {L"今天的工作先存好，晚饭也该上场了。", L"Save today's work. Dinner can take the stage now."},
-        {L"如果还不能走，先站起来晃一圈再坐回去。", L"Can't head out yet? Stand up and take a little walk before sitting back down."},
-        {L"五点半了，外面开始换晚上的颜色啦。", L"It's five-thirty. The sky is changing into its evening colors."},
-        {L"今天休息够了吗？傍晚还可以再留会儿空。", L"Did you get enough rest today? Leave yourself a quiet evening too."},
-        {L"周六晚上的好吃的，在等你把最后这段忙完。", L"Something tasty is waiting at the end of your Saturday shift."},
-        {L"忙完这点真能走嘛？{pet}先陪你看看进度。", L"Can you actually leave after this? {pet} will check the progress with you."},
-        {L"没下班也别饿着，晚饭可以先安排上。", L"Still working? Don't go hungry. Make a dinner plan now."},
-        {L"五点半收工候选人：你。希望审批通过！", L"Five-thirty candidate to clock out: you. Fingers crossed!"},
-        {L"周六晚上留给一顿喜欢的饭，也留给不回消息的几分钟。", L"Save tonight for a meal you love and a few minutes without messages."},
-        {L"今晚愉快，哪怕只有回家路上一首歌那么长。", L"Have a nice evening, even if it's just one song on the way home."},
-        {L"还得待一阵呀？给脚趾和肩膀都放个小假。", L"Staying longer? Let your toes and shoulders have a little break."},
-        {L"如果已经收工，{pet}给你鼓掌，声音很小很小。", L"Already off? {pet} is giving you a very tiny round of applause."},
-        {L"周六傍晚的重点：手边存档，肚子别空。", L"Saturday evening priorities: save your work and put some food in your stomach."},
-        {L"想留到明天的事，先写两行留给明天就好。", L"Something for tomorrow? Write two lines so tomorrow knows where to start."},
-        {L"五点半了，愿你今天有个明确的结束时间。", L"It's five-thirty. I hope today has a clear finish line."},
-        {L"想吃口热乎的就去吃，{pet}可以帮你看一会儿桌子。", L"Go get something warm. {pet} can watch the desk for a bit."},
-        {L"这一天能做到这里，肩膀已经值得松一松。", L"You made it this far. Your shoulders deserve to unwind."},
-        {L"忙到这会儿的你抱抱，回去晚一点也给自己亮盏灯。", L"A hug if you're still busy. Turn on a warm light when you get home."},
-    }},
-};
-
-inline constexpr DayGreetings sunday{
-    {{ // Opening
-        {L"周末还要加班啊～好辛苦，也要注意身体哦～", L"Working this weekend? That's tough. Take care of yourself."},
-        {L"周末开工辛苦啦，记得给午饭留点时间。", L"On the weekend shift? Make time for a proper lunch."},
-        {L"周末还在忙呀，{pet}陪你歇口气。", L"Busy this weekend? {pet} can take a breather with you."},
-        {L"如果今天要值班，{pet}送你一声加油喵。", L"On duty today? Here's a little meow to cheer you on."},
-        {L"周末的小提醒，忙得再起劲也要喝水呀。", L"A weekend reminder to sip some water when you're busy."},
-        {L"周末好呀，今天的节奏可以松一点。", L"Happy weekend! Take things a little slower today."},
-        {L"周末来啦，{pet}先伸个大懒腰！", L"It's the weekend! {pet} is having a big stretch."},
-        {L"周末给自己留点空儿，发会儿呆也好。", L"Leave a little space this weekend to let your mind wander."},
-        {L"周末好，愿你喝到刚刚好的热茶。", L"Happy weekend! May your tea be just the right warmth."},
-        {L"周末到了，今天也有喜欢的东西等你。", L"It's the weekend! Something you love is waiting for you."},
-        {L"周末的{pet}，把一小片好心情递给你。", L"A little weekend cheer from {pet}."},
-        {L"周末见到你啦，{pet}给你打个软乎乎的招呼。", L"Good to see you this weekend! A soft little hello."},
-        {L"周末快乐，愿今天有口好吃的、有个好觉。", L"Happy weekend! Here's to good food and a good sleep."},
-        {L"周日好呀，慢慢醒，今天给周末留个软乎乎的尾巴。", L"Happy Sunday. Wake up slowly and give the weekend a soft landing."},
-        {L"今天要值班的话，先把热乎饭安排上。", L"If you're on duty today, put a hot meal on the schedule."},
-        {L"周日的第一口水，比第一条工作消息重要。", L"Your first sip of water matters more than your first work message this Sunday."},
-        {L"周日不忙的话，找个能看到太阳的位置发会儿呆。", L"If Sunday is quiet, find a sunny spot and let your mind wander."},
-        {L"周日还开工，{pet}给你的椅子留了个靠垫。", L"Working on Sunday? {pet} saved a cushion for your chair."},
-        {L"周日可以把日程写松一点，留个空格画小猫。", L"Keep Sunday lightly scheduled. Leave a square to doodle a cat."},
-        {L"开工前先伸伸胳膊，周日也值得舒服地坐下。", L"Stretch your arms before starting. You deserve a comfortable seat on Sunday too."},
-        {L"周日的快乐可以很小，一只橘子就能开张。", L"Sunday joy can start small. One tangerine will do."},
-        {L"要是今天有空，就把昨天没晒够的太阳补回来。", L"If you have a moment, catch up on the sunshine you missed yesterday."},
-        {L"周日忙碌版也要留个休息键，{pet}提醒你按一下。", L"Even busy Sunday comes with a pause button. {pet} says to use it."},
-        {L"周日来了，今天允许早餐和午饭商量着合班。", L"It's Sunday. Breakfast and lunch can merge shifts today."},
-        {L"周日早点吃到的一口热饭，算今天的小奖品。", L"An early bite of hot food counts as a little Sunday prize."},
-        {L"周日想再睡会儿，{pet}已经把爪子收起来啦。", L"Want a little more Sunday sleep? {pet} has tucked its paws away."},
-        {L"今天有活就分开做，周日也可以按自己的节拍走。", L"Break up any work you have today. Sunday can go at your pace."},
-        {L"周日开机成功，先给自己划一段离开屏幕的时间。", L"Sunday has booted up. Set aside a little time away from the screen."},
-        {L"窗帘拉开一点，给周日一点自然光。", L"Crack the curtains and let Sunday have some daylight."},
-        {L"周日不赶进度的话，挑一件纯粹喜欢的事情做。", L"If you aren't on a deadline, pick one thing you truly enjoy doing."},
-        {L"愿今天的工作消息都短一点，休息时间都整块一点。", L"May today's work messages be short and your breaks come in proper blocks."},
-        {L"剩下的周末有多长？够慢慢泡一次茶就挺好。", L"How much weekend is left? Enough to brew a cup of tea slowly is plenty."},
-        {L"周日也辛苦啦。今天可以给自己一个随时停一停的许可。", L"Sunday effort counts. Give yourself permission to pause whenever you need it."},
-        {L"周日想收拾房间？先收拾出一个自己想坐的角落。", L"Tidying up on Sunday? Start with a corner you'd like to sit in."},
-        {L"周日的待办可以写一项「留点劲儿给自己」。", L"Put one thing on Sunday's list. Save some energy for yourself."},
-        {L"要去上班也记得带件舒服的衣服，今天的自己要好好对待。", L"If you're heading to work, dress comfortably. Take good care of yourself today."},
-        {L"周日快乐呀，{pet}带来一个可以随时使用的伸懒腰。", L"Happy Sunday! {pet} brought you a stretch to use whenever you like."},
-        {L"周日的一段散步，和工作表里的完成打钩一样算数。", L"A Sunday walk counts just as much as a check mark on your work list."},
-        {L"今天哪怕只放空十分钟，也是实打实的周末。", L"Even ten minutes of doing nothing is a real bit of weekend."},
-        {L"要是周日的活都排上了，记得也把饭点排进去。", L"If Sunday's jobs are all scheduled, schedule your meals too."},
-        {L"今天对自己好一点，周日不用把电全用完。", L"Be kind to yourself today. You needn't drain the whole battery on Sunday."},
-        {L"周日了，沙发留给你，{pet}可以陪在边上。", L"It's Sunday. The couch is yours, and {pet} can sit beside you."},
-        {L"周日早一点放下手机，心情就多一会儿伸展。", L"Put your phone down for a bit and give your Sunday mood some room to stretch."},
-        {L"今天有空就去看看树，没空也可以抬头看一眼窗外。", L"See a tree if you've got time. A glance out the window will do on a busy day."},
-        {L"周日别把一天排得太紧，鞋带还得留个松紧呢。", L"Leave Sunday a little wiggle room. Even shoelaces need some give."},
-        {L"周日问候送到了，{pet}还附带一声小小的喵。", L"Your Sunday hello is here, with a tiny meow from {pet}."},
-        {L"今天办事可以挑人少的时候，休息却随时都可以。", L"You can wait for the crowds to thin before doing errands. You can rest whenever."},
-        {L"周日这页不用提前翻到下周，慢慢看就好。", L"Take your time on Sunday's page. Next week can wait its turn."},
-        {L"周日还在处理事情的你，有资格给自己加一个午休。", L"If you're handling things on Sunday, you're entitled to a proper lunch break."},
-        {L"今天想吃什么就认真想一想，周日也有自己的菜单。", L"Give some real thought to what you want to eat. Sunday gets its own menu."},
-        {L"周日的风要是舒服，出去走个来回就很好。", L"If the breeze feels good, a short walk is a fine Sunday plan."},
-        {L"想睡就补补觉，想忙就中间歇一歇，周日好呀。", L"Catch up on sleep or take a break between tasks. Happy Sunday either way."},
-        {L"周日花一点时间做没用却喜欢的事，挺值的。", L"Spending a little Sunday time on something pointless you love is well worth it."},
-        {L"周日出去买饭的时候，顺便给自己买朵喜欢的花吧。", L"When you go out for food this Sunday, you could pick up a flower you like."},
-        {L"要是今天的工作有点重，就只扛到下一次休息。", L"If work feels heavy today, focus on making it to the next break."},
-        {L"周日的慢节奏可以从系鞋带开始，不急嘛。", L"A slower Sunday can start with tying your shoes. No rush."},
-        {L"今天做了一个喜欢的早餐，也算一件干得漂亮的事。", L"Making a breakfast you love is already a Sunday job well done."},
-        {L"周日记得让耳朵也歇一歇，给自己一点安静。", L"Give your ears a Sunday break too. A little quiet feels good."},
-        {L"上周的努力已经交卷，今天先把自己照顾好。", L"You've turned in last week's work. Look after yourself today."},
-        {L"周日如果有人陪你吃饭真好，一个人也可以吃得丰盛。", L"Sunday company is lovely. A good meal for one can be lovely too."},
-    }},
-    {{ // 13:05
-        {L"周日午后到啦，睡醒伸个懒腰，床可以再赖一分钟。", L"Sunday afternoon is here. Stretch and stay in bed another minute if you can."},
-        {L"午睡醒了？周日的下午还够晒一会儿太阳。", L"Waking up from a nap? There's still Sunday afternoon sunshine to catch."},
-        {L"周日上下午连班的你，记得给自己留口午饭。", L"If you're working both halves of Sunday, save time to eat lunch."},
-        {L"下午要是还有活，先喝口水再接上上午的进度。", L"If you've got work this afternoon, have a drink before picking up where you left off."},
-        {L"周日的午觉够长就满足，够短也算给脑袋歇了歇。", L"A long Sunday nap is lovely. A short one still gives your head a rest."},
-        {L"周日午后，{pet}翻个面晒太阳，你也可以换个舒服姿势。", L"Sunday afternoon. {pet} is turning over in the sun, and you can get more comfortable too."},
-        {L"忙到午后辛苦了，哪怕饭后只坐五分钟也可以。", L"You've been busy into the afternoon. Even sitting for five minutes after lunch helps."},
-        {L"周日的下午场先从一件想做的小事开张吧。", L"Open Sunday afternoon with one small thing you'd like to do."},
-        {L"午睡的尾巴还在身上挂着？让它多挂一会儿。", L"Still wearing the tail end of your nap? Let it hang around a little longer."},
-        {L"醒了就先认领桌上的那杯水，别急着认领所有事。", L"Now you're awake, claim that glass of water before claiming every task."},
-        {L"下午轮到周日慢悠悠地走，谁也不用替它赶路。", L"It's Sunday's turn to stroll through the afternoon. No need to hurry it along."},
-        {L"午饭如果吃得匆忙，下午给自己加份喜欢的小点心。", L"If lunch was rushed, have a little snack you like this afternoon."},
-        {L"周日值班的话，下午记得挑个空当走两步。", L"On Sunday duty? Find a moment to get up and walk this afternoon."},
-        {L"午休起来的第一件事，可以是把窗打开一点。", L"Your first thing after a nap can be opening the window a crack."},
-        {L"下午还有时间，没处理完的事先分成小份。", L"There's still time this afternoon. Break unfinished tasks into small pieces."},
-        {L"周日午后最适合发一会儿呆，{pet}已经坐好了。", L"Sunday afternoon is perfect for a daydream. {pet} is already settled."},
-        {L"午休结束也别慌，把下午的一小块先留给自己。", L"No rush when lunch break ends. Keep one little bit of the afternoon for yourself."},
-        {L"周日午后请签收一点好天气，阴天也能慢慢喝茶。", L"Take a little good weather this Sunday afternoon. Cloudy skies are fine for slow tea."},
-        {L"睡醒还有点迷糊的话，周日的下午允许慢动作。", L"Still groggy? Sunday afternoon is happy to move in slow motion."},
-        {L"午后先想想今天晚饭吃什么，给周日留个好味道。", L"Think about what you'd like for dinner and give Sunday a tasty finish."},
-    }},
-    {{ // 17:30
-        {L"周日五点半，今天的活能收就收，晚饭值得早点吃。", L"It's half past five on Sunday. Wrap up what you can and get yourself dinner early."},
-        {L"明天的闹钟晚点再设，先把周日的晚饭吃好。", L"Set tomorrow's alarm later. Have a good Sunday dinner first."},
-        {L"周日还在岗位上辛苦了，{pet}给你留了一声下班喵。", L"Still on shift this Sunday? {pet} saved you a clocking-off meow."},
-        {L"晚上啦，手边的事收一收，把明天要用的东西简单放好。", L"It's evening. Wrap up a little and put tomorrow's things where you can find them."},
-        {L"周日傍晚的第一件事，可以是去把喜欢的灯打开。", L"Your first Sunday evening task can be turning on a lamp you love."},
-        {L"今天还没忙完的话，先把明天的焦虑请到明天。", L"If you're still working, let tomorrow's worries wait until tomorrow."},
-        {L"傍晚到了，{pet}希望你今天有空安安静静吃一顿饭。", L"The evening's here. {pet} hopes you get a quiet meal today."},
-        {L"周日的好觉正在等你，事情做得差不多就可以回去啦。", L"A good Sunday sleep is waiting. Head home when you've wrapped up enough."},
-        {L"五点半啦，周日的加班也记得留个结束时间。", L"Half past five. Even Sunday overtime deserves a finish time."},
-        {L"把今天的事存好，也把手机放远一点吃晚饭。", L"Save today's work, then set your phone aside for dinner."},
-        {L"周日晚些时候不用忙着变成周一，睡前还能看点喜欢的。", L"Sunday evening doesn't need to rush into Monday. Enjoy something you like before bed."},
-        {L"傍晚啦，要是今天没怎么歇到，给今晚留段实在的空闲。", L"It's evening. If rest was in short supply today, keep some real free time tonight."},
-        {L"五点半之后，有空就看看天色，再决定下一件事。", L"After half past five, take a look at the sky before deciding what's next."},
-        {L"周日傍晚的待办可以到此为止，剩下那行用来写「休息」。", L"Sunday evening's list can end here. Use the last line for rest."},
-        {L"愿今天在忙的人都能顺顺利利交班，回去吃口热乎的。", L"May everyone busy today hand over smoothly and head home to something warm."},
-        {L"周日的晚饭桌给自己留个位，工作群消息先别上桌。", L"Save yourself a seat at Sunday dinner. Work chats can stay off the table."},
-        {L"今天做了不少，连周日都认真过了，回去就好好休息。", L"You did a lot and showed up for Sunday too. Get some proper rest when you're home."},
-        {L"傍晚还有点周末时间，{pet}建议用来散会儿步或抱抱靠垫。", L"There's still a little weekend left. {pet} suggests a walk or a cushion to hug."},
-        {L"愿周日晚上的最后一个提醒，是「该去睡啦」。", L"May Sunday's last reminder be a gentle nudge to go to bed."},
-        {L"周日辛苦啦，明天的事情明天见，今天先跟自己说声晚安。", L"Good work this Sunday. Tomorrow's things can wait. Say goodnight to yourself first."},
-    }},
-};
 inline constexpr std::size_t specialTimedLineCount = 100;
+inline constexpr std::size_t kWeeklyRawSize = 119867;
+inline constexpr const char* kWeeklyLzssB64[] = {
+  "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"
+};
 
-// 19:30 — 加班辛苦关怀 & 晚餐餐补资格提醒（加班到 19:30 获得资格，月底统一发）
-inline constexpr std::array<Line, specialTimedLineCount> overtimeGreetings{{
-    {L"七点半啦，今天加班辛苦了，先松松肩膀喘口气。", L"It's 7:30. Tough overtime today—drop your shoulders and take a breather."},
-    {L"坚持到七点半啦，今晚的晚餐餐补资格稳稳攒下，月底一起发！", L"Made it to 7:30! Tonight's dinner subsidy eligibility is locked in for month-end."},
-    {L"七点半一到，晚餐餐补资格先记上一笔，人也该吃口热乎饭啦。", L"7:30 is here—dinner subsidy logged for month-end. Now go get something warm to eat."},
-    {L"天早就黑透啦，手边的活能收就收，{pet}陪你早点回家。", L"It's dark out already. Wrap up what you can—{pet} is ready to head home with you."},
-    {L"加班到七点半辛苦啦，别空着肚子硬扛，先垫一口再忙。", L"Working past 7:30 is rough. Don't run on empty—grab a bite first."},
-    {L"七点半打卡达标！晚餐餐补资格到手，月底统一发的时候更香。", L"7:30 milestone reached! Dinner subsidy qualified—it'll feel extra nice at month-end."},
-    {L"眼睛盯屏幕一天啦，七点半先看看远处歇两分钟。", L"Your eyes have been on the screen all day. Look away for two minutes at 7:30."},
-    {L"{pet}替你数了数，今晚餐补资格已经攒进月底小金库啦。", L"{pet} kept count—tonight's dinner subsidy is tucked into your month-end stash."},
-    {L"七点半还在工位上呀，你已经很厉害了，记得给自己倒杯温水。", L"Still at your desk at 7:30? You're doing great—pour yourself some warm water."},
-    {L"加班辛苦啦，能留给明天的事别全挤在今晚，身体要紧。", L"Hard overtime today. Let tomorrow handle tomorrow's share—take care of yourself."},
-    {L"七点半啦，拿到晚餐餐补资格只是顺带，别把人累坏才是正经事。", L"It's 7:30. Qualifying for the dinner subsidy is a perk; not burning out is the priority."},
-    {L"晚上七点半，{pet}把键盘先按住：站起来活动两分钟再继续！", L"7:30 PM—{pet} is holding the keyboard hostage until you stand up and stretch."},
-    {L"今天已经跑赢大半天啦，七点半后节奏放慢一点没关系。", L"You've already conquered most of the day. It's okay to slow down after 7:30."},
-    {L"七点半准时提醒：晚餐餐补资格记账成功，月底统一结算哦。", L"7:30 reminder: dinner subsidy eligibility recorded for month-end payout."},
-    {L"加到这个点真不容易，晚饭别凑合，吃点自己喜欢的吧。", L"Staying this late isn't easy. Don't settle for a sad dinner—eat something you like."},
-    {L"七点半啦，脖子转两圈、手腕甩一甩，别跟椅子长在一起。", L"7:30! Roll your neck and shake out your wrists—don't fuse with your chair."},
-    {L"加班到七点半，给月底的餐补账单又添了一笔小安慰。", L"Overtime past 7:30 adds one more little cushion to the month-end meal payout."},
-    {L"窗外路灯都亮好久啦，{pet}在这儿陪你把最后一点收完。", L"The streetlights have been on for ages. {pet} will sit with you through the last stretch."},
-    {L"七点半啦，要是卡壳了先去接杯水，回来灵感说不定就到了。", L"It's 7:30. If you're stuck, go refill your cup—the answer might meet you on the way back."},
-    {L"忙了一整天辛苦啦，今晚的餐补资格归你，早点收工也归你。", L"What a long day. Tonight's meal subsidy credit is yours—and an early wrap-up should be too."},
-    {L"七点半一过，记得把重要文件先存个档，安全感拉满。", L"Past 7:30—hit save on your work right now for maximum peace of mind."},
-    {L"加班的晚饭不能省，餐补月底统一发，肚子可是现在就饿啦。", L"Don't skip overtime dinner—the subsidy comes at month-end, but your stomach is hungry now."},
-    {L"七点半啦，{pet}悄悄给你递一杯不存在的热奶茶，辛苦辛苦！", L"7:30! {pet} slides you an imaginary hot milk tea. Thanks for pushing through."},
-    {L"晚上七点半，看看待办还剩几条，能砍掉两条今晚就能早睡。", L"7:30 PM. Check your list—cutting two items tonight buys you extra sleep."},
-    {L"又陪工位熬到七点半啦，月底发餐补的时候记得买顿好的犒劳自己。", L"Another 7:30 evening at the desk. When month-end meal pay hits, treat yourself well."},
-    {L"七点半提醒：别一直低头看屏，抬头眨眨眼，润一润干眼睛。", L"7:30 check-in: look up, blink a few times, and give those dry eyes a break."},
-    {L"加班很累吧，{pet}趴在桌角给你按按虚拟小肩膀。", L"Overtime draining you? {pet} is giving you tiny imaginary shoulder kneads from the desk."},
-    {L"七点半到了，餐补资格已稳稳落袋，接下来只管顾好自己。", L"7:30 is here—meal subsidy eligibility is safely in the bag. Look after yourself now."},
-    {L"这会儿还没走的话，记得跟家里或朋友报个平安，别让他们惦记。", L"Still here at 7:30? Send a quick text home so nobody worries."},
-    {L"七点半啦，晚上的效率靠的不是硬顶，是歇五分钟再冲。", L"It's 7:30. Evening focus doesn't come from grinding harder—it comes from a five-minute pause."},
-    {L"加班满七点半，月底餐补又多一份，但{pet}还是更盼你早点下班。", L"Past 7:30 means another meal credit at month-end, though {pet} still roots for you going home."},
-    {L"七点半了，桌面上的水杯空了吗？去茶水间溜达一圈顺便醒醒神。", L"7:30—is your cup empty? Stroll to the pantry and wake your legs up."},
-    {L"辛苦打工人，七点半后别再接临时加塞啦，先把自己的收个尾。", L"Hardworking hero, try not to take new detours after 7:30—wrap up your own stuff first."},
-    {L"晚上七点半，胃可经不起连轴转，先去吃口热饭再说。", L"7:30 PM. Your stomach isn't built for non-stop shifts—go eat something warm."},
-    {L"七点半啦，今天这份晚餐餐补资格算是你用专注换来的勋章。", L"7:30! Tonight's dinner subsidy credit is a small badge earned by your focus."},
-    {L"灯还亮着，猫还陪着，但咱们争取别在工位待太晚呀。", L"The lamp is on and the cat is here, yet let's still try not to stay too late."},
-    {L"七点半一到，先伸个大大的懒腰，把下午的紧绷全抖掉。", L"7:30 sharp—do a big stretch and shake off the afternoon tension."},
-    {L"今天加班到七点半已经超额努力啦，剩下的量力而行就好。", L"Working till 7:30 is already above and beyond. Pace yourself on whatever's left."},
-    {L"月底餐补账本又多一行！七点半辛苦啦，记得吃点有油水的。", L"Another line in the month-end meal ledger! Good job making it to 7:30—eat a real meal."},
-    {L"七点半啦，敲了一天键盘的手指也累了，停十秒搓搓手心吧。", L"7:30. Your typing fingers are tired too—pause ten seconds and warm your hands."},
-    {L"外面晚风吹着挺舒服的，做完手头这一段就收拾东西撤吧！", L"The evening breeze feels nice outside. Finish this piece and pack up!"},
-    {L"七点半啦，{pet}把今晚的晚餐餐补资格用小本本记好，月底一起领。", L"7:30! {pet} jotted down tonight's dinner subsidy credit in its notebook for month-end."},
-    {L"加到这个点脑子容易打结，实在想不通就写句备注，明早一秒通。", L"Brains knot up this late. If it won't budge, leave a note—morning-you will solve it fast."},
-    {L"七点半问候到：今天很拼了，今晚回家一定要早点躺平。", L"7:30 hello: you pushed hard today—get horizontal early once you're home."},
-    {L"加班到七点半，餐补资格稳了，别忘了给自己买瓶喜欢的饮料。", L"7:30 overtime reached—meal credit secured. Grab a drink you actually enjoy too."},
-    {L"七点半啦，腰往椅背靠一靠，别不知不觉越坐越驼哦。", L"It's 7:30. Lean back into your chair before your posture turns into a shrimp."},
-    {L"辛苦啦，天黑后的每一分钟都很金贵，能早十分钟下班都是赚的。", L"You're working hard. Every minute after dark counts—leaving even ten minutes earlier is a win."},
-    {L"七点半已过，晚餐餐补资格+1（月底统一发），今晚先对自己好一点。", L"Past 7:30: dinner subsidy credit +1 (paid at month-end). Be kind to yourself tonight."},
-    {L"{pet}看了眼表，七点半啦，问问肚子是不是已经开始抗议了？", L"{pet} checked the clock—7:30. Isn't your stomach filing a complaint by now?"},
-    {L"晚上七点半，还在死磕难题的你真的很酷，但也要记得歇息。", L"7:30 PM. Still wrestling a tough problem is badass, just remember to rest too."},
-    {L"七点半啦，加班归加班，耳机里放首喜欢的歌缓一缓心情吧。", L"7:30. Even during overtime, put on a favorite song to soften the mood."},
-    {L"今天又攒下一份晚餐餐补资格，月底统一发放时就是加餐基金！", L"Another dinner subsidy credit banked today—future feast fund at month-end!"},
-    {L"七点半提醒：该吃晚饭的去吃，吃过的去走两步消消食。", L"7:30 check: eat dinner if you haven't, or take a short walk if you have."},
-    {L"加班很辛苦，{pet}没法替你写报告，但可以一直守在屏幕角陪你。", L"Overtime is tough. {pet} can't write your report, but it'll guard this screen corner with you."},
-    {L"七点半啦，关掉几个用不上的窗口，脑子也会跟着清爽不少。", L"7:30—close a few extra tabs and your brain will breathe easier too."},
-    {L"拿到七点半餐补资格的夜晚，愿手上的活顺顺利利，不用再返工。", L"On a 7:30 meal-credit evening, may your work go smoothly with zero rework."},
-    {L"七点半了，别一口气猛敲到九点，每半小时起来喘口气。", L"It's 7:30. Don't sprint straight to nine—stand up for a breather every half hour."},
-    {L"加班到这个点辛苦啦，回家路上注意安全，慢一点也没事。", L"Working this late is tiring. Stay safe on your way home—no need to rush."},
-    {L"七点半报时：{pet}宣布你今晚的餐补资格达标，可以稍微摸两分钟鱼。", L"7:30 announcement: {pet} certifies your dinner subsidy credit—two minutes of guilt-free slacking approved."},
-    {L"晚上的灯光再亮也不如家里暖，差不多就准备收摊吧。", L"Office lights never feel as warm as home. Start wrapping up when you can."},
-    {L"七点半啦，喝口温水润润嗓子，今天说话和盯屏都够久了。", L"7:30—sip some warm water. You've talked and stared at screens plenty today."},
-    {L"又是一个加班到七点半的晚上，月底统一发餐补，先记着这份辛苦。", L"Another 7:30 overtime night. Month-end meal pay will remember this shift for you."},
-    {L"七点半了，要是困了别猛灌冰咖啡，洗把脸或起来走走更管用。", L"7:30. Skip the late iced coffee if you're sleepy—splash some water or walk around instead."},
-    {L"加班辛苦啦，今天已经完成很多事了，别只盯着还没做完的那一件。", L"Hard work today. You got plenty done—don't only stare at the one unfinished thing."},
-    {L"七点半达标！今晚的晚餐餐补月底统一发，眼前先顾好这顿热饭。", L"7:30 reached! Tonight's meal subsidy settles at month-end; take care of tonight's warm meal first."},
-    {L"晚上七点半，{pet}替你把「今日已非常努力」的章先盖上啦。", L"7:30 PM—{pet} is stamping 'Worked super hard today' on your card."},
-    {L"七点半啦，给紧绷了一天的下巴和眉头放个假，轻轻吐口气。", L"7:30. Unclench your jaw, relax your brow, and let out a long breath."},
-    {L"还在忙收尾呀？愿最后一步一路绿灯，别再冒新问题！", L"Wrapping up? May the final step hit all green lights with zero surprises!"},
-    {L"七点半过线啦，晚餐餐补资格攒进月底，希望你今晚不用加太久。", L"Crossed 7:30—dinner subsidy credit saved for month-end. Hope you wrap up soon."},
-    {L"天黑了，工作群消息能明天回的就先别急，先把自己喂饱。", L"It's dark out. Messages that can wait till tomorrow can wait—feed yourself first."},
-    {L"七点半啦，肩膀酸不酸？双手举过头顶伸展十秒，超解压。", L"7:30—shoulders tight? Reach both arms overhead for ten seconds; instant relief."},
-    {L"加班到七点半不容易，今晚回去泡个热水脚或洗个热澡好好回血。", L"Staying till 7:30 takes grit. Take a hot shower tonight and recharge fully."},
-    {L"七点半一响，餐补资格稳稳记好，月底统一发的时候别忘了笑一下。", L"7:30 chime: dinner subsidy credit logged. Remember to smile when month-end payout lands."},
-    {L"晚上七点半，{pet}在桌角给你点一盏小小加油灯，别太熬自己。", L"7:30 PM. {pet} lights a tiny cheer lamp on your desk—don't overdo it tonight."},
-    {L"忙到现在辛苦啦，如果还得待一会儿，把灯光调舒服一点护护眼。", L"Tough evening. If you're staying a bit longer, soften the lighting for your eyes."},
-    {L"七点半啦，今天的电量已经贡献够多了，留两格给自己回家用。", L"7:30! You've given work plenty of battery today—save two bars for getting home."},
-    {L"加班满七点半，月底统一发的餐补又厚了一点，辛苦你啦。", L"Past 7:30—the month-end dinner subsidy stack grew a little thicker. Well earned."},
-    {L"七点半提醒：别忘了看看有没有快递或外卖在楼下等你哦。", L"7:30 heads-up: check if a dinner order or parcel is waiting downstairs."},
-    {L"晚上七点半，哪怕只剩一个小尾巴，做完就干脆利落合电脑！", L"7:30 PM. Even if it's just one loose end, finish it and shut that screen cleanly!"},
-    {L"加班的夜晚最容易忘喝水，{pet}端起小水碗提醒你喝两口。", L"Easy to forget water during overtime. {pet} taps the water bowl—take two sips."},
-    {L"七点半啦，这份晚餐餐补资格已经攒妥，月底统一发，今晚早点歇。", L"7:30! Dinner subsidy credit is safely banked for month-end—try to rest early tonight."},
-    {L"今天真的忙坏了吧，七点半后允许自己稍微慢半拍，别逼太紧。", L"Busy day, huh? Allow yourself half a beat slower after 7:30—don't push too hard."},
-    {L"七点半一到，办公区安静下来了，愿你的思绪也顺顺当当。", L"At 7:30 the office quiets down. May your thoughts run just as smoothly."},
-    {L"加班到七点半，算你解锁了晚间餐补资格，记得吃顿热乎晚饭补补。", L"7:30 unlocked tonight's dinner subsidy credit. Now treat yourself to a warm dinner."},
-    {L"七点半啦，手边的活如果一时半会儿完不了，先列三步再定下班点。", L"7:30. If the task is still big, list three steps and pick a firm stopping time."},
-    {L"晚上七点半，{pet}陪你听敲键盘的声音，希望很快就能听到合盖声。", L"7:30 PM. {pet} listens to your typing, hoping to hear the laptop close soon."},
-    {L"辛苦坚持到七点半啦，别让疲惫跟着回家，下班那一刻就放空。", L"You hung in there till 7:30. Leave the exhaustion behind the moment you clock out."},
-    {L"七点半达标，晚餐餐补资格记入月底汇总，今天先别太苛责自己。", L"7:30 met—dinner subsidy added to the month-end tally. Go easy on yourself tonight."},
-    {L"七点半了，站起来望望窗外夜景，给脑子换一口新鲜空气。", L"It's 7:30. Stand up, look at the night lights outside, and refresh your mind."},
-    {L"加班辛苦啦，晚上胃口再一般也要吃点温热好消化的东西。", L"Rough overtime—even without much appetite, have something warm and gentle on your stomach."},
-    {L"七点半啦，{pet}小声问：今天这份餐补资格拿稳了，咱们几点撤？", L"7:30! {pet} whispers: dinner subsidy credit is locked in—what time do we escape?"},
-    {L"晚上七点半，如果心里有点烦躁，深呼吸三次，问题会小一圈。", L"7:30 PM. Feeling worn thin? Three slow breaths shrink the problem right down."},
-    {L"加班到七点半已经够敬业啦，剩下的交给明早清醒的自己吧。", L"Staying till 7:30 is plenty dedicated. Hand the rest to fresh-eyed tomorrow-you."},
-    {L"七点半提醒：今晚餐补资格妥妥记账，月底统一发；现在记得多歇歇。", L"7:30 note: tonight's meal subsidy is logged for month-end payout; take it easy now."},
-    {L"七点半了，把椅背调松一点、脚步放慢一点，今晚已经很棒了。", L"7:30. Loosen up, slow down—you've already done great today."},
-    {L"晚上七点半，愿你最后一轮保存顺利通过，顺顺当当关机回家。", L"7:30 PM. May your last save pass cleanly so you can shut down and head home."},
-    {L"加班辛苦啦，月底统一发餐补时，记得把今晚的努力折成一顿好饭。", L"Hard shift today. When month-end meal pay arrives, turn tonight's effort into a great dinner."},
-    {L"七点半啦，眼睛酸就闭眼捂热手心敷十秒，特别舒服哦。", L"7:30—tired eyes? Rub your palms warm and cup them over your eyes for ten seconds."},
-    {L"{pet}陪你加到七点半啦，收工别忘拿走水杯、耳机和好心情。", L"{pet} stayed till 7:30 with you. Don't forget your cup, earbuds, and peace of mind."},
-    {L"七点半夜色渐深，辛苦一天的你值得早点下班、好好睡一觉。", L"7:30 and the night is deepening. After a long day, you deserve an early exit and deep sleep."},
-}};
+struct WeeklyTable {
+  std::string buf;
+  std::vector<std::string_view> entries;
+};
 
-// 24:00 (00:00) — 夜班关怀：兼顾进 FAB 穿无尘服（不能喝水上厕所）与办公室值夜班/倒班的兄弟，提醒活动、休息、适当摸鱼
-inline constexpr std::array<Line, specialTimedLineCount> midnightGreetings{{
-    {L"零点啦，值夜班的兄弟辛苦了！先伸个懒腰，别一直绷着。", L"Midnight! Huge respect to the night shift—stretch out and unclench a bit."},
-    {L"24 点报时：今晚进 FAB 穿无尘服太熬人了，出来第一件事记得狂炫温水！", L"Midnight check: bunny-suit shifts in the FAB are brutal—hydrate first thing when you gown out!"},
-    {L"零点已过，办公室值夜班的你也辛苦啦，站起来走两步活动活动腰。", L"Past midnight! Office night-shifters, stand up and walk a lap to wake up your back."},
-    {L"半夜十二点，{pet}陪你守夜！活稳住的时候就理直气壮摸会儿鱼。", L"Midnight—{pet} is keeping watch with you! When things are steady, slack off guilt-free."},
-    {L"刚出 FAB 脱下无尘服吗？先去趟洗手间、喝口温水，彻底喘口气！", L"Just gowned out of the FAB? Hit the restroom, drink warm water, and breathe!"},
-    {L"零点啦，待会儿要进 FAB 的话，提前喝够水、上好厕所再穿无尘服哦。", L"Midnight heads-up: if you're heading into the FAB soon, hydrate and hit the restroom before gowning up."},
-    {L"十二点了，夜班最怕久坐犯困，转转脖子甩甩腿，给自己充个电。", L"It's twelve. Night shifts hate stiff sitting—roll your neck, shake your legs, recharge."},
-    {L"夜班兄弟辛苦啦，零点一过就是新的一天，离天亮交班又近了一步！", L"Hang in there, night crew! Midnight means a new day—one step closer to morning handover."},
-    {L"穿无尘服憋着不能喝水上厕所真的太累了，歇场间隙一定多补水歇脚。", L"No water or restroom breaks in a bunny suit is exhausting—rest your feet and hydrate between runs."},
-    {L"零点提醒：办公室盯屏值夜班，每小时看看远处眨眨眼，别熬干啦。", L"Midnight note: staring at screens on office night duty? Look far away and blink every hour."},
-    {L"半夜十二点，机台稳稳跑、报警别来闹，{pet}替你祈祷今晚顺顺利利。", L"Midnight! May the tools run smooth and alarms stay quiet—{pet} is rooting for an easy shift."},
-    {L"夜班不是铁打的，系统平稳的时候靠椅背闭眼歇五分钟，不算偷懒！", L"You're human, not iron. When everything's green, lean back and close your eyes for five minutes."},
-    {L"零点啦，倒班把生物钟折腾惨了吧？今晚能省点力就省点力。", L"Midnight. Rotating shifts wreck your body clock—conserve your energy wherever you can tonight."},
-    {L"刚在 FAB 里走了一大圈？脱了洁净鞋记得坐下捏捏小腿和脚踝。", L"Just walked miles inside the FAB? Once those cleanroom boots are off, sit and stretch your calves."},
-    {L"十二点整，{pet}悄悄给你放一张「夜班合法摸鱼五分钟」通行证！", L"Midnight sharp! {pet} issues you a five-minute official night-shift slacking pass."},
-    {L"零点夜宵时间到！值夜班别空腹硬撑，吃点温热好消化的垫垫胃。", L"Midnight snack time! Don't tough out a night shift hungry—grab something warm and light."},
-    {L"半夜十二点，进 FAB 前检查好东西别忘带，省得反复穿脱无尘服累死人。", L"Midnight tip: double-check your gear before entering the FAB so you don't gown up twice."},
-    {L"办公室夜班灯亮着，{pet}在屏幕角陪着，有空就起身接杯热水溜达下。", L"Office night lights are on and {pet} is right here. Go stretch your legs for some warm water."},
-    {L"零点了，穿无尘服捂得又闷又渴，出洁净室一定慢慢喝温水别猛灌冰的。", L"Midnight! Bunny suits leave you parched—sip warm water slowly after leaving the cleanroom."},
-    {L"夜班兄弟顶住，但也别死扛，轮到空档就多歇会儿、多摸点鱼回回血。", L"Stay strong, night crew, without burning out—use every quiet pocket to rest and recharge."},
-    {L"24 点啦，肩膀是不是早就端到耳朵边了？深呼吸放下来，松一松。", L"It's 24:00. Shoulders crept up to your ears? Exhale and drop them down."},
-    {L"倒班熬夜最耗神，今晚没事别跟自己较劲，平平安安撑到交班就是胜利。", L"Shift work drains your soul. Don't fight yourself tonight—a safe handover is a full win."},
-    {L"零点报到：还在 FAB 走廊奔波的兄弟太硬核了，出舱记得好好歇歇脚。", L"Midnight salute to everyone hustling down FAB bays—rest your feet well once you exit."},
-    {L"十二点啦，夜班盯数据盯久了容易恍惚，站起来做五个深呼吸醒醒神。", L"Midnight! Night data blurs after a while—stand up for five slow breaths to clear your head."},
-    {L"半夜十二点，{pet}替你把工位变成夜间慢速模式，不急的活慢慢来。", L"Midnight—{pet} switched your desk to night-cruise mode. Take non-urgent stuff slow."},
-    {L"穿无尘服连站几小时脚底都发麻吧，换班空隙把鞋松一松活动脚趾。", L"Hours standing in a bunny suit make your feet numb. Loosen up and flex your toes on break."},
-    {L"零点啦，办公室值守别一直葛优瘫，偶尔站两分钟，腰明天会感谢你。", L"Midnight! Try standing for two minutes on office watch—your lower back will thank you tomorrow."},
-    {L"24 点祝福：愿今晚 FAB 里零异常、办公室里零急单，安安稳稳到天明。", L"Midnight wish: zero FAB alarms and zero sudden office fires—smooth sailing till sunrise."},
-    {L"半夜十二点，喝口温水润润喉，倒班最容易上火，水杯别离手（进 FAB 前记得先喝）。", L"Midnight! Warm water keeps shift fatigue at bay—hydrate whenever you're outside the FAB."},
-    {L"夜班辛苦啦！忙完这一波就放空脑子摸会儿鱼，猫都懂要省电。", L"Tough night shift! Once this wave settles, zone out and save battery—even cats do it."},
-    {L"零点啦，手腕和手指活动活动，夜里血液循环慢，别越坐越冷。", L"It's midnight. Flex your wrists and fingers—circulation slows at night, keep warm."},
-    {L"刚从无尘室出来？先别急着一头扎进电脑，喝杯水、上个厕所、发两分钟呆。", L"Fresh out of the cleanroom? Water, restroom, and two minutes of staring at nothing before screens."},
-    {L"十二点钟声响，{pet}陪你跨进新一天，夜班虽然累，但你真的很靠谱。", L"Midnight chimes! {pet} crosses into the new day with you—night shift is tough, and you're solid."},
-    {L"零点提醒：倒班值夜班的兄弟，空调如果太冷记得披件外套护护肩颈。", L"Midnight note for shift workers: if the AC bites, throw on a jacket for your shoulders."},
-    {L"半夜十二点，如果现在没什么报警，就安心摸会儿鱼、刷点轻松的乐一乐。", L"Midnight! If the boards are quiet, take a guilt-free breather and enjoy something lighthearted."},
-    {L"进 FAB 穿无尘服那套流程光听都累，兄弟辛苦了，出来一定多喝水补补。", L"Just thinking about FAB bunny-suit shifts is tiring. Respect—drink plenty when you're out."},
-    {L"零点啦，站起来原地转转腰、踮踮脚尖，赶走前半夜攒下的僵硬。", L"Midnight! Stand up, twist your waist, rise on your tiptoes—shake off the stiffness."},
-    {L"办公室值夜班的你，屏幕亮度可以调柔一点，别把眼睛刺得发酸。", L"On office night watch? Dim the monitor slightly so your eyes don't sting."},
-    {L"24 点了，熬夜本就不容易，能坐着就别站着，能歇着就别硬熬着。", L"It's 24:00. Night shifts are hard enough—sit when you can, rest whenever there's a gap."},
-    {L"零点加油站：{pet}给你递一碗热气腾腾的想象夜宵，补满后半夜血条！", L"Midnight pit stop: {pet} hands you a steaming imaginary snack to refill your night HP!"},
-    {L"半夜十二点，穿着无尘服不能随便上厕所太磨人了，出 FAB 一定要彻底放松下。", L"Midnight—holding it in a bunny suit is no joke. Take a real break the second you leave the FAB."},
-    {L"夜班到零点啦，眼皮打架的时候别硬瞪，起来洗把冷水脸或走两圈。", L"Midnight on night shift. Eyelids heavy? Walk a quick loop or splash cool water instead of staring."},
-    {L"倒班的日子白天睡不好、晚上还得扛，{pet}心疼你，有空一定多打会儿盹。", L"Rotating shifts mean rough daytime sleep and long nights. {pet} feels for you—rest whenever possible."},
-    {L"零点播报：设备乖乖运转中，允许夜班工程师合法放空、适量摸鱼。", L"Midnight bulletin: tools behaving nicely—engineers authorized for calm idling and light breaks."},
-    {L"十二点啦，脖子往左右轻轻侧倾十秒，把僵硬的颈椎解救一下。", L"Midnight! Tilt your head gently side to side for ten seconds to rescue your neck."},
-    {L"进 FAB 前记得少吃太咸的，不然穿无尘服口渴没法喝水最难受啦。", L"Pro tip before entering the FAB: go easy on salty food so you don't get parched in the suit."},
-    {L"零点已至，夜班过半指日可待！坚持的同时也别忘了偷闲喘口气。", L"Midnight is here—halfway to sunrise! Keep steady, and steal breathers whenever you can."},
-    {L"办公室值夜班真寂静吧，{pet}把小爪子搭在桌边陪你守着屏幕。", L"Quiet on office night watch, isn't it? {pet} rests a paw by the edge to keep you company."},
-    {L"24 点关心到：夜班喝咖啡别太猛，后半夜心慌反而难受，温水最稳妥。", L"Midnight care: go easy on late caffeine—warm water keeps you steadier without the jitters."},
-    {L"半夜十二点，穿无尘服走巡检的兄弟腿都走酸了吧，换班间隙快坐下歇歇。", L"Midnight! Walking FAB rounds in a bunny suit wrecks your legs—sit down every chance you get."},
-    {L"零点啦，今晚如果没事突发，就心安理得摸鱼养生，健康比啥都值钱。", L"Midnight. If nothing's on fire, coast comfortably—your health beats everything."},
-    {L"十二点整，抬头看看天花板、转转眼珠，帮睫状肌松个绑。", L"12:00 AM—look up and roll your eyes gently to untie that screen strain."},
-    {L"夜班兄弟辛苦啦，愿今晚交接班丝滑无坑，天亮回去一觉睡到自然醒。", L"Huge thanks to the night crew. May handover be seamless so you sleep deep once you're home."},
-    {L"零点提醒：出 FAB 脱下头套口罩那一下最解压，顺手多喝半杯温水哦。", L"Midnight note: nothing beats taking off that cleanroom hood—follow it with warm water."},
-    {L"半夜十二点，别一直弯腰凑近屏幕，椅背靠稳，让脊柱喘口气。", L"Midnight! Stop leaning into the monitor—sit back and give your spine a break."},
-    {L"倒班真的很耗元气，今天下夜班回去拉好遮光帘，把觉狠狠补回来！", L"Shift rotations drain you. Pull the blackout curtains tight after shift and reclaim your sleep!"},
-    {L"零点啦，{pet}小声宣布：只要巡检和值守都稳着，摸会儿鱼完全没毛病！", L"Midnight! {pet} whispers: as long as watch & checks are solid, slacking a bit is totally fair."},
-    {L"24 点问候：无论你在 FAB 洁净室还是办公室工位，都记得顾好自己的身体。", L"Midnight check-in: whether in the FAB cleanroom or at an office desk, look after yourself first."},
-    {L"十二点了，脚踝顺时针逆时针各转十圈，坐夜班最解乏的小动作。", L"Midnight—circle your ankles ten times each way. Best tiny relief for a sitting night shift."},
-    {L"进 FAB 憋着没法喝水没法上厕所太受罪了，出来别硬撑，先把自己照顾好。", L"Going without water or restrooms in the FAB is rough. Take care of yourself first once you're out."},
-    {L"零点啦，深夜的脑子转得慢很正常，重要操作多核对一眼，稳字当头。", L"Midnight! Slower thinking at night is normal—double-check key steps and keep it steady."},
-    {L"半夜十二点，办公室里只剩风扇和键盘声，{pet}陪你一起熬过最困的段。", L"Midnight—just fans and keys in the office. {pet} will ride out the sleepiest stretch with you."},
-    {L"夜班辛苦啦，趁现在太平，伸展下背部、晃晃肩膀，顺便摸两分钟鱼。", L"Hard night shift! While it's calm, stretch your back, loosen your shoulders, and coast a bit."},
-    {L"零点报时：新的一天开始啦，离你下班钻被窝又少了一个小时！", L"Midnight chime: new day started—one hour closer to diving under your blanket!"},
-    {L"穿无尘服久了又闷又累，下班回家一定好好冲个热水澡放松筋骨。", L"Bunny suits leave you hot and drained. Take a long warm shower when you get off shift."},
-    {L"十二点啦，夜班别忘了备点小饼干或温奶，胃里暖和人就不容易发冷。", L"Midnight! Keep crackers or a warm drink handy—a warm stomach keeps the midnight chill away."},
-    {L"零点啦，倒班兄弟的辛苦只有自己懂，{pet}给你发一朵深夜小红花。", L"Midnight. Only shift workers truly get how tiring this is—{pet} awards you a midnight gold star."},
-    {L"半夜十二点，盯完这波曲线就起来倒水溜达两分钟，顺带放放空。", L"Midnight—after this chart check, walk to refill your water and let your brain idle."},
-    {L"24 点了，愿 FAB 机台个个听话，今晚不用频繁穿无尘服来回进出！", L"It's 24:00. May every FAB tool behave so you don't have to gown up again and again!"},
-    {L"零点提醒：夜班久坐腰容易酸，垫个靠枕或者站一会儿会舒服很多。", L"Midnight tip: long night shifts ache your lower back—use a cushion or stand for a bit."},
-    {L"十二点整，{pet}替你把眼皮撑一会儿，有轮休空档就赶紧眯一觉。", L"Midnight! {pet} will hold watch—grab a quick power nap whenever rotation allows."},
-    {L"半夜十二点，夜班值守图的是稳，不急着猛冲，节奏放缓更扛造。", L"Midnight. Night shifts are about staying steady, not sprinting—pace yourself to last."},
-    {L"出 FAB 后别立刻对着冷风吹，擦擦汗、喝口温水、歇两分钟再忙。", L"Don't stand right under cold AC after exiting the FAB—dry off, sip warm water, breathe."},
-    {L"零点啦，手指伸直握拳重复十次，敲夜班键盘也别忘了护手。", L"Midnight! Open and clench your fists ten times to keep your hands happy on night duty."},
-    {L"办公室倒班的兄弟，半夜困劲上头时听首轻快的歌，心情也会亮一点。", L"Office shift crew—when the midnight slump hits, play an upbeat track to brighten the room."},
-    {L"24 点摸鱼提示：系统一切正常的时候，喝茶发呆就是最好的夜班保养。", L"24:00 break tip: when all systems are green, sipping tea and zoning out is top-tier maintenance."},
-    {L"零点过啦，穿着无尘服在 FAB 里扛夜班真的不容易，致敬硬核的你。", L"Past midnight. Holding down the FAB night shift in a bunny suit takes real grit—salute!"},
-    {L"十二点啦，别忘了起身活动下膝盖和髋部，久坐最怕血液不流通。", L"Midnight! Stand up and move your knees and hips—keep the blood flowing."},
-    {L"半夜十二点，{pet}就在屏幕上眨巴眼陪你，困了就瞄我两眼回回神。", L"Midnight—{pet} is blinking right here on your screen. Glance over whenever you need a lift."},
-    {L"夜班辛苦啦，哪怕外面一片漆黑，你守着的这盏灯也很了不起。", L"Tough night shift. Even when the world is dark, the watch you're keeping matters."},
-    {L"零点提醒：待会儿如果还要进 FAB，现在趁空档喝水、上厕所、拉伸一条龙！", L"Midnight check: heading back into the FAB later? Water, restroom, and stretch right now!"},
-    {L"十二点啦，后半夜会更凉一点，夜班注意别着凉，护好肚子和肩膀。", L"Midnight. The small hours get chilly—keep your core and shoulders warm tonight."},
-    {L"倒班熬夜太伤神，手头稳妥的时候放过自己，理直气壮多歇几分钟。", L"Rotating nights wear you down. When things are stable, let yourself rest guilt-free."},
-    {L"零点啦，把肩胛骨往后夹紧五秒再放松，坐了一晚上的背立马舒坦。", L"Midnight! Squeeze your shoulder blades back for five seconds, then release—instant relief."},
-    {L"半夜十二点，办公室值夜班的你今天已经撑过一半啦，后半程稳稳的！", L"Midnight—you're already halfway through the office night shift. Smooth sailing from here!"},
-    {L"24 点暖心话：穿无尘服憋水憋尿的苦太真实了，出来千万别省那杯温水。", L"24:00 care: the no-water, no-restroom grind in a bunny suit is real—never skip hydrating after."},
-    {L"零点了，给发紧的太阳穴轻轻揉十秒，顺便闭眼深吸一口气。", L"It's midnight. Gently massage your temples for ten seconds with your eyes closed."},
-    {L"十二点整，愿今晚的 log 清清爽爽、产线平平安安，大家都能轻松值完班。", L"Midnight sharp! Wishing clean logs, smooth lines, and an easy watch for everyone tonight."},
-    {L"夜班兄弟，活是干不完的，身子是自己的，有空档就放心摸会儿鱼！", L"Night crew: the work never ends, but you only get one body—take your breaks without guilt!"},
-    {L"零点啦，{pet}打了个大哈欠替你分担一点困意，你再坚持一会儿就亮天啦。", L"Midnight! {pet} lets out a huge yawn to share your sleepiness—dawn isn't that far."},
-    {L"半夜十二点，站起来踮脚走十步、甩甩胳膊，比干坐着提神多啦。", L"Midnight—walk ten steps and swing your arms; way more refreshing than sitting still."},
-    {L"进 FAB 折腾半宿辛苦了，脱掉无尘服那一刻记得奖励自己多歇五分钟。", L"Tough half-night in the FAB. The moment that bunny suit comes off, grant yourself five extra minutes."},
-    {L"零点提醒：夜班别一直刷让人焦虑的消息，歇的时候就彻底放轻松。", L"Midnight note: skip stressful feeds on breaks—when you rest, actually relax."},
-    {L"十二点了，倒班辛苦，明天白天睡够了记得吃顿热乎营养的补回来。", L"Midnight! Shift work is heavy—sleep deep tomorrow and treat yourself to a proper warm meal."},
-    {L"24 点啦，办公室值夜班别忘偶尔活动下颈椎，{pet}陪你一起扭扭头。", L"24:00! Office night watch—loosen that neck; {pet} will tilt its head along with you."},
-    {L"半夜十二点，熬过零点就离早餐和被窝越来越近啦，加油也记得偷个懒！", L"Midnight! Past this mark, breakfast and bed get closer every minute—pace yourself and rest."},
-    {L"夜班无尘服又重又闷，兄弟辛苦了，今天下班路上吹吹晨风好好缓一缓。", L"Bunny suits feel heavy and stuffy. Huge respect—enjoy that cool morning air on the way home."},
-    {L"零点播报：现在进入深夜养生时段，多喝温水、多伸懒腰、适量摸鱼！", L"Midnight broadcast: entering late-night wellness mode—warm water, big stretches, smart breaks!"},
-    {L"十二点整，感谢还在 FAB 和办公室守夜的每一位，愿今晚风平浪静。", L"Midnight sharp. Grateful for everyone holding down the FAB and offices—may the night stay calm."},
-    {L"零点啦，夜班虽累但你不是一个人扛，{pet}一直亮着小眼睛陪你到天亮。", L"Midnight! Night shifts are tough, yet you're not alone—{pet} stays awake with you till dawn."},
-}};
+inline const WeeklyTable& weeklyTable() {
+  static const WeeklyTable table = []() {
+    std::vector<uint8_t> comp;
+    comp.reserve(59590);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (const char* p : kWeeklyLzssB64) {
+      for (; *p; ++p) {
+        unsigned char c = static_cast<unsigned char>(*p);
+        int v = -1;
+        if (c >= 'A' && c <= 'Z') v = c - 'A';
+        else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+        else if (c >= '0' && c <= '9') v = c - '0' + 52;
+        else if (c == '+') v = 62;
+        else if (c == '/') v = 63;
+        else continue;
+        acc = (acc << 6) | static_cast<uint32_t>(v);
+        bits += 6;
+        if (bits >= 8) {
+          bits -= 8;
+          comp.push_back(static_cast<uint8_t>((acc >> bits) & 0xFFu));
+        }
+      }
+    }
+    WeeklyTable t;
+    t.buf.reserve(kWeeklyRawSize);
+    std::size_t i = 0, n = comp.size();
+    while (i < n && t.buf.size() < kWeeklyRawSize) {
+      uint8_t flags = comp[i++];
+      for (int bit = 0; bit < 8 && i < n && t.buf.size() < kWeeklyRawSize; ++bit) {
+        if (flags & (1u << bit)) {
+          if (i + 1 >= n) break;
+          uint16_t tok = static_cast<uint16_t>((comp[i] << 8) | comp[i + 1]);
+          i += 2;
+          std::size_t dist = static_cast<std::size_t>((tok >> 3) + 1);
+          std::size_t len = static_cast<std::size_t>((tok & 7u) + 3);
+          if (dist > t.buf.size()) return t;
+          std::size_t start = t.buf.size() - dist;
+          for (std::size_t k = 0; k < len && t.buf.size() < kWeeklyRawSize; ++k) t.buf.push_back(t.buf[start + k]);
+        } else {
+          t.buf.push_back(static_cast<char>(comp[i++]));
+        }
+      }
+    }
+    t.entries.reserve(1800);
+    const char* cur = t.buf.data();
+    const char* end = cur + t.buf.size();
+    while (cur < end) {
+      const char* nl = static_cast<const char*>(std::memchr(cur, '\n', static_cast<std::size_t>(end - cur)));
+      if (!nl) { t.entries.emplace_back(cur, static_cast<std::size_t>(end - cur)); break; }
+      t.entries.emplace_back(cur, static_cast<std::size_t>(nl - cur));
+      cur = nl + 1;
+    }
+    return t;
+  }();
+  return table;
+}
+
+struct Lines {
+  const Line* data = nullptr;
+  std::size_t pairOffset = 0;
+  std::size_t size = 0;
+
+  std::wstring localized(std::size_t index, bool english) const {
+    if (data) {
+      const char* s = english ? data[index].en : data[index].zh;
+      return utf8ToWide(s ? std::string_view(s) : std::string_view{});
+    }
+    const auto& entries = weeklyTable().entries;
+    const std::size_t pos = (pairOffset + index) * 2 + (english ? 1 : 0);
+    if (pos >= entries.size()) return {};
+    return utf8ToWide(entries[pos]);
+  }
+};
+
+inline constexpr Line lunchBreakGreetings[] = {
+  {"十一点半！筷子就位，今天想吃什么呀？", "11:30! Chopsticks ready. What's for lunch?"},
+  {"上午收个尾，给热腾腾的午饭腾个位。", "Wrap up the morning and make room for a hot lunch."},
+  {"饭点到了，今天的选择题是米饭还是面？", "Today's lunchtime quiz: rice or noodles?"},
+  {"听见肚子咕噜了吗？本喵赞成现在出发！", "Hear that tummy rumble? This cat votes for lunch!"},
+  {"菜单可以纠结，午休记得留一点给自己。", "Take your time choosing, and save a little break for yourself."},
+  {"要是今天有糖醋排骨，替我多看它两眼。", "If there are sweet-and-sour ribs, admire them for me."},
+  {"先把进度存好，再去接住第一口热饭。", "Save your work, then go enjoy that first warm bite."},
+  {"午饭投票开始啦，我的两只爪都投你爱吃的！", "Lunch vote! Both my paws are up for your favorite."},
+  {"今日愿望很小，想吃的那道菜刚好还有。", "A little wish: may your favorite dish still be on the menu."},
+  {"食堂的灯亮啦，你的午间小假期也开始喽。", "The canteen lights are on. Your little midday break is here."},
+  {"喵，刚才在想你的午饭，想得我胡须都翘了。", "Thinking about your lunch just made my whiskers perk up."},
+  {"今天的第一筷，留给盘里最喜欢的那一口。", "Let your first bite be your favorite thing on the plate."},
+  {"上午脑袋转得快，中午筷子慢慢来。", "Your brain raced all morning. Let your chopsticks take it slow."},
+  {"餐盘叮当响，打工人的快乐有了声音。", "That clink of lunch trays is a happy little sound."},
+  {"干饭搭子集合！我负责在桌角摇尾巴。", "Lunch buddies, assemble! I'll wag my tail from your desk."},
+  {"外卖到了没？等等也好，先起来活动一下。", "Waiting for delivery? A little stretch will pass the time."},
+  {"今天带饭的话，揭开饭盒就有家的味道。", "Packed lunch today? Lift the lid for a little taste of home."},
+  {"汤勺碰到碗沿的那一下，是我的午间铃声。", "A spoon tapping a bowl is my kind of lunch bell."},
+  {"先闻到葱花还是米香？这一顿值得期待。", "Scallions or fresh rice first? Lunch smells promising."},
+  {"忙得忘记看钟了吧？已经可以准备吃饭啦。", "Lost track of time? You can start thinking about lunch."},
+  {"饭卡带上，胃口带上，剩下的回来再说。", "Take your meal card and appetite. The rest can wait."},
+  {"如果窗口有新菜，今天要不要勇敢尝一口？", "Something new at the counter? Give it a taste today."},
+  {"想吃熟悉的也好，老搭配有老搭配的快乐。", "An old favorite sounds good too. Familiar flavors hit the spot."},
+  {"我看好你今天能夹住那颗最滑的鱼丸。", "I believe you'll catch that slippery fish ball today."},
+  {"午饭来啦，先让开会开累了的嘴尝点香的。", "Lunch is here. Treat that meeting-tired mouth to something tasty."},
+  {"今天让番茄和鸡蛋替你搭个班。", "Let tomato and egg take the next shift together."},
+  {"把上午最后一个句号，画成圆圆的荷包蛋。", "Finish the morning with a period shaped like a fried egg."},
+  {"午饭香味路过，我的耳朵已经跟过去啦。", "Lunch smells drifted by. My ears followed them."},
+  {"愿你今天拿到的勺子，刚好盛下一口好汤。", "May your spoon hold a perfect sip of soup today."},
+  {"盘里来点绿，再来点你看着就开心的颜色。", "Add a little green and a color that makes you smile."},
+  {"饭点不赶进度，连最后一粒米都可以慢慢吃。", "No deadline for your plate. Savor even the last grain."},
+  {"粉面出锅啦，小心第一口太烫，呼一呼。", "Fresh noodles! Give that steamy first bite a little blow."},
+  {"窗边有空位的话，让阳光也当回饭搭子。", "If there's a window seat, let the sun join you for lunch."},
+  {"午饭路上把肩膀放松，今天上午辛苦啦。", "Relax your shoulders on the way to lunch. You've earned it."},
+  {"好香呀，今天是哪个窗口偷偷放大招？", "Smells amazing. Which lunch counter worked its magic today?"},
+  {"饭盒一开，刚才还困的小猫都坐直了。", "Your lunchbox opened and this sleepy cat sat right up."},
+  {"我把键盘看住啦，你放心去吃这顿饭。", "I'll keep an eye on the keyboard. Go enjoy your lunch."},
+  {"吃饭前洗洗爪，啊，是洗洗手呀！", "Wash your paws before lunch. Oops, I mean hands!"},
+  {"香菇、青菜、嫩豆腐，清清爽爽也很香。", "Mushrooms, greens, soft tofu. A simple plate can be lovely."},
+  {"今天想来点脆的，还是想吃软乎乎的？", "Something crunchy today, or something soft and cozy?"},
+  {"允许自己点一次最惦记的那道菜吧。", "Let yourself order the dish you've been thinking about."},
+  {"十一点半的风，怎么看都像在往食堂吹。", "Funny how the 11:30 breeze seems to blow toward the canteen."},
+  {"快乐有时很具体，比如碗底还藏着一块肉。", "Joy can be as small as one last bite of meat in your bowl."},
+  {"吃饭队伍拐了个弯，说不定好菜就在弯后面。", "The lunch line turns a corner. Something good may be waiting there."},
+  {"今天的午饭，值得你把手机先扣一会儿。", "Your lunch deserves a moment with your phone face down."},
+  {"馋虫准时来打卡了，你的胃口上线了吗？", "The lunch cravings clocked in on time. How's your appetite?"},
+  {"给上午的自己发个奖，奖品可以加个蛋。", "Give yourself a morning award. An extra egg would do."},
+  {"再小的饭团也能裹住一口开心，开饭咯！", "Even a tiny rice ball can hold a bite of joy. Lunchtime!"},
+  {"十一点半，{pet}在桌角替你的午饭鼓掌。", "It's 11:30. {pet} is applauding your lunch from the desk."},
+  {"今天想先喝汤？好呀，午饭听你的。", "Soup first today? Sure. This is your lunch break."},
+  {"走，去看看今天谁家的锅盖冒着香气。", "Let's see which pot has the most tempting steam today."},
+  {"中午的快乐藏在锅巴边边，咔嚓一口！", "Today's lunch joy is in the crispy edge of the rice."},
+  {"愿今天的馄饨皮薄馅足，一勺正好一个。", "May your wontons be plump and just the right size for a spoon."},
+  {"有热豆浆的午饭，也能喝出慢悠悠的周末感。", "Warm soy milk can give lunch a lazy weekend feel."},
+  {"餐盘留一点空，给路过时突然想吃的小菜。", "Leave a little room for a side dish that catches your eye."},
+  {"饺子蘸不蘸醋你说了算，猫猫只管报饭点。", "Vinegar with your dumplings? Your call. I just announce lunch."},
+  {"午饭不必出片，吃得开心已经够漂亮。", "Lunch needn't be photogenic. A happy plate looks good enough."},
+  {"给小馋猫留个谜题，猜你今天选了哪个窗口。", "Give this curious cat a puzzle: which lunch counter did you pick?"},
+  {"上午的问题先放一放，咱们先研究浇头。", "Set the morning's puzzles aside. Let's ponder noodle toppings."},
+  {"来一勺土豆炖得刚刚好，一抿就化那种。", "Hope your stewed potatoes are tender enough to melt."},
+  {"面汤里漂个小葱圈，今天也圆圆满满。", "A little scallion ring floating in soup makes lunch feel complete."},
+  {"愿今天的茄子刚好入味，米饭刚好够拌。", "May the eggplant be savory and the rice perfect for mixing."},
+  {"午餐小目标：把喜欢的味道认真尝一遍。", "A small lunch goal: really taste your favorite flavors."},
+  {"一口青菜咔嚓脆，上午的困意都听醒啦。", "A crunchy bite of greens might just wake the morning up."},
+  {"你选清汤还是红汤？我选坐在旁边闻香。", "Clear broth or spicy broth? I'll sit beside you and enjoy the aroma."},
+  {"热饭拌上汁，今天的碗底注定很干净。", "Hot rice with a good sauce rarely leaves much behind."},
+  {"别错过脆皮豆腐最脆的那几分钟呀。", "Catch that crispy tofu while it still crackles."},
+  {"今天的面条如果很长，就把快乐也拉长点。", "If the noodles are long, let lunch happiness stretch too."},
+  {"米粒一颗颗亮晶晶，今天谁做它们的搭档？", "Look at those glossy grains. What will you pair with them?"},
+  {"馋一碗酸辣粉的话，记得先把眼镜扶稳。", "Fancy hot-and-sour noodles? Steady those glasses before the steam!"},
+  {"午餐盲盒开奖：希望是你喜欢的那一格。", "Lunchbox reveal! Hope your favorite fills one compartment."},
+  {"要不要换条路去吃饭？顺便看看今天的天。", "Take a different path to lunch and check out today's sky."},
+  {"汤里的玉米捞到了！小小的好事也算好事。", "Found the corn in the soup! Little wins still count."},
+  {"我给午饭打节拍，你负责轻轻掀锅盖。", "I'll tap a lunch beat while you lift the lid."},
+  {"菜名还没看清，香味已经替你做了推荐。", "The aroma made a recommendation before you even saw the menu."},
+  {"热乎饭团握在手里，掌心也跟着放假啦。", "A warm rice ball gives your palms a little break too."},
+  {"今天要是有蒸蛋，希望表面滑得像小镜子。", "If there's steamed egg today, hope it's smooth as a mirror."},
+  {"碗里卧个蛋，像午饭悄悄藏了颗小太阳。", "An egg in your bowl is like a little lunchtime sun."},
+  {"午饭时间，给你那双忙了一上午的手递双筷子。", "Time to hand those busy hands a pair of chopsticks."},
+  {"今天让我当美食评委？那你喜欢的都满分。", "Me, the lunch judge? Everything you love gets full marks."},
+  {"香喷喷的炒饭上桌，今天可以粒粒皆开心。", "Fried rice is here. May every grain bring a little joy."},
+  {"米线绕成一团，烦心事可别也跟着绕进去。", "Let the rice noodles tangle. Keep your worries out of the bowl."},
+  {"掰开热馒头那一瞬，蒸汽是不是特别香？", "Isn't the steam lovely when you split a fresh bun?"},
+  {"今天在碗边遇见一颗小丸子，算午饭的小彩蛋。", "A meatball hiding by the rim is a little lunch surprise."},
+  {"带了昨晚的拿手菜？今天中午有口福啦。", "Brought last night's specialty? Lucky lunch for you."},
+  {"午饭的主角可以很朴素，比如一碗葱油面。", "Lunch can have a humble star, like scallion-oil noodles."},
+  {"盖浇饭拌一半留一半，今天想怎么吃都行。", "Mix half the rice or all of it. Lunch has no such rules."},
+  {"食堂门口见！我的猫爪跑不过你的饭卡。", "Meet you by the canteen. Your meal card beats my little paws."},
+  {"一勺咖喱裹住米饭，这一口先替上午收工。", "A spoon of curry over rice puts a neat end to the morning."},
+  {"甜玉米咬一排，快乐也整整齐齐。", "A neat row of sweet corn makes for a tidy little joy."},
+  {"菜单上有小时候爱吃的吗？今天来份回忆。", "A childhood favorite on the menu? Order a taste of those days."},
+  {"萝卜汤、海带汤，哪个都适合慢慢捧着喝。", "Radish soup or kelp soup, either is nice to sip slowly."},
+  {"十一点半的选择困难，让鼻子帮你投一票。", "Can't choose at 11:30? Let your nose cast a vote."},
+  {"给饭添勺菜，给今天添件值得开心的小事。", "Add a spoonful of vegetables and one happy thing to the day."},
+  {"我的午饭情报说，刚出锅的那批特别香。", "My lunch sources say the freshly cooked batch smells wonderful."},
+  {"菜夹进碗里，上午的烦恼就夹不进来了。", "Fill the bowl with good food and leave the worries outside."},
+  {"今天的炖菜里，希望有块软糯糯的南瓜。", "Hope there's a soft, sweet chunk of pumpkin in today's stew."},
+  {"一口米饭一口菜，慢一点也完全来得及。", "A bite of rice, a bite of vegetables. There's time to enjoy them."},
+  {"午饭别忙着评分，遇到喜欢的就多吃一口。", "Skip the lunch review. If you like it, have another bite."},
+  {"我的尾巴闻讯立正：报告，有饭香靠近！", "My tail just stood to attention. Incoming lunch aroma!"},
+  {"饭后想眯一会儿的话，午休闹钟可以先定好。", "Thinking of a nap after lunch? Set a gentle alarm first."},
+  {"把饭吃香，把午觉睡甜，这个中午就很圆满。", "A tasty meal and a sweet little nap make a fine noon."},
+  {"我先替你物色午睡姿势，饭还是你亲自吃。", "I'll scout out nap positions while you handle lunch."},
+  {"去吃饭吧，回来翻个抱枕凉凉的那一面。", "Go grab lunch. The cool side of your cushion awaits."},
+  {"吃完饭散几步，再给眼睛放个小小的假。", "Stroll a little after lunch, then let your eyes rest."},
+  {"中午的待办只写两件：好好吃饭，安心打盹。", "Two things on the noon list: eat well, then rest easy."},
+  {"午休不用有成果，吃饱后安静坐坐也好。", "Your break needs no results. Sitting quietly is plenty."},
+  {"半小时也能过得很悠闲，先从慢慢嚼开始。", "Even a short break can feel spacious. Start with a slow bite."},
+  {"今天的午睡菜单有暖饭、软枕和一个小哈欠。", "Today's nap menu: warm food, a soft pillow, and one yawn."},
+  {"上午绷紧的眉头，到了饭桌就松一松吧。", "Let that busy-morning frown soften at the lunch table."},
+  {"给饭后留一小段空白，什么都不用安排。", "Leave a little blank space after lunch, with nothing scheduled."},
+  {"吃完要是有点困，我示范一个标准猫猫蜷。", "Sleepy after lunch? I can demonstrate the perfect cat curl."},
+  {"今天午休想听雨还是听风？先带上饭去选座。", "Rain or breeze for lunch music? Pick a seat and listen."},
+  {"饭后靠一靠，闭着眼发呆也算休息。", "Lean back after lunch. A quiet moment counts as rest."},
+  {"吃饱的小肚子和松快的肩膀，都是午间好消息。", "A full tummy and loose shoulders are good lunchtime news."},
+  {"午饭先暖胃，午睡再把脑袋轻轻放下。", "Warm up with lunch, then give your head a soft place to land."},
+  {"有空就午睡，睡不着也可以听我打个哈欠。", "Nap if you like. If sleep won't come, borrow my yawn."},
+  {"餐后散步不计步数，去看看最近那棵树就好。", "No step count today. Walk over to the nearest tree after lunch."},
+  {"上午用脑袋赶路，中午用脚慢慢去吃饭。", "Your mind ran all morning. Let your feet stroll to lunch."},
+  {"先吃点喜欢的，再决定午休剩下的时间怎么过。", "Eat something you love, then see what the rest of the break brings."},
+  {"便当盖合上以后，工作群也可以稍晚再看。", "Once the lunchbox is closed, give yourself another quiet minute."},
+  {"午饭桌上不带待办清单，带好胃口就行。", "An appetite is all you need at the lunch table."},
+  {"吃完靠窗坐一会，云朵今天也没赶进度。", "Sit by a window after lunch. The clouds are in no hurry either."},
+  {"我能在三秒内眯眼，你从好好吃饭开始练。", "I can close my eyes in three seconds. Lunch first, nap practice later."},
+  {"饭后想趴一会儿？先找个让脖子舒服的位置。", "Fancy a post-lunch snooze? Find a comfy spot for your neck."},
+  {"想把上午折起来放好？用午饭把它轻轻隔开。", "Use lunch as a soft bookmark between morning and afternoon."},
+  {"半梦半醒的权利也给你，午饭后慢慢享用。", "A little daydreaming time is yours after lunch."},
+  {"愿你的中午有热饭、有树荫，还有十分钟自己的时间。", "May noon bring warm food, shade, and ten minutes of your own."},
+  {"饭后困意来敲门，就请它安静地坐一会儿。", "If sleepiness knocks after lunch, invite it in for a moment."},
+  {"午睡的小毯子准备好，热菜可别放凉啦。", "The nap blanket is ready. Catch lunch while it's still warm."},
+  {"午饭和午觉之间，可以夹一小段晒太阳。", "Slip a patch of sunshine between lunch and your nap."},
+  {"认真吃饭的人，饭后发一会儿呆也理直气壮。", "Enjoy lunch properly, then daydream without a second thought."},
+  {"今天给眼睛换景：先看餐盘，再看窗外。", "A change of scenery for your eyes: your plate, then the view."},
+  {"午间最轻的一件事，是吃饱后呼出那口气。", "The nicest part of noon can be that easy sigh after eating."},
+  {"肚子说想吃饭，眼皮说想午睡，依次满足！", "Tummy wants lunch, eyelids want a nap. One at a time!"},
+  {"把工位椅让给想象里的我，你出去吃点东西。", "Picture me taking care of your chair. Go get some lunch."},
+  {"午休前不抢最后一分钟，咱们从容收个尾。", "No need to race the last minute. Wrap up and ease into lunch."},
+  {"午饭后的短短一觉，可以梦见甜甜的小事。", "Even a tiny lunch nap has room for a sweet little dream."},
+  {"碗里的热气升起来，上午的紧张就散一散。", "Let a little morning tension drift away with the steam."},
+  {"饭量按你的来，午休也照你喜欢的过。", "Your portion, your pace, your lunch break."},
+  {"如果饭后只剩五分钟，给自己一个安静的五分钟。", "Only five minutes after lunch? Make them five quiet ones."},
+  {"先去干饭，等会儿换我守着你的午休闹钟。", "Go eat. I'll keep your nap alarm company afterward."},
+  {"午饭是中场休息，允许自己走得慢一点。", "Lunch is the interval. You can take the slow way there."},
+  {"饭后别急着端坐，伸个懒腰学学我的样子。", "After lunch, try a long cat stretch before you settle back in."},
+  {"这个中午的好剧本，第一幕上菜，第二幕眯眼。", "Today's little play: the food arrives, then the eyelids fall."},
+  {"有风的走廊、吃饱的你，凑成一次好散步。", "A breezy corridor and a full belly make a fine little walk."},
+  {"午休不用跟别人同步，找到你舒服的节奏就好。", "Take lunch at a pace that feels good to you."},
+  {"我把爪爪垫好啦，你也给午睡找个软靠。", "My paws make a lovely pillow. Find yourself a soft spot too."},
+  {"一觉醒来再想下午的事，现在先把饭吃香。", "Leave afternoon thoughts for after your nap. Enjoy lunch now."},
+  {"今天的午间暗号是「饭香，枕软」。收到请眨眼！", "Today's lunch password is warm food, soft pillow. Blink if received!"},
+  {"饭搭子今天坐哪边？给开心的话题留个位置。", "Where's your lunch buddy sitting? Save room for a good story."},
+  {"聊一件和工作无关的小事，菜也会更下饭。", "Tell a little story that has nothing to do with work over lunch."},
+  {"一个人吃也挺好，今天整张桌的口味你说了算。", "Solo lunch is lovely. You get to pick every flavor."},
+  {"午饭结伴走，谁先闻到香味谁领路。", "Head out together. Whoever smells lunch first gets to lead."},
+  {"今天要是拼桌，愿你遇到也爱这道菜的人。", "Sharing a table? Hope you meet someone who loves the same dish."},
+  {"两个人点两样，各尝一口，午饭快乐翻倍。", "Two dishes, two lunch buddies, twice the tasting fun."},
+  {"给朋友推荐个拿手窗口，午饭也能分享好消息。", "A favorite lunch counter is good news worth passing on."},
+  {"排队的时候想个好笑的梗，一会儿讲给饭搭子。", "Think of a silly story for your lunch buddy while you queue."},
+  {"你说想吃辣，我递纸巾，猫猫团服务到位。", "Fancy some spice? I'll bring the tissues. Cat service is ready."},
+  {"晒晒便当也行，今天愿意欣赏它的人里有我。", "Lunchbox pictures are welcome. Count me among its admirers."},
+  {"坐下才发现拿了两双筷子？饭搭子有福啦。", "Got an extra pair of chopsticks? Your lunch buddy is in luck."},
+  {"谁说安静吃饭不热闹？盘里的口感可丰富了。", "A quiet lunch still has a whole parade of textures."},
+  {"去个你一直想试的窗口，回来给我个猫爪评分。", "Try that lunch counter you've been eyeing. Rate it in paw prints."},
+  {"有人问中午吃啥，就先报你最想吃的那个。", "If someone asks what's for lunch, name the thing you really want."},
+  {"饭搭子没空，我就在屏幕角上陪你等叫号。", "Lunch buddy busy? I'll wait for your order number with you."},
+  {"今天借你一点猫咪好奇心，看看隔壁桌吃了啥。", "Borrow my cat curiosity. What looks tasty at the next table?"},
+  {"好吃的东西值得点头，猫猫已经预先点上了。", "Good food deserves a nod. I'm nodding in advance."},
+  {"碰到同事就打个招呼，一句「吃了吗」也挺暖。", "A friendly hello on the way to lunch can warm the day."},
+  {"午饭时间允许闲聊，聊聊你最近爱吃的水果吧。", "Lunch is a fine time to talk about your new favorite fruit."},
+  {"刚好有空椅子，刚好菜也上齐，这就是运气。", "An empty chair just as the food arrives. That's lunch luck."},
+  {"今天做自己的饭搭子，好好听听自己想吃什么。", "Be your own lunch buddy today. What sounds good to you?"},
+  {"食堂门一推开，午饭的热闹就扑过来了。", "Open the canteen door and step into the lunchtime bustle."},
+  {"散座也有专属风景，选张你看着舒服的桌子。", "Every seat has a view. Pick a table that feels right."},
+  {"打饭阿姨今天手真稳的话，记得笑着说声谢谢。", "If you get a lovely scoop today, send a smile back across the counter."},
+  {"走得快的小伙伴先占座，走得慢的安心挑菜。", "Quick walkers can find seats while the rest enjoy choosing lunch."},
+  {"一顿午饭够讲完一个小故事，今天轮谁开头？", "Lunch is long enough for a little story. Who's going first?"},
+  {"如果你正帮同事带饭，我奖励你一个猫爪印。", "Picking up lunch for a colleague? That earns a little paw stamp."},
+  {"餐桌话题由你点单，今天想聊电影还是猫？", "Pick today's lunch conversation: movies or cats?"},
+  {"能一起吐槽食堂的辣椒，也是午间小默契。", "Laughing about the fiery peppers together counts as bonding."},
+  {"热菜分一筷，笑话分一句，这顿饭有滋有味。", "Share a taste and a joke. Now that's a satisfying lunch."},
+  {"独享最后一块土豆，不用谦让的时候真幸福。", "The last potato is all yours. A fine perk of lunch for one."},
+  {"说到好吃的眼睛会亮吧？我猜你已经有答案了。", "Your eyes light up over good food. I bet you've picked lunch."},
+  {"周围都在敲键盘，也可以轻声问句「吃饭去？」", "Even among clicking keyboards, a soft lunch invitation fits."},
+  {"打饭队排在哪儿？跟着拿餐盘的快乐小队走！", "Looking for the line? Follow the cheerful people with trays."},
+  {"小饭桌也装得下大笑声，今天找个好伙伴。", "Even a small lunch table has room for a big laugh."},
+  {"午饭时互换一个快乐消息，比配菜还下饭。", "Trade a happy bit of news over lunch. It goes with everything."},
+  {"看你挑菜认真的样子，我决定全票支持。", "You choose lunch so thoughtfully. You have my unanimous support."},
+  {"和同事走到岔路口，各吃各的最爱也很棒。", "Taking different paths to favorite lunches is lovely too."},
+  {"有人帮你留了座？那今天的午饭已经先甜了一口。", "Someone saved you a seat? Lunch is already a little sweeter."},
+  {"让饭搭子推荐一道菜，试试别人的心头好。", "Ask a lunch buddy for a dish they love. You might love it too."},
+  {"今天的饭后甜点可以是朋友讲的一个冷笑话。", "A friend's terrible pun can be today's lunch dessert."},
+  {"一起排队就聊美食，认真选菜也是正经事。", "Talk food while you queue. Choosing lunch deserves attention."},
+  {"餐盘还空着，胃口先坐满了，赶紧领菜去。", "Empty tray, full appetite. Time to fill in the blanks."},
+  {"午饭群里最动听的两个字，当然是「走哇」！", "My favorite reply to a lunch invitation? Let's go!"},
+  {"今天的食堂探店员是你，我在桌角等点评。", "You're today's canteen reviewer. I'll await the verdict at your desk."},
+  {"记得照顾自己的口味，团餐也可以加个喜欢的配菜。", "Even with a group order, pick a side dish you really like."},
+  {"吃饭遇到新同事，从「这道菜好吃」开始就好。", "Meet someone new at lunch? A good dish is a fine conversation starter."},
+  {"跟谁都能约顿饭，今天要不要和自己约一次？", "You can take anyone to lunch. How about taking yourself today?"},
+  {"餐桌的好位置给你，我有桌角就很满意啦。", "The good lunch seat is yours. I'm happy with my desk corner."},
+  {"{pet}举爪报名当饭搭子，自带呼噜背景音。", "{pet} volunteers as lunch buddy, with a complimentary purr."},
+  {"十一点半播报，今日工位正式飘入饭香。", "11:30 bulletin: the smell of lunch has reached your desk."},
+  {"午间气象台预测，你的餐盘局部有荷包蛋。", "Lunch forecast: a sunny-side-up egg may appear on your plate."},
+  {"喵喵导航启动，目的地设成你常去的窗口。", "Cat navigation is on. Destination: your favorite lunch counter."},
+  {"今天允许饭勺当指挥，你跟着香味走就行。", "Let the serving spoon conduct. Just follow the aroma."},
+  {"猫爪盖章，批准你去吃顿舒舒服服的午饭。", "Paw stamp granted for one comfortable lunch break."},
+  {"如果快乐有提示音，大概是微波炉的那声叮。", "If joy had a notification sound, it might be the microwave ding."},
+  {"饱饱小队缺个队长，你端起饭碗就能上任。", "The full-belly club needs a captain. Pick up your bowl!"},
+  {"午饭快讯：一双筷子正在等待最佳搭档。", "Lunch news: a pair of chopsticks is waiting for its favorite partner."},
+  {"菜单评选最受期待角色，你的午餐高票当选。", "Winner of today's most anticipated arrival: your lunch."},
+  {"我的胡须雷达说，你已经开始偷偷想菜单了。", "My whiskers tell me you're already thinking about the menu."},
+  {"今日工位暂离理由：响应肚子发来的吃饭邀请。", "Away from desk: accepting a lunch invitation from my stomach."},
+  {"十一点半的小彩铃，叮一声送你去干饭。", "A little 11:30 chime to send you on your lunch adventure."},
+  {"小猫友情提醒，筷子也等着上它们的白班。", "Friendly reminder: your chopsticks are ready for their day shift."},
+  {"午饭专席为你留着，入场券是个好胃口。", "Your lunch seat is reserved. An appetite is your ticket."},
+  {"今天请让炒勺发言，我在台下乖乖听香。", "Give the wok the floor today. I'll listen with my nose."},
+  {"猫猫的午餐节目开播，第一集叫「出发」。", "The cat lunch show begins. Episode one: off we go."},
+  {"你的碗向饭锅发起会面申请，应该秒通过。", "Your bowl requested a meeting with the rice pot. Instant approval."},
+  {"听，肚子里的饭点小鼓手已经开始彩排了。", "Listen, that little lunchtime drummer in your belly is rehearsing."},
+  {"屏幕交给我，炒面交给你，分工特别合理。", "I'll take the screen, you take the fried noodles. Good division of labor."},
+  {"今日午餐盲猜成功奖，是再夹一筷喜欢的菜。", "Guess today's special correctly and award yourself another bite."},
+  {"饭点的电梯下得格外有盼头，愿你不用等。", "The elevator ride to lunch feels special. Hope yours comes quickly."},
+  {"本喵发布寻物启事：寻找一份让你笑的午饭。", "This cat is looking for a lunch that will make you smile."},
+  {"饥饿值闪灯啦，快去找你的专属补给窗口。", "The hunger light is blinking. Head for your favorite counter."},
+  {"快乐进度条从第一口开始，吃完刚好满格。", "Your lunch happiness bar starts filling with the first bite."},
+  {"今天的碗申请加戏，别只让键盘当主角。", "Your bowl wants a starring role after the keyboard's long morning."},
+  {"十一点半敲个空碗，铛！你的午饭即将登场。", "Tap an empty bowl at 11:30. Ta-da, lunch is nearly here!"},
+  {"今天给米饭一个拥抱，用一勺香喷喷的菜。", "Give your rice a hug with a generous spoonful of something savory."},
+  {"热汤热菜排好队，等你来点兵点将。", "Hot dishes are lined up, ready for you to pick your team."},
+  {"肚肚发送了一个问号，食堂会给你答案。", "Your tummy sent a question mark. The canteen has the answer."},
+  {"今天给午饭取个名字，叫「上午辛苦啦」。", "Give today's lunch a name: Thanks for the morning."},
+  {"工位短暂切换到托猫服务，主人请安心用餐。", "Desk-sitting service is open. Your cat wishes you a lovely meal."},
+  {"饭点广播音量很轻，刚好够你的胃听见。", "This lunch announcement is just loud enough for your tummy."},
+  {"我用尾巴画个箭头，箭头那边是午饭！", "I'll draw an arrow with my tail. Lunch is that way!"},
+  {"菜单是今天最想读完的一页，慢慢翻。", "The menu may be today's most tempting page. Read at leisure."},
+  {"十一点半，今天的午饭有个专属收件人：你。", "11:30. Today's lunch has a very important addressee: you."},
+  {"别忘带走好心情，我刚把它塞进你饭兜里。", "Take your good mood along. I tucked it into your lunch bag."},
+  {"饭勺举起来像接力棒，上午这棒辛苦啦。", "The ladle looks like a relay baton. Good run this morning!"},
+  {"我在屏幕角当望远镜，替你盼着外卖小袋。", "I'll be the little lookout for your lunch delivery."},
+  {"午餐侦探请出动，线索是空气里的芝麻香。", "Lunch detective, you're up. Follow the scent of sesame."},
+  {"一份午餐换一脸满足，这笔买卖我举爪。", "One lunch for one happy smile? You've got my paw of approval."},
+  {"我的午间技能很单纯，准时提醒你吃饭。", "My lunchtime talent is simple: reminding you when it's time to eat."},
+  {"如果菜会招手，你最喜欢的那道肯定摇得最用力。", "If dishes could wave, your favorite would be waving hardest."},
+  {"饭点到了，连鼠标都想趴下来闻闻香。", "Lunchtime. Even the mouse wants to stop and sniff the air."},
+  {"干饭号准备发车，请带好餐具和期待上车。", "The lunch express is boarding. Bring your cutlery and appetite."},
+  {"今日份幸运色，交给你最想吃的菜决定。", "Let your favorite lunch dish pick today's lucky color."},
+  {"猫猫把午餐频道调好啦，正在播放锅铲小夜曲。", "Lunch radio is tuned in. Now playing a wok-and-spatula serenade."},
+  {"午饭窗口像扭蛋机，今天希望抽到心头好。", "Today's lunch counter is a surprise machine. Hope you get a favorite."},
+  {"这一餐的主线任务是开心，支线任务是加菜。", "Lunch quest: enjoy yourself. Optional side quest: a side dish."},
+  {"午间小剧场售票完毕，快去和你的饭碗会合。", "The lunchtime stage is set. Go meet your bowl."},
+  {"喵星午餐台提醒你，最重要的嘉宾还没入座！", "Cat lunch radio reports its guest of honor has yet to sit down!"},
+  {"晴天适合拎饭散步，阴天适合捧碗热汤。", "Sunny day? Take lunch for a stroll. Cloudy day? Hold a warm bowl."},
+  {"雨点敲窗也不碍事，把午饭吃得热热闹闹。", "Let the rain tap the window while you enjoy a cheerful lunch."},
+  {"如果还在忙，先记住你想吃什么，收好尾就去。", "Still busy? Pick something you'd like, then wrap up and go."},
+  {"值班换饭的伙伴辛苦啦，轮到你就安心坐下。", "Taking turns for lunch? When your turn comes, settle in and enjoy."},
+  {"天气凉就捧暖碗，天气热就找个阴凉座。", "Cool day, warm bowl. Hot day, shady lunch seat."},
+  {"今天的阳光刚好配午餐，隔着窗也分你一点。", "A little sunshine goes nicely with lunch, even through a window."},
+  {"周围安安静静也挺好，适合认真听油饼咔嚓。", "A quiet room is perfect for hearing a crispy pancake crackle."},
+  {"午饭可以吃得简单，喜欢这一口就值得。", "A simple lunch is enough when you love what's on the plate."},
+  {"还没想好吃啥？先出门，沿路的香味会帮忙。", "No lunch plan yet? Head out and let the aromas help."},
+  {"刚忙完一阵子？趁热把属于你的午间时间领走。", "Finished a busy spell? Claim a little midday time while it's fresh."},
+  {"你的饭盒有几层，今天就有几层拆礼物的快乐。", "Each tier of your lunchbox is another little present to open."},
+  {"今天要走远一点吃饭吗？把来回当午间散步。", "Walking farther for lunch? Enjoy the trip as your midday stroll."},
+  {"落座前抬头看看，窗外说不定正好有片好看的云。", "Look up before sitting down. A lovely cloud might be passing."},
+  {"不用等到饿过头，十一点半可以开始张罗啦。", "It's 11:30. Start getting lunch together before hunger gets loud."},
+  {"午饭的小讲究，是给最爱的一口留到合适的时候。", "One lunch ritual: save your favorite bite for just the right moment."},
+  {"有时候一碗白粥配小菜，也很有回家的感觉。", "Sometimes plain congee and pickles taste just like home."},
+  {"忙碌的上午告一段落，热饭会认真招待你。", "Let a warm meal welcome you after a busy morning."},
+  {"午饭闻到烤红薯的甜香，步子都能轻一点。", "The sweet scent of roast yam can put a spring in a lunch walk."},
+  {"来一份你点过三次还想点第四次的午饭吧。", "Order that lunch you've loved three times and still want a fourth."},
+  {"午餐里藏点酸香，像给困倦的小脑袋开扇窗。", "A tangy bite at lunch feels like opening a little window."},
+  {"饭后水果想好了吗？挑一个颜色最讨喜的。", "Fruit after lunch? Pick the color that cheers you up."},
+  {"看到刚炸好的藕盒，我替你心动一秒。", "Freshly fried lotus-root patties? My heart skipped a beat for you."},
+  {"今天的午餐可以从剥一只暖暖的茶叶蛋开始。", "Start lunch by peeling a warm tea egg, if one catches your eye."},
+  {"切开的橙子像个小太阳，饭后来一瓣刚刚好。", "An orange slice makes a little sun to round off lunch."},
+  {"饭菜再平常，能坐下来好好吃也是件好事。", "Even an ordinary plate is lovely when you can sit and savor it."},
+  {"去食堂顺便吹吹风，午间散心从门口开始。", "Catch a little breeze on your way. The break starts at the door."},
+  {"愿你今日的饭有嚼头，饭后的时光有盼头。", "May lunch have a satisfying bite and a lovely moment afterward."},
+  {"今天的豆角够不够香？等你回来用表情回答。", "How good are the green beans today? Your face will tell me later."},
+  {"米饭盛进碗里的声音，比催办提示音亲切多了。", "Rice landing in a bowl is such a friendly lunchtime sound."},
+  {"忙到现在也该喘口气，跟热汤一起慢慢吹。", "Take a breather. Start with a gentle puff over hot soup."},
+  {"如果吃得早，饭后那点清静可是午间限定。", "An early lunch comes with a little quiet time afterward."},
+  {"饭盒里的颜色越看越可爱，肯定有人认真准备了。", "Those lunchbox colors look like someone packed them with care."},
+  {"有空问问肚子几分饱，这顿饭的节奏你掌勺。", "Check in with your appetite. You're in charge of the lunch pace."},
+  {"今天为自己选个称心的配菜，就当上午的掌声。", "Pick a side dish you love as a little applause for your morning."},
+  {"太阳走到半路，你也可以停在饭桌边歇一歇。", "The sun's halfway across. Take a rest at the lunch table."},
+  {"要是窗口剩最后一份爱吃的，今天真是赚到。", "That last helping of your favorite dish? A genuine lunch win."},
+  {"午饭像个小逗号，吃饱再接着写今天。", "Lunch is a little comma. Pick up the day's sentence afterward."},
+  {"今天的菜单要是一般，也给自己挑杯喜欢的饮品。", "Menu a little ordinary? Find a drink you enjoy alongside it."},
+  {"饭刚端稳别急，找个舒服坐姿再开动。", "Settle into a comfy seat before you tuck into that tray."},
+  {"午休的时间装不下太多事，装下一顿好饭就很好。", "A short lunch break has room enough for one good meal."},
+  {"若是午饭约好很久了，今天终于可以大快朵颐啦。", "Been looking forward to this lunch date? Time to tuck in."},
+  {"一碗饭，两只筷，三分闲情，午间配方齐了。", "A bowl, two chopsticks, and a little leisure. Lunch recipe complete."},
+  {"开盖前猜猜今天最香的一口，吃完揭晓答案。", "Guess the best bite before you open the lid. Lunch will tell."},
+  {"饭后别忙着把笑容收起来，带回工位我也想看。", "Bring that post-lunch smile back. I'd love to see it."},
+  {"饭桌旁坐一会儿，等胃说「谢谢款待」再走。", "Linger until your tummy says thanks for the meal."},
+  {"今天的幸福装在餐盘里，端稳，慢慢享用呀。", "Happiness is on your tray today. Carry it carefully and enjoy."},
+  {"午间空档到了，愿你从第一口到最后一口都自在。", "Your midday pause is here. Enjoy it from first bite to last."},
+  {"午饭吃什么由你点，午休要不要做梦也随你。", "Lunch is yours to choose, and the afternoon dreams are yours too."},
+  {"{pet}替你守住这一小块桌面，你去享受热饭吧。", "{pet} will hold this corner of the desk. Go enjoy a hot lunch."},
+  {"十一点半，祝你遇上对胃口的饭，也遇上刚好的小憩。", "11:30. May lunch hit the spot and leave time for a little rest."},
+};
+static_assert(std::size(lunchBreakGreetings) == 300);
 
 inline Lines weeklyLines(int day, GreetingPeriod period) {
-    if (period == GreetingPeriod::overtime) return {overtimeGreetings.data(), overtimeGreetings.size()};
-    if (period == GreetingPeriod::midnight) return {midnightGreetings.data(), midnightGreetings.size()};
-    static constexpr const DayGreetings* week[]{
-        &monday, &tuesday, &wednesday, &thursday, &friday, &saturday, &sunday,
-    };
-    const auto& copy = *week[day];
-    switch (period) {
-        case GreetingPeriod::lunch: return {copy.lunch.data(), copy.lunch.size()};
-        case GreetingPeriod::evening: return {copy.evening.data(), copy.evening.size()};
-        default: return {copy.opening.data(), copy.opening.size()};
-    }
+  if (period == GreetingPeriod::lunchBreak) return {lunchBreakGreetings, 0, std::size(lunchBreakGreetings)};
+  if (period == GreetingPeriod::overtime) return {nullptr, 700, specialTimedLineCount};
+  if (period == GreetingPeriod::midnight) return {nullptr, 800, specialTimedLineCount};
+  const std::size_t base = static_cast<std::size_t>(day) * 100;
+  switch (period) {
+    case GreetingPeriod::lunch: return {nullptr, base + 60, timedLineCount};
+    case GreetingPeriod::evening: return {nullptr, base + 80, timedLineCount};
+    default: return {nullptr, base, openingLineCount};
+  }
 }
 
 } // namespace detail

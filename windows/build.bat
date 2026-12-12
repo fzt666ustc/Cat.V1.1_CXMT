@@ -11,11 +11,14 @@ if errorlevel 1 (
 rc /nologo /fo resource.res resource.rc
 if errorlevel 1 exit /b 1
 
-cl /nologo /std:c++17 /O2 /MT /EHsc /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 ^
-   /W3 src\main.cpp resource.res /Fe:Cat.exe ^
-   /link /SUBSYSTEM:WINDOWS /MANIFEST:NO ^
+cl /nologo /std:c11 /O1 /MT /c ..\shared\photo-head.c
+if errorlevel 1 exit /b 1
+
+cl /nologo /std:c++17 /O1 /Gw /Gy /MT /EHsc /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 ^
+   /W3 src\main.cpp photo-head.obj resource.res /Fe:Cat.exe ^
+   /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF ^
    user32.lib gdi32.lib gdiplus.lib shell32.lib advapi32.lib wtsapi32.lib ole32.lib comctl32.lib uuid.lib winmm.lib
 if errorlevel 1 exit /b 1
 
-del /q main.obj resource.res 2>nul
+del /q main.obj photo-head.obj resource.res 2>nul
 echo Built %~dp0Cat.exe

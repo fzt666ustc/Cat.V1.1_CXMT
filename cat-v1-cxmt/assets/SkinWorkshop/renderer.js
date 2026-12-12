@@ -1274,6 +1274,8 @@
   }
 
   function drawEar3D(ctx, isLeft, yawRad, pitchRad, fold, twitch, skin, outlineOnly) {
+    if (skin.hasPhotoHead) return;
+    if (outlineOnly && skin.palette.earOuter.a === 0 && skin.palette.body.a === 0 && skin.decorations.some(d => d.anchor === 'face')) return;
     if (isDazedSkin(skin)) {
       if (!outlineOnly) drawDazedEar(ctx, isLeft ? -1 : 1, yawRad, pitchRad, fold, twitch);
       return;
@@ -1406,7 +1408,15 @@
     ctx.restore();
   }
 
+  function clipTemplateSkull(ctx, skin, head, state, outline = false) {
+    if (!skin.hasPhotoHead || (!outline && skin.palette.body.a === 0)) return;
+    drawPolyline(ctx,jawSide(false,skin.shape.cheekFullness),true,
+      p => headPoint(p,false,skin,head,state));
+    ctx.clip();
+  }
+
   function drawUnifiedSilhouette(ctx, seatX, seatY, headCenter, breath, state, skin, outlineOnly) {
+    if (outlineOnly && skin.palette.body.a === 0 && skin.decorations.some(d => d.anchor === 'face')) return;
     if (isDazedSkin(skin)) {
       if (!outlineOnly) drawDazedSilhouette(ctx, seatX, seatY, headCenter, state);
       return;
@@ -1483,6 +1493,7 @@
 
     if (outlineOnly) {
       ctx.save();
+      clipTemplateSkull(ctx,skin,headCenter,state,true);
       traceSilhouette();
       ctx.strokeStyle = WHITE_OUTLINE_CSS;
       ctx.lineWidth = WHITE_OUTLINE_W * 2.0;
@@ -1503,6 +1514,7 @@
     const headTex = getPartTextureSource(skin, 'head');
 
     ctx.save();
+    clipTemplateSkull(ctx,skin,headCenter,state);
     if (!pal.bodyShade) {
       traceSilhouette();
       ctx.fillStyle = rgbaToCss(pal.body);
@@ -1562,7 +1574,7 @@
       }
 
       // 2.5D Colorpoint face mask (base coat shading underneath custom regions & marks)
-      if (pal.points) {
+      if (pal.points && !skin.hasPhotoHead) {
         const mid = pal.pointsMid || pal.points;
         const yawRad = yaw * RIG.yawPerUnit, pitchRad = pitch * RIG.pitchPerUnit;
         ctx.save();
@@ -1652,8 +1664,10 @@
 
       if (bodyTex) {
         ctx.save();
-        drawPolyline(ctx, bodyJawSide, true, headMap);
-        ctx.clip();
+        if(!skin.decorations.some(d=>d.photoHead?.eyes)){
+          drawPolyline(ctx, bodyJawSide, true, headMap);
+          ctx.clip();
+        }
         ctx.translate(seatX, seatY);
         ctx.rotate(bTilt);
         ctx.scale(bw * sx, sy);
@@ -1699,6 +1713,7 @@
 
     if (pal.outline) {
       ctx.save();
+      clipTemplateSkull(ctx,skin,headCenter,state,true);
       traceSilhouette();
       ctx.strokeStyle = rgbaToCss(pal.outline);
       ctx.lineWidth = 1.0;
@@ -2039,6 +2054,7 @@
   }
 
   function drawHeadFeatures(ctx, center, state, eyeThemeName, skin, scruffStartle, scruffWide, overrideSkinIris) {
+    if (skin.hasPhotoHead) return;
     ctx.save();
     ctx.translate(center.x, center.y);
     ctx.rotate(state.headTilt);
@@ -5508,6 +5524,7 @@
         traceLimbRim(l); ctx.stroke();
       }
       drawEars(true);
+      clipTemplateSkull(ctx,skin,headCenter,state,true);
       traceLongCatSilhouette(); ctx.stroke();
       ctx.restore();
     }
@@ -5521,6 +5538,7 @@
       for (const l of [backLeftLimb, backRightLimb, frontLeftLimb, frontRightLimb]) {
         traceLimbRim(l); ctx.stroke();
       }
+      clipTemplateSkull(ctx,skin,headCenter,state,true);
       traceLongCatSilhouette(); ctx.stroke();
       ctx.restore();
     }
@@ -5637,6 +5655,7 @@
     drawEars(false);
 
     // 4. Unified Front-Facing Long-Cat Head + Subtle Scruff Pinch + Stretched Torso
+    if (skin.hasPhotoHead) drawDecorations(ctx,rumpCenterX,torsoBottomY,headCenter,state,skin,{anchors:['face'],decoAnchors,chinUnderlay:true});
     const headMap = (p) => headPoint(p, false, skin, headCenter, state);
     const skullMap = (p) => headPoint(p, true, skin, headCenter, state);
 
@@ -5693,6 +5712,7 @@
       ctx.restore();
     } else {
       ctx.save();
+      clipTemplateSkull(ctx,skin,headCenter,state);
       traceLongCatSilhouette();
       ctx.fillStyle = rgbaToCss(pal.body);
       ctx.fill();
@@ -5744,7 +5764,7 @@
       }
 
       // 2.5D Colorpoint face mask (Siamese / Ragdoll)
-      if (pal.points) {
+      if (pal.points && !skin.hasPhotoHead) {
         const mid = pal.pointsMid || pal.points;
         ctx.save();
         ctx.translate(headCenter.x, headCenter.y + 3.0);
@@ -5856,13 +5876,14 @@
         ctx.save();
         ctx.strokeStyle = pal.outline ? rgbaToCss(pal.outline) : 'rgba(46,38,31,0.22)';
         ctx.lineWidth = pal.outline ? 1.5 : 1.05;
+        clipTemplateSkull(ctx,skin,headCenter,state,true);
         traceLongCatSilhouette();
         ctx.stroke();
         ctx.restore();
       }
 
       // Subtle soft chin shadow curve (skip when custom head pixel texture is painted, to avoid a double-chin seam)
-      if (!dragHeadTex) {
+      if (!skin.hasPhotoHead && !dragHeadTex) {
         ctx.save();
         ctx.strokeStyle = isBlackRim
           ? 'rgba(255,255,255,0.16)'
@@ -7442,6 +7463,7 @@
     // 3D ears
     drawEarsLayer(false);
 
+    if (skin.hasPhotoHead) drawDecorations(ctx,seatX,seatY,headCenter,state,skin,{anchors:['face'],chinUnderlay:true});
     drawUnifiedSilhouette(ctx, seatX, seatY, headCenter, breath, state, skin, false);
 
     drawHindFootLayer(false);
@@ -7988,7 +8010,7 @@
   }
 
   function getPartTextureSource(skin, key) {
-    if (!skin) return null;
+    if (!skin || (skin.hasPhotoHead && window.KuroSpec.isPhotoFacePart(key))) return null;
     const live = skin._livePartTextures && skin._livePartTextures[key];
     if (live && live.width > 0 && live.height > 0) {
       const rev = (skin._livePartTextureRev && skin._livePartTextureRev[key]) || 0;
@@ -8356,11 +8378,21 @@
     const yawRad = state.headYaw * RIG.yawPerUnit;
     const pitchRad = state.headPitch * RIG.pitchPerUnit;
     const override = decoAnchors && decoAnchors[deco.anchor];
+    const img = getDecorationImage(deco.png);
+    const photoHead = img && window.KuroPhotoHead.descriptor(deco,skin,img);
     let at = { x: headCenter.x, y: headCenter.y };
     let rot = 0, kx = 1, ky = 1, alpha = 1, hidden = false;
     let offsetScaleX = 1, offsetScaleY = 1;
 
-    if (override) {
+    if (photoHead && !override) {
+      // The old sticker anchor already projected the face plane forward. The
+      // volume now provides that displacement, so rotate about the throat.
+      at=headPoint({x:deco.offsetX,y:4+deco.offsetY},true,skin,headCenter,state);
+      at.x-=(state.headYaw || 0)*RIG.headShiftPerYaw*.78;
+      at.y+=Math.sin(pitchRad)*9*skin.shape.headScale;
+      rot=state.headTilt; kx=skin.shape.headScale; ky=kx*Math.cos(pitchRad);
+      offsetScaleX=offsetScaleY=kx;
+    } else if (override) {
       hidden = !!override.hidden;
       alpha = override.alpha !== undefined ? override.alpha : 1;
       rot = override.rot || 0;
@@ -8431,7 +8463,6 @@
       offsetScaleX = 1;
       offsetScaleY = 1;
     }
-    const img = getDecorationImage(deco.png);
     const w = img ? img.naturalWidth : 64;
     const h = img ? img.naturalHeight : 64;
     const scale = 0.5 * deco.scale; // 2x authored stickers: 1 image px = 0.5 canvas units
@@ -8446,6 +8477,7 @@
       w,
       h,
       img,
+      photoHead,
       alpha,
       hidden
     };
@@ -8462,8 +8494,12 @@
     for (const d of skin.decorations) {
       if (allow && !allow.includes(d.anchor)) continue;
       const tf = getDecorationTransform(d, skin, seatX, seatY, headCenter, state, decoAnchors);
-      if (tf.hidden || tf.alpha <= 0.01 || !tf.img) continue;
+      if (tf.hidden || tf.alpha <= 0.01 || !tf.img || (opts.chinUnderlay && !tf.photoHead)) continue;
       ctx.save();
+      if (opts.chinUnderlay) {
+        const size=skin.shape.headScale;
+        ctx.beginPath();ctx.ellipse(headCenter.x,headCenter.y+34*size,24*size,13*size,0,0,2*Math.PI);ctx.clip();
+      }
       if (tf.alpha < 1) ctx.globalAlpha *= tf.alpha;
       ctx.translate(tf.at.x, tf.at.y);
       ctx.rotate(tf.totalRot);
@@ -8483,7 +8519,17 @@
         (!explicitPendant && ((tf.w === 260 && tf.h === 148) || (tf.w === 58 && tf.h === 102) || (d._customNameTag && d._nameTagConfig && d._nameTagConfig.style === 'tag')))
       );
 
-      if (isHingedCollar) {
+      if (tf.photoHead) {
+        const frame=window.KuroPhotoHead.pose(tf.img,tf.photoHead,state.headYaw || 0);
+        const width=tf.w*frame.widthFactor;
+        if (opts.chinUnderlay) {
+          // Repeat the posed chin fur just behind the shoulder. Opaque body paint
+          // covers it; only a small transparent break can reveal these pixels.
+          const reach=(2+4*Math.abs(state.headYaw || 0))*skin.shape.headScale;
+          ctx.translate(0,Math.min(tf.h*.10,reach/tf.sy));
+        }
+        ctx.drawImage(frame.image,-width/2,-tf.h/2,width,tf.h);
+      } else if (isHingedCollar) {
         // Cylindrical 3D collar wrap + gravity pendulum pendant:
         // Outer left/right tips stay pinned to neck silhouette, while center bow/lanyard + clasp + pendant glide with headYaw!
         const splitRatio = explicitPendant && typeof explicitPendant.splitY === 'number' ? explicitPendant.splitY : (84 / 216);

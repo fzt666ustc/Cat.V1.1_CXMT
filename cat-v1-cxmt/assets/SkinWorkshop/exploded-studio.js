@@ -64,7 +64,7 @@
   let rafId = 0;
 
   // Brush & tool states
-  // Tools: 'selectRect' | 'selectLasso' | 'pen' | 'calligraphy' | 'soft' | 'airbrush' | 'smudge' | 'fillBrush' | 'bucket' | 'eraser' | 'eyedropper'
+  // Tools: 'selectRect' | 'selectLasso' | 'pen' | 'line' | 'curve' | 'calligraphy' | 'soft' | 'airbrush' | 'smudge' | 'fillBrush' | 'bucket' | 'eraser' | 'eyedropper'
   let activeTool = 'calligraphy';
   let prevDrawTool = 'calligraphy';
   let brushColor = '#1A1A1E';
@@ -72,6 +72,7 @@
   let brushAlpha = 1.0;
   let bucketTolerance = 32;
   let mirrorEnabled = true;
+  let shapeFilled = true;
 
   // Active pixel stroke session state
   let drawing = false;
@@ -84,6 +85,11 @@
   // Selection marquee / lasso / floating transform state
   let marqueeDraft = null; // { kind: 'rect'|'lasso', texKey, startW, curW, ptsW: [] }
   let transformDrag = null; // { mode: 'move'|'scale'|'rotate', corner, startW, cx, cy, scaleX, scaleY, rot, startAngle, startDist }
+  // Straight line & single-handle quadratic Bezier curve interactive draft
+  // Line:  { kind: 'line', texKey, startW, endW, rawEndW, snappedDeg }
+  // Curve: { kind: 'curve', stage: 'endpoints'|'bend', texKey, p0W, midW, p2W, activeHandle }
+  let shapeDraft = null;
+  let shiftKeyHeld = false;
 
   // Top-right PS floating corner state
   let activeCornerTab = null; // null | 'brush' | 'body' | 'layers'
@@ -140,6 +146,9 @@
   let selectionBarEl = null;
   let selInfoEl = null;
   let selDebgBtn = null;
+  let curveBarEl = null;
+  let curveInfoEl = null;
+  let curveMirrorEl = null;
   let skeletonToggleBtn = null;
   let sizeInput = null;
   let sizeValEl = null;
@@ -148,6 +157,7 @@
   let bucketTolRow = null;
   let bucketTolInput = null;
   let bucketTolValEl = null;
+  let shapeModeRow = null;
   let colorInput = null;
   let swatchesWrap = null;
   let zoomBarEl = null;
@@ -370,6 +380,177 @@
       return { space: 'body', x: p.x / bw, y: p.y };
     }
     return { space: partId === 'head' ? 'head' : partId, x: p.x, y: p.y };
+  }
+
+  function fromPartCanvasFixed(partId, texKey, cPt) {
+    if (partId === 'ears') {
+      const isRight = texKey === 'rightEar';
+      const cx = isRight ? CW * 0.71 : CW * 0.29;
+      const sign = isRight ? -1 : 1;
+      return { space: texKey, x: ((cPt.x - cx) / 2.0) * sign, y: (cPt.y - CH * 0.80) / 2.0 };
+    }
+    if (partId === 'eyes') {
+      const isRight = texKey === 'rightIris';
+      const cx = isRight ? CW * 0.70 : CW * 0.30;
+      return { space: texKey, x: (cPt.x - cx) / 6.8, y: (cPt.y - CH * 0.50) / 6.8 };
+    }
+    if (partId === 'hindPaws') {
+      const isRight = texKey === 'rightHindPaw';
+      const cx = isRight ? CW * 0.70 : CW * 0.30;
+      return { space: texKey, x: (cPt.x - cx) / 88.0, y: (cPt.y - CH * 0.50) / 88.0 };
+    }
+    return fromPartCanvas(partId, cPt);
+  }
+
+  function snapPointAngle45(startPt, curPt) {
+    const dx = curPt.x - startPt.x;
+    const dy = curPt.y - startPt.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.5) return { x: curPt.x, y: curPt.y, deg: 0 };
+    const step = Math.PI / 4;
+    const snappedRad = Math.round(Math.atan2(dy, dx) / step) * step;
+    let deg = Math.round((snappedRad * 180) / Math.PI);
+    deg = ((deg % 180) + 180) % 180;
+    return {
+      x: startPt.x + Math.cos(snappedRad) * dist,
+      y: startPt.y + Math.sin(snappedRad) * dist,
+      deg
+    };
+  }
+
+  function constrainSquarePoint(startPt, curPt) {
+    const dx = curPt.x - startPt.x;
+    const dy = curPt.y - startPt.y;
+    const side = Math.max(Math.abs(dx), Math.abs(dy));
+    return {
+      x: startPt.x + (dx < 0 ? -side : side),
+      y: startPt.y + (dy < 0 ? -side : side)
+    };
+  }
+
+  function curveControlFromMid(p0, mid, p2) {
+    return {
+      x: 2 * mid.x - 0.5 * (p0.x + p2.x),
+      y: 2 * mid.y - 0.5 * (p0.y + p2.y)
+    };
+  }
+
+  function syncMirrorCheckboxes(enabled) {
+    mirrorEnabled = !!enabled;
+    if (mirrorToggleEl && mirrorToggleEl.checked !== mirrorEnabled) mirrorToggleEl.checked = mirrorEnabled;
+    if (curveMirrorEl && curveMirrorEl.checked !== mirrorEnabled) curveMirrorEl.checked = mirrorEnabled;
+  }
+
+  function updateCurveBarUI() {
+    if (!curveBarEl) return;
+    const active = mode === 'part' && !!shapeDraft && shapeDraft.kind === 'curve' && shapeDraft.stage === 'bend';
+    curveBarEl.hidden = !active;
+    if (active && curveMirrorEl) {
+      const canMir = !!(PART_BY_ID[selectedPartId] && PART_BY_ID[selectedPartId].canMirror);
+      curveMirrorEl.checked = mirrorEnabled;
+      curveMirrorEl.disabled = !canMir;
+      if (curveMirrorEl.parentElement) curveMirrorEl.parentElement.style.opacity = canMir ? '' : '0.45';
+    }
+  }
+
+  function cancelShapeDraft() {
+    if (!shapeDraft) return false;
+    shapeDraft = null;
+    updateCurveBarUI();
+    if (canvas && mode === 'part') canvas.style.cursor = cursorForActiveTool();
+    requestRedraw();
+    return true;
+  }
+
+  function commitShapeDraft() {
+    if (!shapeDraft || !Layers || mode !== 'part') return false;
+    const d = shapeDraft;
+    shapeDraft = null;
+    updateCurveBarUI();
+
+    const size = brushPartSizeFor(selectedPartId);
+    const common = { color: brushColor, size, alpha: brushAlpha };
+    let primaryOp = null;
+    let mirrorOp = null;
+    let label = '直线绘制';
+
+    if (d.kind === 'line') {
+      if (Math.hypot(d.endW.x - d.startW.x, d.endW.y - d.startW.y) < 1.2) {
+        requestRedraw();
+        return false;
+      }
+      const p0 = fromPartCanvasFixed(selectedPartId, d.texKey, d.startW);
+      const p2 = fromPartCanvasFixed(selectedPartId, d.texKey, d.endW);
+      primaryOp = Object.assign({ texKey: d.texKey, kind: 'line', p0, p2 }, common);
+      const m0 = mirrorTargetFor(selectedPartId, d.texKey, p0);
+      const m2 = mirrorTargetFor(selectedPartId, d.texKey, p2);
+      if (m0 && m2 && m0.texKey === m2.texKey) {
+        mirrorOp = Object.assign({ texKey: m0.texKey, kind: 'line', p0: m0.pt, p2: m2.pt }, common);
+      }
+    } else if (d.kind === 'curve') {
+      if (Math.hypot(d.p2W.x - d.p0W.x, d.p2W.y - d.p0W.y) < 1.5) {
+        requestRedraw();
+        return false;
+      }
+      const ctrlW = curveControlFromMid(d.p0W, d.midW, d.p2W);
+      const p0 = fromPartCanvasFixed(selectedPartId, d.texKey, d.p0W);
+      const p1 = fromPartCanvasFixed(selectedPartId, d.texKey, ctrlW);
+      const p2 = fromPartCanvasFixed(selectedPartId, d.texKey, d.p2W);
+      primaryOp = Object.assign({ texKey: d.texKey, kind: 'curve', p0, p1, p2 }, common);
+      const m0 = mirrorTargetFor(selectedPartId, d.texKey, p0);
+      const m1 = mirrorTargetFor(selectedPartId, d.texKey, p1);
+      const m2 = mirrorTargetFor(selectedPartId, d.texKey, p2);
+      if (m0 && m1 && m2 && m0.texKey === m2.texKey) {
+        mirrorOp = Object.assign({ texKey: m0.texKey, kind: 'curve', p0: m0.pt, p1: m1.pt, p2: m2.pt }, common);
+      }
+      label = '曲线绘制';
+    } else if (d.kind === 'ellipse' || d.kind === 'rect') {
+      if (Math.abs(d.endW.x - d.startW.x) < 1.2 || Math.abs(d.endW.y - d.startW.y) < 1.2) {
+        requestRedraw();
+        return false;
+      }
+      const p0 = fromPartCanvasFixed(selectedPartId, d.texKey, d.startW);
+      const p1 = fromPartCanvasFixed(selectedPartId, d.texKey, d.endW);
+      const shapeCommon = Object.assign({ filled: shapeFilled }, common);
+      primaryOp = Object.assign({ texKey: d.texKey, kind: d.kind, p0, p1 }, shapeCommon);
+      const m0 = mirrorTargetFor(selectedPartId, d.texKey, p0);
+      const m1 = mirrorTargetFor(selectedPartId, d.texKey, p1);
+      if (m0 && m1 && m0.texKey === m1.texKey) {
+        mirrorOp = Object.assign({ texKey: m0.texKey, kind: d.kind, p0: m0.pt, p1: m1.pt }, shapeCommon);
+      }
+      label = d.kind === 'ellipse' ? '椭圆绘制' : '矩形绘制';
+    }
+
+    const ok = primaryOp
+      ? ((d.kind === 'ellipse' || d.kind === 'rect')
+          ? Layers.commitShapePair(primaryOp, mirrorOp, label)
+          : Layers.commitPathStrokePair(primaryOp, mirrorOp, label))
+      : false;
+    if (ok) {
+      notifyChange(false, false);
+      renderPartLayersDrawer();
+    }
+    if (canvas && mode === 'part') canvas.style.cursor = cursorForActiveTool();
+    requestRedraw();
+    return ok;
+  }
+
+  function hitTestCurveHandles(wPt, d, effScale) {
+    if (!d || d.kind !== 'curve' || d.stage !== 'bend') return null;
+    const hitR = 11 / Math.max(0.4, effScale);
+    if (Math.hypot(wPt.x - d.midW.x, wPt.y - d.midW.y) <= hitR * 1.25) return 'mid';
+    if (Math.hypot(wPt.x - d.p0W.x, wPt.y - d.p0W.y) <= hitR) return 'p0';
+    if (Math.hypot(wPt.x - d.p2W.x, wPt.y - d.p2W.y) <= hitR) return 'p2';
+    // Also allow grabbing near the curve body to bend smoothly
+    const ctrl = curveControlFromMid(d.p0W, d.midW, d.p2W);
+    for (let i = 1; i < 16; i++) {
+      const t = i / 16;
+      const u = 1 - t;
+      const qx = u * u * d.p0W.x + 2 * u * t * ctrl.x + t * t * d.p2W.x;
+      const qy = u * u * d.p0W.y + 2 * u * t * ctrl.y + t * t * d.p2W.y;
+      if (Math.hypot(wPt.x - qx, wPt.y - qy) <= hitR * 1.1) return 'mid';
+    }
+    return null;
   }
 
   function getCompositeOf(texKey) {
@@ -1429,11 +1610,30 @@
     return toPartCanvas(partId, pt, texKey);
   }
 
+  function imagePlacement(partId, texKey, skin) {
+    const sp = Spec.PART_TEXTURE_SPECS[texKey];
+    const start = partPtToWorldCanvas(partId, texKey, {x: sp.x0, y: sp.y0}, skin);
+    const end = partPtToWorldCanvas(partId, texKey, {x: sp.x1, y: sp.y1}, skin);
+    const toTexture = (x, y) => Layers.partToTex(texKey, fromPartCanvasFixed(partId, texKey, {x, y}));
+    const origin = toTexture(start.x, start.y);
+    const right = toTexture(start.x + 1, start.y);
+    const down = toTexture(start.x, start.y + 1);
+    return {
+      boardToTex: [right.x-origin.x, right.y-origin.y, down.x-origin.x, down.y-origin.y],
+      boardWidth: Math.abs(end.x-start.x), boardHeight: Math.abs(end.y-start.y)
+    };
+  }
+
   // Convert floatingTransform center/size/rotation to world canvas geometry
   function getFloatingWorldBox(ft, skin, partId) {
     if (!ft) return null;
     const sp = Spec.PART_TEXTURE_SPECS[ft.texKey];
     if (!sp) return null;
+    if (ft.boardToTex) {
+      const center = partPtToWorldCanvas(partId, ft.texKey, Layers.texToPart(ft.texKey, ft.cx, ft.cy), skin);
+      return {cx: center.x, cy: center.y, hw: ft.w * ft.scaleX / 2, hh: ft.h * ft.scaleY / 2,
+        rot: ft.rot, stretch: true};
+    }
     const tlPart = Layers.texToPart(ft.texKey, ft.cx - ft.w * ft.scaleX * 0.5, ft.cy - ft.h * ft.scaleY * 0.5);
     const brPart = Layers.texToPart(ft.texKey, ft.cx + ft.w * ft.scaleX * 0.5, ft.cy + ft.h * ft.scaleY * 0.5);
     const cPart = Layers.texToPart(ft.texKey, ft.cx, ft.cy);
@@ -1808,6 +2008,7 @@
           [-box.hw, -box.hh], [box.hw, -box.hh],
           [box.hw, box.hh], [-box.hw, box.hh]
         ];
+        if (box.stretch) corners.push([-box.hw, 0], [box.hw, 0], [0, -box.hh], [0, box.hh]);
         for (let ci = 0; ci < corners.length; ci++) {
           ctx.beginPath();
           ctx.arc(corners[ci][0], corners[ci][1], hr, 0, Math.PI * 2);
@@ -1821,8 +2022,161 @@
       }
     }
 
+    // Active Straight Line / Single-Handle Quadratic Bezier Curve preview (primary + mirror)
+    if (shapeDraft) {
+      const wScale = (PART_VIEW[partId] && PART_VIEW[partId].scale) || 3.55;
+      const strokeW = Math.max(1.4, brushPartSizeFor(partId) * wScale);
+      const strokePath = (aW, cW, bW, isMir) => {
+        ctx.save();
+        ctx.globalAlpha = brushAlpha * (isMir ? 0.82 : 0.92);
+        ctx.strokeStyle = brushColor;
+        ctx.lineWidth = strokeW;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(aW.x, aW.y);
+        if (cW) ctx.quadraticCurveTo(cW.x, cW.y, bW.x, bW.y);
+        else ctx.lineTo(bW.x, bW.y);
+        ctx.stroke();
+        ctx.restore();
+      };
+      const mapMirrorW = (ptW) => {
+        const pPart = fromPartCanvasFixed(partId, shapeDraft.texKey, ptW);
+        const mir = mirrorTargetFor(partId, shapeDraft.texKey, pPart);
+        if (!mir) return null;
+        return { texKey: mir.texKey, w: partPtToWorldCanvas(partId, mir.texKey, mir.pt, skin) };
+      };
+      const drawDot = (ptW, r, fillCol, strokeCol) => {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(ptW.x, ptW.y, r / effScale, 0, Math.PI * 2);
+        ctx.fillStyle = fillCol;
+        ctx.fill();
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = 1.6 / effScale;
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      if (shapeDraft.kind === 'line') {
+        strokePath(shapeDraft.startW, null, shapeDraft.endW, false);
+        const m0 = mapMirrorW(shapeDraft.startW);
+        const m2 = mapMirrorW(shapeDraft.endW);
+        if (m0 && m2 && m0.texKey === m2.texKey) {
+          strokePath(m0.w, null, m2.w, true);
+        }
+        drawDot(shapeDraft.startW, 4.0, '#FFFFFF', '#2563EB');
+        drawDot(shapeDraft.endW, 4.0, '#FFFFFF', '#2563EB');
+        if (shapeDraft.snappedDeg !== null) {
+          const mx = (shapeDraft.startW.x + shapeDraft.endW.x) * 0.5;
+          const my = (shapeDraft.startW.y + shapeDraft.endW.y) * 0.5 - 14 / effScale;
+          ctx.save();
+          ctx.font = '600 ' + (11 / effScale) + 'px -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif';
+          const tag = shapeDraft.snappedDeg + '°';
+          const tw = ctx.measureText(tag).width + 10 / effScale;
+          const th = 18 / effScale;
+          ctx.fillStyle = 'rgba(34, 28, 24, 0.84)';
+          ctx.beginPath();
+          ctx.rect(mx - tw * 0.5, my - th * 0.5, tw, th);
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tag, mx, my + 0.5 / effScale);
+          ctx.restore();
+        }
+      } else if (shapeDraft.kind === 'curve') {
+        const ctrlW = curveControlFromMid(shapeDraft.p0W, shapeDraft.midW, shapeDraft.p2W);
+        strokePath(shapeDraft.p0W, ctrlW, shapeDraft.p2W, false);
+        const m0 = mapMirrorW(shapeDraft.p0W);
+        const m1 = mapMirrorW(ctrlW);
+        const m2 = mapMirrorW(shapeDraft.p2W);
+        if (m0 && m1 && m2 && m0.texKey === m2.texKey) {
+          strokePath(m0.w, m1.w, m2.w, true);
+        }
+        if (shapeDraft.stage === 'bend') {
+          ctx.save();
+          ctx.setLineDash([3.5 / effScale, 3.5 / effScale]);
+          ctx.strokeStyle = 'rgba(217, 119, 54, 0.55)';
+          ctx.lineWidth = 1.2 / effScale;
+          ctx.beginPath();
+          ctx.moveTo(shapeDraft.p0W.x, shapeDraft.p0W.y);
+          ctx.lineTo(shapeDraft.midW.x, shapeDraft.midW.y);
+          ctx.lineTo(shapeDraft.p2W.x, shapeDraft.p2W.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+        drawDot(shapeDraft.p0W, 4.4, '#FFFFFF', '#2563EB');
+        drawDot(shapeDraft.p2W, 4.4, '#FFFFFF', '#2563EB');
+        drawDot(shapeDraft.midW, shapeDraft.stage === 'bend' ? 6.0 : 4.2, '#D97736', '#FFFFFF');
+      } else if (shapeDraft.kind === 'ellipse' || shapeDraft.kind === 'rect') {
+        const drawBoxShape = (aW, bW, isMir) => {
+          const x0 = Math.min(aW.x, bW.x), x1 = Math.max(aW.x, bW.x);
+          const y0 = Math.min(aW.y, bW.y), y1 = Math.max(aW.y, bW.y);
+          const bw = x1 - x0, bh = y1 - y0;
+          if (bw < 0.8 || bh < 0.8) return;
+          ctx.save();
+          ctx.globalAlpha = brushAlpha * (isMir ? 0.78 : 0.90);
+          ctx.beginPath();
+          if (shapeDraft.kind === 'ellipse') {
+            ctx.ellipse(x0 + bw * 0.5, y0 + bh * 0.5, bw * 0.5, bh * 0.5, 0, 0, Math.PI * 2);
+          } else {
+            ctx.rect(x0, y0, bw, bh);
+          }
+          if (shapeFilled) {
+            ctx.fillStyle = brushColor;
+            ctx.fill();
+          } else {
+            ctx.strokeStyle = brushColor;
+            ctx.lineWidth = strokeW;
+            ctx.lineJoin = 'round';
+            ctx.stroke();
+          }
+          ctx.restore();
+        };
+        drawBoxShape(shapeDraft.startW, shapeDraft.endW, false);
+        const m0 = mapMirrorW(shapeDraft.startW);
+        const m1 = mapMirrorW(shapeDraft.endW);
+        if (m0 && m1 && m0.texKey === m1.texKey) {
+          drawBoxShape(m0.w, m1.w, true);
+        }
+        // Subtle dashed bounds + corner anchors
+        const bx0 = Math.min(shapeDraft.startW.x, shapeDraft.endW.x);
+        const by0 = Math.min(shapeDraft.startW.y, shapeDraft.endW.y);
+        const bbw = Math.abs(shapeDraft.endW.x - shapeDraft.startW.x);
+        const bbh = Math.abs(shapeDraft.endW.y - shapeDraft.startW.y);
+        ctx.save();
+        ctx.setLineDash([4 / effScale, 3 / effScale]);
+        ctx.strokeStyle = 'rgba(37, 99, 235, 0.72)';
+        ctx.lineWidth = 1.2 / effScale;
+        ctx.strokeRect(bx0, by0, bbw, bbh);
+        ctx.restore();
+        drawDot(shapeDraft.startW, 3.8, '#FFFFFF', '#2563EB');
+        drawDot(shapeDraft.endW, 3.8, '#FFFFFF', '#2563EB');
+        if (shapeDraft.lockedSquare) {
+          const mx = bx0 + bbw * 0.5;
+          const my = by0 - 13 / effScale;
+          ctx.save();
+          ctx.font = '600 ' + (11 / effScale) + 'px -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif';
+          const tag = '1:1';
+          const tw = ctx.measureText(tag).width + 10 / effScale;
+          const th = 18 / effScale;
+          ctx.fillStyle = 'rgba(34, 28, 24, 0.84)';
+          ctx.fillRect(mx - tw * 0.5, my - th * 0.5, tw, th);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tag, mx, my + 0.5 / effScale);
+          ctx.restore();
+        }
+      }
+    }
+
     // Brush cursor preview ring
-    const isPaintTool = activeTool !== 'bucket' && activeTool !== 'eyedropper' && activeTool !== 'selectRect' && activeTool !== 'selectLasso';
+    const isPaintTool = activeTool !== 'bucket' && activeTool !== 'eyedropper' &&
+      activeTool !== 'selectRect' && activeTool !== 'selectLasso' &&
+      activeTool !== 'line' && activeTool !== 'curve' &&
+      activeTool !== 'ellipse' && activeTool !== 'rect';
     if (cursorCanvasPt && !panning && !panToolActive && !spacePanHeld && isPaintTool) {
       const wScale = PART_VIEW[partId].scale || 3.55;
       const effBrush = brushPartSizeFor(partId);
@@ -1958,7 +2312,7 @@
 
   function cursorForActiveTool() {
     if (panToolActive || spacePanHeld) return 'grab';
-    if (activeTool === 'selectRect' || activeTool === 'selectLasso') return 'crosshair';
+    if (activeTool === 'selectRect' || activeTool === 'selectLasso' || activeTool === 'line' || activeTool === 'curve' || activeTool === 'ellipse' || activeTool === 'rect') return 'crosshair';
     if (activeTool === 'eyedropper' || activeTool === 'bucket') return 'crosshair';
     return 'none';
   }
@@ -2045,7 +2399,7 @@
     if (active) {
       if (selInfoEl) {
         selInfoEl.textContent = ft.kind === 'import'
-          ? '已导入图片图层 · 拖动移位 / 四角缩放 / 顶部旋转'
+          ? (global.t || String)('拖动图片移位，拖边点调宽或高，拖角点等比缩放，顶部圆点旋转。')
           : '已框选局部像素 · 拖动移位 / 四角缩放 / 顶部旋转';
       }
       if (selDebgBtn) {
@@ -2102,6 +2456,8 @@
     spacePanHeld = false;
     marqueeDraft = null;
     transformDrag = null;
+    if (shapeDraft && shapeDraft.kind === 'curve' && shapeDraft.stage === 'bend') commitShapeDraft();
+    else cancelShapeDraft();
     if (workbenchEl) {
       workbenchEl.classList.remove('mode-hero');
       workbenchEl.classList.add('mode-editing');
@@ -2146,9 +2502,10 @@
     hoverPartId = null;
     marqueeDraft = null;
     transformDrag = null;
-    mirrorEnabled = PART_BY_ID[partId].defaultMirror;
+    if (shapeDraft && shapeDraft.kind === 'curve' && shapeDraft.stage === 'bend') commitShapeDraft();
+    else cancelShapeDraft();
+    syncMirrorCheckboxes(PART_BY_ID[partId].defaultMirror);
     if (mirrorToggleEl) {
-      mirrorToggleEl.checked = mirrorEnabled;
       mirrorToggleEl.disabled = !PART_BY_ID[partId].canMirror;
     }
     if (workbenchEl) {
@@ -2193,6 +2550,8 @@
     spacePanHeld = false;
     marqueeDraft = null;
     transformDrag = null;
+    if (shapeDraft && shapeDraft.kind === 'curve' && shapeDraft.stage === 'bend') commitShapeDraft();
+    else cancelShapeDraft();
     if (partHeaderEl) partHeaderEl.classList.remove('is-part');
     if (partBackBtn) partBackBtn.hidden = true;
     if (quickToolsEl) quickToolsEl.hidden = true;
@@ -2971,6 +3330,10 @@
     for (let i = 0; i < corners.length; i++) {
       if (Math.hypot(lx - corners[i].x, ly - corners[i].y) <= r) return { mode: 'scale', corner: corners[i].id };
     }
+    if (box.stretch) {
+      if (Math.hypot(Math.abs(lx) - box.hw, ly) <= r) return {mode: 'width', sign: Math.sign(lx)};
+      if (Math.hypot(lx, Math.abs(ly) - box.hh) <= r) return {mode: 'height', sign: Math.sign(ly)};
+    }
     if (Math.abs(lx) <= box.hw + 4 / effScale && Math.abs(ly) <= box.hh + 4 / effScale) {
       return { mode: 'move' };
     }
@@ -3076,7 +3439,8 @@
           const ftWorldC = partPtToWorldCanvas(selectedPartId, ft.texKey, ftPartC, skin);
           transformDrag = {
             mode: hit.mode,
-            corner: hit.corner || null,
+            sign: hit.sign,
+            width: 2 * box.hw, height: 2 * box.hh,
             startW: wPt,
             texKey: ft.texKey,
             origCx: ft.cx,
@@ -3104,6 +3468,20 @@
         }
       }
 
+      // 1b. If a curve bend preview is active, test its handles FIRST (outside click commits cleanly!)
+      if (shapeDraft && shapeDraft.kind === 'curve' && shapeDraft.stage === 'bend') {
+        const effScale = Math.max(0.25, fitScale * viewZoom);
+        const h = hitTestCurveHandles(wPt, shapeDraft, effScale);
+        if (h) {
+          shapeDraft.activeHandle = h;
+          canvas.style.cursor = 'grabbing';
+          requestRedraw();
+          return;
+        }
+        commitShapeDraft();
+        if (activeTool !== 'curve') return;
+      }
+
       // 2. Selection tools (Rect / Lasso)
       if (activeTool === 'selectRect' || activeTool === 'selectLasso') {
         marqueeDraft = {
@@ -3112,6 +3490,49 @@
           startW: wPt,
           curW: wPt,
           ptsW: [wPt]
+        };
+        requestRedraw();
+        return;
+      }
+
+      // 2b. Straight Line & Single-Handle Quadratic Bezier Curve tools
+      if (activeTool === 'line') {
+        shiftKeyHeld = !!e.shiftKey;
+        shapeDraft = {
+          kind: 'line',
+          texKey: targetTexKey,
+          startW: wPt,
+          endW: wPt,
+          rawEndW: wPt,
+          snappedDeg: null
+        };
+        requestRedraw();
+        return;
+      }
+      if (activeTool === 'curve') {
+        shiftKeyHeld = !!e.shiftKey;
+        shapeDraft = {
+          kind: 'curve',
+          stage: 'endpoints',
+          texKey: targetTexKey,
+          p0W: wPt,
+          midW: wPt,
+          p2W: wPt,
+          activeHandle: null
+        };
+        updateCurveBarUI();
+        requestRedraw();
+        return;
+      }
+      if (activeTool === 'ellipse' || activeTool === 'rect') {
+        shiftKeyHeld = !!e.shiftKey;
+        shapeDraft = {
+          kind: activeTool,
+          texKey: targetTexKey,
+          startW: wPt,
+          endW: wPt,
+          rawEndW: wPt,
+          lockedSquare: false
         };
         requestRedraw();
         return;
@@ -3211,11 +3632,24 @@
       if (transformDrag) {
         const td = transformDrag;
         if (td.mode === 'move') {
-          const p0 = fromPartCanvas(selectedPartId, td.startW);
-          const p1 = fromPartCanvas(selectedPartId, wPt);
+          const p0 = fromPartCanvasFixed(selectedPartId, td.texKey, td.startW);
+          const p1 = fromPartCanvasFixed(selectedPartId, td.texKey, wPt);
           const t0 = Layers.partToTex(td.texKey, p0);
           const t1 = Layers.partToTex(td.texKey, p1);
           Layers.updateFloatingTransform({ cx: td.origCx + (t1.x - t0.x), cy: td.origCy + (t1.y - t0.y) });
+        } else if (td.mode === 'width' || td.mode === 'height') {
+          // Keep the opposite edge still, even after rotating the image.
+          const horizontal = td.mode === 'width';
+          const angle = td.origRot + (horizontal ? 0 : Math.PI / 2);
+          const ux = Math.cos(angle), uy = Math.sin(angle);
+          const delta = (wPt.x-td.startW.x)*ux + (wPt.y-td.startW.y)*uy;
+          const extent = horizontal ? td.width : td.height;
+          const originalScale = horizontal ? td.origScaleX : td.origScaleY;
+          const scale = clamp(originalScale * (1 + td.sign * delta / extent), 0.05, 8);
+          const shift = td.sign * extent * (scale / originalScale - 1) / 2;
+          const center = {x: td.centerW.x + ux*shift, y: td.centerW.y + uy*shift};
+          const uv = Layers.partToTex(td.texKey, fromPartCanvasFixed(selectedPartId, td.texKey, center));
+          Layers.updateFloatingTransform({[horizontal ? 'scaleX' : 'scaleY']: scale, cx: uv.x, cy: uv.y});
         } else if (td.mode === 'scale') {
           const dist = Math.max(4, Math.hypot(wPt.x - td.centerW.x, wPt.y - td.centerW.y));
           const f = clamp(dist / td.startDist, 0.08, 6.0);
@@ -3239,13 +3673,77 @@
         return;
       }
 
+      // Active Straight Line or Curve drag
+      if (shapeDraft) {
+        shiftKeyHeld = !!e.shiftKey;
+        if (shapeDraft.kind === 'line') {
+          shapeDraft.rawEndW = wPt;
+          if (e.shiftKey) {
+            const snapped = snapPointAngle45(shapeDraft.startW, wPt);
+            shapeDraft.endW = { x: snapped.x, y: snapped.y };
+            shapeDraft.snappedDeg = snapped.deg;
+          } else {
+            shapeDraft.endW = wPt;
+            shapeDraft.snappedDeg = null;
+          }
+          requestRedraw();
+          return;
+        }
+        if (shapeDraft.kind === 'curve') {
+          if (shapeDraft.stage === 'endpoints') {
+            const endPt = e.shiftKey ? snapPointAngle45(shapeDraft.p0W, wPt) : wPt;
+            shapeDraft.p2W = { x: endPt.x, y: endPt.y };
+            shapeDraft.midW = {
+              x: (shapeDraft.p0W.x + shapeDraft.p2W.x) * 0.5,
+              y: (shapeDraft.p0W.y + shapeDraft.p2W.y) * 0.5
+            };
+            requestRedraw();
+            return;
+          }
+          if (shapeDraft.stage === 'bend') {
+            if (shapeDraft.activeHandle === 'mid') {
+              shapeDraft.midW = wPt;
+              requestRedraw();
+              return;
+            }
+            if (shapeDraft.activeHandle === 'p0') {
+              shapeDraft.p0W = wPt;
+              requestRedraw();
+              return;
+            }
+            if (shapeDraft.activeHandle === 'p2') {
+              shapeDraft.p2W = wPt;
+              requestRedraw();
+              return;
+            }
+            const effScale = Math.max(0.25, fitScale * viewZoom);
+            const h = hitTestCurveHandles(wPt, shapeDraft, effScale);
+            canvas.style.cursor = h ? 'grab' : cursorForActiveTool();
+            requestRedraw();
+            return;
+          }
+        }
+        if (shapeDraft.kind === 'ellipse' || shapeDraft.kind === 'rect') {
+          shapeDraft.rawEndW = wPt;
+          if (e.shiftKey) {
+            shapeDraft.endW = constrainSquarePoint(shapeDraft.startW, wPt);
+            shapeDraft.lockedSquare = true;
+          } else {
+            shapeDraft.endW = wPt;
+            shapeDraft.lockedSquare = false;
+          }
+          requestRedraw();
+          return;
+        }
+      }
+
       if (!drawing) {
         const ft = Layers.getFloatingTransform();
         if (ft && PART_BY_ID[selectedPartId].spaces.indexOf(ft.texKey) !== -1 && !panToolActive && !spacePanHeld) {
           const box = getFloatingWorldBox(ft, skin, selectedPartId);
           const hit = hitTestFloatingHandles(wPt, box, Math.max(0.25, fitScale * viewZoom));
           if (hit) {
-            canvas.style.cursor = hit.mode === 'move' ? 'move' : (hit.mode === 'rotate' ? 'grab' : 'nwse-resize');
+            canvas.style.cursor = hit.mode === 'move' ? 'move' : ({rotate: 'grab', width: 'ew-resize', height: 'ns-resize'}[hit.mode] || 'nwse-resize');
           } else {
             canvas.style.cursor = cursorForActiveTool();
           }
@@ -3309,6 +3807,43 @@
         requestRedraw();
         return;
       }
+      if (shapeDraft) {
+        if (shapeDraft.kind === 'line' || shapeDraft.kind === 'ellipse' || shapeDraft.kind === 'rect') {
+          commitShapeDraft();
+          return;
+        }
+        if (shapeDraft.kind === 'curve') {
+          if (shapeDraft.stage === 'endpoints') {
+            if (Math.hypot(shapeDraft.p2W.x - shapeDraft.p0W.x, shapeDraft.p2W.y - shapeDraft.p0W.y) < 2) {
+              cancelShapeDraft();
+            } else {
+              shapeDraft.stage = 'bend';
+              shapeDraft.activeHandle = null;
+              updateCurveBarUI();
+              requestRedraw();
+            }
+            return;
+          }
+          if (shapeDraft.stage === 'bend' && shapeDraft.activeHandle) {
+            shapeDraft.activeHandle = null;
+            canvas.style.cursor = cursorForActiveTool();
+            requestRedraw();
+            return;
+          }
+        }
+        if (shapeDraft.kind === 'ellipse' || shapeDraft.kind === 'rect') {
+          shapeDraft.rawEndW = wPt;
+          if (e.shiftKey) {
+            shapeDraft.endW = constrainSquarePoint(shapeDraft.startW, wPt);
+            shapeDraft.lockedSquare = true;
+          } else {
+            shapeDraft.endW = wPt;
+            shapeDraft.lockedSquare = false;
+          }
+          requestRedraw();
+          return;
+        }
+      }
       if (!drawing) return;
       drawing = false;
       const pSess = activeStrokePrimary;
@@ -3323,6 +3858,11 @@
 
     canvas.addEventListener('pointerup', endPointer);
     canvas.addEventListener('pointercancel', endPointer);
+    canvas.addEventListener('dblclick', () => {
+      if (mode === 'part' && shapeDraft && shapeDraft.kind === 'curve' && shapeDraft.stage === 'bend') {
+        commitShapeDraft();
+      }
+    });
     canvas.addEventListener('pointerleave', () => {
       hoverPartId = null;
       cursorCanvasPt = null;
@@ -3412,12 +3952,19 @@
   // Tool & Color Bar Bindings
   // -------------------------------------------------------------------------
   function setTool(tool) {
+    if (shapeDraft && shapeDraft.kind === 'curve' && shapeDraft.stage === 'bend' && tool !== 'curve') {
+      commitShapeDraft();
+    } else if (shapeDraft && tool !== activeTool) {
+      cancelShapeDraft();
+    }
     activeTool = tool;
-    if (tool !== 'eyedropper' && tool !== 'bucket' && tool !== 'selectRect' && tool !== 'selectLasso' && tool !== 'eraser') {
+    if (tool !== 'eyedropper' && tool !== 'bucket' && tool !== 'selectRect' && tool !== 'selectLasso' &&
+        tool !== 'eraser' && tool !== 'line' && tool !== 'curve' && tool !== 'ellipse' && tool !== 'rect') {
       prevDrawTool = tool;
     }
     if (panToolActive) setPanToolActive(false);
     if (bucketTolRow) bucketTolRow.hidden = tool !== 'bucket';
+    if (shapeModeRow) shapeModeRow.hidden = (tool !== 'ellipse' && tool !== 'rect');
 
     if (brushDockEl) {
       const btns = brushDockEl.querySelectorAll('[data-brush-tool]');
@@ -3430,6 +3977,10 @@
       const qKey =
         tool === 'selectRect' ? 'selectRect' :
         tool === 'selectLasso' ? 'selectLasso' :
+        tool === 'line' ? 'line' :
+        tool === 'curve' ? 'curve' :
+        tool === 'ellipse' ? 'ellipse' :
+        tool === 'rect' ? 'rect' :
         tool === 'eraser' ? 'eraser' :
         tool === 'bucket' ? 'bucket' :
         tool === 'eyedropper' ? 'eyedropper' : 'draw';
@@ -3459,19 +4010,20 @@
     const part = PART_BY_ID[selectedPartId];
     if (!part) return;
     const texKey = getDefaultTexKeyForPart(selectedPartId);
-    Layers.clearPartAll(texKey);
+    const keys = [texKey];
     if (isDualPart(selectedPartId) && mirrorEnabled) {
       for (let i = 0; i < part.spaces.length; i++) {
-        if (part.spaces[i] !== texKey) Layers.clearPartAll(part.spaces[i]);
+        if (keys.indexOf(part.spaces[i]) === -1) keys.push(part.spaces[i]);
       }
     } else if ((selectedPartId === 'leftArm' || selectedPartId === 'rightArm') && mirrorEnabled) {
       const other = selectedPartId === 'leftArm' ? 'rightArm' : 'leftArm';
-      Layers.clearPartAll(other);
+      if (keys.indexOf(other) === -1) keys.push(other);
     }
+    Layers.clearPartsAll(keys);
     notifyChange(true);
     renderPartLayersDrawer();
     const api = API();
-    if (api) api.showToast('已清空「' + part.label + '」透明纸像素');
+    if (api) api.showToast('已清空「' + part.label + '」底纹与透明纸画作');
   }
 
   function init() {
@@ -3506,7 +4058,21 @@
     selectionBarEl = document.getElementById('ps-selection-bar');
     selInfoEl = document.getElementById('ps-sel-info');
     selDebgBtn = document.getElementById('btn-sel-debg');
+    curveBarEl = document.getElementById('ps-curve-bar');
+    curveInfoEl = document.getElementById('ps-curve-info');
+    curveMirrorEl = document.getElementById('ps-curve-mirror');
     skeletonToggleBtn = document.getElementById('btn-toggle-skeleton');
+
+    const btnCurveCommit = document.getElementById('btn-curve-commit');
+    const btnCurveCancel = document.getElementById('btn-curve-cancel');
+    if (btnCurveCommit) btnCurveCommit.addEventListener('click', () => commitShapeDraft());
+    if (btnCurveCancel) btnCurveCancel.addEventListener('click', () => cancelShapeDraft());
+    if (curveMirrorEl) {
+      curveMirrorEl.addEventListener('change', () => {
+        syncMirrorCheckboxes(curveMirrorEl.checked);
+        requestRedraw();
+      });
+    }
 
     if (activeLayerPillEl) {
       activeLayerPillEl.addEventListener('click', () => {
@@ -3588,19 +4154,22 @@
       importImgInput.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
         if (!file) return;
+        const targetPart = selectedPartId || 'head';
+        const targetKey = getDefaultTexKeyForPart(targetPart);
         const reader = new FileReader();
         reader.onload = () => {
           const img = new Image();
           img.onload = () => {
-            if (mode !== 'part') openPartEditor(selectedPartId || 'head');
-            const texKey = getDefaultTexKeyForPart(selectedPartId);
-            Layers.importImageAsLayer(texKey, img, file.name.replace(/\.[^.]+$/, ''));
-            setCornerTab('layers');
+            if ((selectedPartId || 'head') !== targetPart || getDefaultTexKeyForPart(targetPart) !== targetKey) return;
+            if (mode !== 'part') openPartEditor(targetPart);
+            const texKey = targetKey;
+            Layers.importImageAsLayer(texKey, img, file.name.replace(/\.[^.]+$/, ''), imagePlacement(selectedPartId, texKey, getSkin()));
+            setCornerTab(null);
             notifyChange(false);
             updateSelectionBarUI();
             renderPartLayersDrawer();
             const api = API();
-            if (api) api.showToast('已导入图片图层：拖动移位、四角缩放、顶部旋转，确定后点「✓ 落位」');
+            if (api) api.showToast((global.t || String)('拖动图片移位，拖边点调宽或高，拖角点等比缩放，顶部圆点旋转。'));
           };
           img.src = reader.result;
         };
@@ -3616,6 +4185,19 @@
     bucketTolRow = document.getElementById('exploded-bucket-tol-row');
     bucketTolInput = document.getElementById('exploded-bucket-tol');
     bucketTolValEl = document.getElementById('exploded-bucket-tol-val');
+    shapeModeRow = document.getElementById('exploded-shape-mode-row');
+    if (shapeModeRow) {
+      shapeModeRow.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-shape-fill]');
+        if (!btn) return;
+        shapeFilled = btn.dataset.shapeFill !== 'stroke';
+        const pills = shapeModeRow.querySelectorAll('[data-shape-fill]');
+        for (let i = 0; i < pills.length; i++) {
+          pills[i].classList.toggle('active', (pills[i].dataset.shapeFill !== 'stroke') === shapeFilled);
+        }
+        requestRedraw();
+      });
+    }
     colorInput = document.getElementById('exploded-brush-color');
     swatchesWrap = document.getElementById('exploded-swatches');
     zoomBarEl = document.getElementById('exploded-zoom-bar');
@@ -3684,6 +4266,21 @@
         e.preventDefault();
         Layers.duplicateFloatingTransform();
         notifyChange(true);
+      } else if (e.key === 'Shift') {
+        shiftKeyHeld = true;
+        if (shapeDraft && shapeDraft.kind === 'line' && shapeDraft.rawEndW) {
+          const snapped = snapPointAngle45(shapeDraft.startW, shapeDraft.rawEndW);
+          shapeDraft.endW = { x: snapped.x, y: snapped.y };
+          shapeDraft.snappedDeg = snapped.deg;
+          requestRedraw();
+        } else if (shapeDraft && (shapeDraft.kind === 'ellipse' || shapeDraft.kind === 'rect') && shapeDraft.rawEndW) {
+          shapeDraft.endW = constrainSquarePoint(shapeDraft.startW, shapeDraft.rawEndW);
+          shapeDraft.lockedSquare = true;
+          requestRedraw();
+        }
+      } else if (e.key === 'Enter' && shapeDraft && shapeDraft.kind === 'curve' && shapeDraft.stage === 'bend') {
+        e.preventDefault();
+        commitShapeDraft();
       } else if (e.key === 'Enter' && Layers && Layers.getFloatingTransform()) {
         e.preventDefault();
         Layers.commitFloatingTransform();
@@ -3691,7 +4288,10 @@
         updateSelectionBarUI();
         renderPartLayersDrawer();
       } else if (e.key === 'Escape') {
-        if (Layers && Layers.getFloatingTransform()) {
+        if (shapeDraft) {
+          cancelShapeDraft();
+          e.preventDefault();
+        } else if (Layers && Layers.getFloatingTransform()) {
           Layers.cancelFloatingTransform();
           notifyChange(false);
           updateSelectionBarUI();
@@ -3711,6 +4311,18 @@
     });
 
     document.addEventListener('keyup', (e) => {
+      if (e.key === 'Shift') {
+        shiftKeyHeld = false;
+        if (shapeDraft && shapeDraft.kind === 'line' && shapeDraft.rawEndW) {
+          shapeDraft.endW = shapeDraft.rawEndW;
+          shapeDraft.snappedDeg = null;
+          requestRedraw();
+        } else if (shapeDraft && (shapeDraft.kind === 'ellipse' || shapeDraft.kind === 'rect') && shapeDraft.rawEndW) {
+          shapeDraft.endW = shapeDraft.rawEndW;
+          shapeDraft.lockedSquare = false;
+          requestRedraw();
+        }
+      }
       if (e.code === 'Space' && spacePanHeld) {
         spacePanHeld = false;
         if (canvas && mode === 'part' && !panning) canvas.style.cursor = cursorForActiveTool();
@@ -3800,7 +4412,7 @@
 
     if (mirrorToggleEl) {
       mirrorToggleEl.addEventListener('change', () => {
-        mirrorEnabled = mirrorToggleEl.checked;
+        syncMirrorCheckboxes(mirrorToggleEl.checked);
         requestRedraw();
       });
     }

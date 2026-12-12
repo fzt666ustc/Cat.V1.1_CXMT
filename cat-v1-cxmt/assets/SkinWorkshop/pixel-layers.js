@@ -122,6 +122,7 @@
       layers: [layer],
       activeLayerId: layer.id,
       compositeCanvas: comp,
+      vectorCleared: false,
       rev: 1
     };
     liveCanvasMap[texKey] = null;
@@ -180,6 +181,8 @@
   function drawFloatingIntoCtx(ctx, ft) {
     ctx.save();
     ctx.translate(ft.cx, ft.cy);
+    // Imported images are placed in editor axes; convert that basis into stored UV pixels.
+    if (ft.boardToTex) ctx.transform(...ft.boardToTex, 0, 0);
     ctx.rotate(ft.rot || 0);
     ctx.scale(ft.scaleX || 1, ft.scaleY || 1);
     ctx.imageSmoothingEnabled = true;
@@ -286,6 +289,18 @@
     for (let i = 0; i < PART_KEYS.length; i++) recompositePart(PART_KEYS[i]);
   }
 
+  function getClearedVectorSpaces() {
+    const spaces = new Set();
+    for (let i = 0; i < PART_KEYS.length; i++) {
+      const tk = PART_KEYS[i];
+      if (parts[tk] && parts[tk].vectorCleared) {
+        spaces.add(tk);
+        if (tk === 'head') spaces.add('skull');
+      }
+    }
+    return spaces;
+  }
+
   function attachToResolvedSkin(resolvedSkin) {
     if (!resolvedSkin) return;
     resolvedSkin._livePartTextures = liveCanvasMap;
@@ -297,6 +312,16 @@
       // ghost regions/marks showing through wherever pixels were erased or repainted.
       resolvedSkin.regions = [];
       resolvedSkin.marks = [];
+    } else {
+      const clearedSpaces = getClearedVectorSpaces();
+      if (clearedSpaces.size > 0) {
+        if (Array.isArray(resolvedSkin.regions)) {
+          resolvedSkin.regions = resolvedSkin.regions.filter((r) => !r || !clearedSpaces.has(r.space));
+        }
+        if (Array.isArray(resolvedSkin.marks)) {
+          resolvedSkin.marks = resolvedSkin.marks.filter((m) => !m || !clearedSpaces.has(m.space));
+        }
+      }
     }
     resolvedSkin.partTextureOptions = {
       hideDefaultPupil: !!options.hideDefaultPupil,
@@ -314,6 +339,7 @@
     return {
       texKey,
       activeLayerId: p.activeLayerId,
+      vectorCleared: !!p.vectorCleared,
       layers: p.layers.map((l) => {
         const ctx = l.canvas.getContext('2d', { willReadFrequently: true });
         return {
@@ -348,6 +374,7 @@
       };
     });
     p.activeLayerId = snap.activeLayerId;
+    p.vectorCleared = !!snap.vectorCleared;
     recompositePart(snap.texKey);
   }
 
@@ -526,26 +553,35 @@
     return changed;
   }
 
-  function clearPartAll(texKey) {
-    const p = parts[texKey];
-    if (!p) return false;
-    pushUndoEntry(texKey, '清空部位');
-    const blank = {
-      id: nextLayerId(),
-      name: '图层 1',
-      visible: true,
-      opacity: 1.0,
-      blendMode: 'normal',
-      clipToBelow: false,
-      alphaLock: false,
-      canvas: makeCanvas(p.width, p.height)
-    };
-    p.layers = [blank];
-    p.activeLayerId = blank.id;
-    recompositePart(texKey);
+  function clearPartsAll(texKeys) {
+    const list = (Array.isArray(texKeys) ? texKeys : [texKeys]).filter((tk, idx, arr) => tk && parts[tk] && arr.indexOf(tk) === idx);
+    if (!list.length) return false;
+    pushUndoEntry(list, '清空部位');
+    for (let i = 0; i < list.length; i++) {
+      const tk = list[i];
+      const p = parts[tk];
+      const blank = {
+        id: nextLayerId(),
+        name: '图层 1',
+        visible: true,
+        opacity: 1.0,
+        blendMode: 'normal',
+        clipToBelow: false,
+        alphaLock: false,
+        canvas: makeCanvas(p.width, p.height)
+      };
+      p.layers = [blank];
+      p.activeLayerId = blank.id;
+      p.vectorCleared = true;
+      recompositePart(tk);
+    }
     emitChange('layers');
     scheduleSave();
     return true;
+  }
+
+  function clearPartAll(texKey) {
+    return clearPartsAll([texKey]);
   }
 
   function renameLayer(texKey, layerId, newName) {
@@ -886,6 +922,133 @@
     return finishBrushStrokePair(session, null);
   }
 
+  // Atomic commit for Straight Line & Quadratic Bezier Curve tools (single undo entry for primary + mirror)
+  function commitPathStrokePair(primaryOp, mirrorOp, label) {
+    const ops = [primaryOp, mirrorOp].filter((op) => op && op.texKey && op.p0 && op.p2);
+    if (!ops.length) return false;
+    const snaps = [];
+    const seenSnapKeys = new Set();
+    const touchedKeys = new Set();
+
+    for (let i = 0; i < ops.length; i++) {
+      const tk = ops[i].texKey;
+      const p = parts[tk];
+      const layer = getActiveLayer(tk);
+      if (!p || !layer) continue;
+      if (floatingTransform && floatingTransform.texKey === tk) {
+        commitFloatingTransform();
+      }
+      if (!seenSnapKeys.has(tk)) {
+        seenSnapKeys.add(tk);
+        snaps.push(clonePartSnapshot(tk));
+      }
+    }
+    if (!snaps.length) return false;
+
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i];
+      const p = parts[op.texKey];
+      const layer = getActiveLayer(op.texKey);
+      if (!p || !layer) continue;
+      const t0 = partToTex(op.texKey, op.p0);
+      const t2 = partToTex(op.texKey, op.p2);
+      const t1 = op.p1 ? partToTex(op.texKey, op.p1) : null;
+      const radiusPx = partRadiusToTexPx(op.texKey, (op.size || 4) * 0.5);
+      const [r, g, b, a] = hexToRgbaArr(op.color || '#1A1A1E', op.alpha !== undefined ? op.alpha : 1);
+      const af = clamp(a / 255, 0, 1);
+
+      withDrawContext(layer, false, (ctx) => {
+        ctx.strokeStyle = `rgba(${r},${g},${b},${af.toFixed(4)})`;
+        ctx.lineWidth = Math.max(1.2, radiusPx * 2);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(t0.x, t0.y);
+        if (op.kind === 'curve' && t1) {
+          ctx.quadraticCurveTo(t1.x, t1.y, t2.x, t2.y);
+        } else {
+          ctx.lineTo(t2.x, t2.y);
+        }
+        ctx.stroke();
+      });
+      touchedKeys.add(op.texKey);
+    }
+
+    if (!touchedKeys.size) return false;
+    touchedKeys.forEach((tk) => recompositePart(tk));
+    pushPreCapturedUndo(snaps, options, label || '路径绘制');
+    emitChange('commit');
+    scheduleSave();
+    return true;
+  }
+
+  // Atomic commit for Filled/Stroked Ellipse & Rectangle tools (single undo entry for primary + mirror)
+  function commitShapePair(primaryOp, mirrorOp, label) {
+    const ops = [primaryOp, mirrorOp].filter((op) => op && op.texKey && op.p0 && op.p1);
+    if (!ops.length) return false;
+    const snaps = [];
+    const seenSnapKeys = new Set();
+    const touchedKeys = new Set();
+
+    for (let i = 0; i < ops.length; i++) {
+      const tk = ops[i].texKey;
+      const p = parts[tk];
+      const layer = getActiveLayer(tk);
+      if (!p || !layer) continue;
+      if (floatingTransform && floatingTransform.texKey === tk) {
+        commitFloatingTransform();
+      }
+      if (!seenSnapKeys.has(tk)) {
+        seenSnapKeys.add(tk);
+        snaps.push(clonePartSnapshot(tk));
+      }
+    }
+    if (!snaps.length) return false;
+
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i];
+      const p = parts[op.texKey];
+      const layer = getActiveLayer(op.texKey);
+      if (!p || !layer) continue;
+      const t0 = partToTex(op.texKey, op.p0);
+      const t1 = partToTex(op.texKey, op.p1);
+      const x0 = Math.min(t0.x, t1.x), x1 = Math.max(t0.x, t1.x);
+      const y0 = Math.min(t0.y, t1.y), y1 = Math.max(t0.y, t1.y);
+      const w = x1 - x0, h = y1 - y0;
+      if (w < 1 || h < 1) continue;
+      const [r, g, b, a] = hexToRgbaArr(op.color || '#1A1A1E', op.alpha !== undefined ? op.alpha : 1);
+      const af = clamp(a / 255, 0, 1);
+      const css = `rgba(${r},${g},${b},${af.toFixed(4)})`;
+      const radiusPx = partRadiusToTexPx(op.texKey, (op.size || 4) * 0.5);
+
+      withDrawContext(layer, false, (ctx) => {
+        ctx.beginPath();
+        if (op.kind === 'ellipse') {
+          ctx.ellipse(x0 + w * 0.5, y0 + h * 0.5, w * 0.5, h * 0.5, 0, 0, Math.PI * 2);
+        } else {
+          ctx.rect(x0, y0, w, h);
+        }
+        if (op.filled !== false) {
+          ctx.fillStyle = css;
+          ctx.fill();
+        } else {
+          ctx.strokeStyle = css;
+          ctx.lineWidth = Math.max(1.2, radiusPx * 2);
+          ctx.lineJoin = 'round';
+          ctx.stroke();
+        }
+      });
+      touchedKeys.add(op.texKey);
+    }
+
+    if (!touchedKeys.size) return false;
+    touchedKeys.forEach((tk) => recompositePart(tk));
+    pushPreCapturedUndo(snaps, options, label || '图形绘制');
+    emitChange('commit');
+    scheduleSave();
+    return true;
+  }
+
   // Real pixel flood-fill bucket on the active layer (with tolerance + 1px anti-alias fringe fill)
   function floodFillBucket(texKey, partPt, colorHex, alpha, tolerance) {
     const p = parts[texKey];
@@ -1113,19 +1276,21 @@
     p.layers.push(layer);
     p.activeLayerId = layer.id;
 
-    const fitScale = Math.min((p.width * 0.72) / sw, (p.height * 0.72) / sh);
+    const w = (imgEl.naturalWidth || imgEl.width) * downScale;
+    const h = (imgEl.naturalHeight || imgEl.height) * downScale;
+    const fitScale = 0.72 * Math.min((o.boardWidth || p.width) / w, (o.boardHeight || p.height) / h);
     floatingTransform = {
       texKey,
       layerId: layer.id,
       kind: 'import',
       preSnap,
       srcCanvas,
-      w: sw,
-      h: sh,
+      w: w * fitScale, h: h * fitScale,
+      boardToTex: o.boardToTex,
       cx: p.width * 0.5,
       cy: p.height * 0.5,
-      scaleX: fitScale,
-      scaleY: fitScale,
+      scaleX: 1,
+      scaleY: 1,
       rot: 0
     };
     recompositePart(texKey);
@@ -1789,6 +1954,18 @@
       // Re-run Spec.sanitizeForExport so formatVersion: 2 and minAppVersion: "1.6.0" are computed cleanly
       return Spec.sanitizeForExport(out, out.preview);
     }
+    const clearedSpaces = getClearedVectorSpaces();
+    if (clearedSpaces.size > 0) {
+      if (Array.isArray(out.regions)) {
+        out.regions = out.regions.filter((r) => !r || !clearedSpaces.has(r.space));
+        if (!out.regions.length) delete out.regions;
+      }
+      if (Array.isArray(out.marks)) {
+        out.marks = out.marks.filter((m) => !m || !clearedSpaces.has(m.space));
+        if (!out.marks.length) delete out.marks;
+      }
+      return Spec.sanitizeForExport(out, out.preview);
+    }
     return exportObj;
   }
 
@@ -2019,6 +2196,7 @@
     deleteLayer,
     clearLayer,
     clearPartAll,
+    clearPartsAll,
     clearAutoBakedBaseLayers,
     renameLayer,
     setLayerProp,
@@ -2029,6 +2207,8 @@
     continueBrushStroke,
     finishBrushStroke,
     finishBrushStrokePair,
+    commitPathStrokePair,
+    commitShapePair,
     floodFillBucket,
     sampleCompositeHex,
     getFloatingTransform,

@@ -1985,104 +1985,185 @@
     };
   }
 
-  /**
-   * Build a real-photo cat skin that preserves the photo's ACTUAL face & eyes on the 3D turning head
-   * (`partTextures.head`) while matching ears, body, animated paws & wagging tail from the photo's fur palette.
-   */
-  function buildPhotoFaceSkin(imgSource, cropBox, options) {
-    const opts = Object.assign({
-      name: '照片原脸小猫',
-      tone: 'balanced'
-    }, options || {});
+  // Sample in the desk pet's head coordinates. Eyes and nose have their own
+  // moving layers, so fill their footprints using fur immediately outside them.
+  function fittedCoat(image, guides, opts, spec, result) {
+    const c=document.createElement('canvas'),iw=image.naturalWidth||image.width,ih=image.naturalHeight||image.height;
+    const scale=Math.min(1,360/Math.max(iw,ih));c.width=Math.max(1,Math.round(iw*scale));c.height=Math.max(1,Math.round(ih*scale));
+    const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0,c.width,c.height);
+    const rgba=ctx.getImageData(0,0,c.width,c.height).data;
+    const pix=(x,y)=>{const i=4*(clamp(Math.round(y),0,c.height-1)*c.width+clamp(Math.round(x),0,c.width-1));return [rgba[i],rgba[i+1],rgba[i+2]];};
+    const point=k=>({x:guides[k].x*c.width,y:guides[k].y*c.height});
+    const left=point('eyeL'),right=point('eyeR'),nose=point('nose'),crown=point('crown'),chin=point('chin');
+    const dx=right.x-left.x,dy=right.y-left.y,gap=Math.max(2,Math.hypot(dx,dy)),ux=dx/gap,uy=dy/gap;
+    const mid={x:(left.x+right.x)/2,y:(left.y+right.y)/2};
+    const eyes=['eyeL','eyeR'].map((k,i)=>({...point(k),radius:clamp((guides[k].rx||0)*c.width||gap*.18,gap*.10,gap*.27)}));
+    const median=colors=>[0,1,2].map(k=>colors.map(p=>p[k]).sort((a,b)=>a-b)[Math.floor(colors.length/2)]);
+    const brightness=p=>p[0]*.299+p[1]*.587+p[2]*.114;
+    function iris(eye){
+      const samples=[];
+      for(const r of [.62,.73,.84])for(let i=0;i<32;i++){
+        const a=i*Math.PI/16,rgb=pix(eye.x+Math.cos(a)*r*eye.radius,eye.y+Math.sin(a)*r*eye.radius*.94);
+        if(brightness(rgb)<227)samples.push(rgb);
+      }
+      if(!samples.length)return null;
+      samples.sort((a,b)=>brightness(a)-brightness(b));
+      return rgbToHex(...median(samples.slice(Math.floor(samples.length*.68),Math.ceil(samples.length*.93))));
+    }
+    const holes=[...eyes.map(e=>({...e,rx:e.radius*1.23,ry:e.radius*1.15})),
+      {...nose,rx:gap*.26,ry:gap*.19}];
+    function fur(x,y){
+      for(const h of holes){
+        let a=(x-h.x)/h.rx,b=(y-h.y)/h.ry,r=Math.hypot(a,b);
+        if(r>=1)continue;
+        if(r<.0001){a=0;b=-1;r=1;}
+        // Inverse-distance blend around the rim avoids radial streaks inside the eye.
+        let sum=[0,0,0],wt=0;
+        for(let k=0;k<20;k++){
+          const angle=k*Math.PI/10,ca=Math.cos(angle),sa=Math.sin(angle);
+          const d=(a-ca)**2+(b-sa)**2,weight=1/Math.max(.025,d*d);
+          const rgb=pix(h.x+h.rx*1.10*ca,h.y+h.ry*1.10*sa);
+          for(let j=0;j<3;j++)sum[j]+=rgb[j]*weight;wt+=weight;
+        }
+        return sum.map(v=>v/wt);
+      }
+      return pix(x,y);
+    }
+    const width=76,height=58,x0=-53,x1=53,y0=-40,y1=38,colors=[],samples=[];
+    // Classify chromaticity separately from lighting. Otherwise a brown shadow
+    // under a white muzzle can consume a complete coat colour on its own.
+    function coatFeature(rgb){
+      const y=brightness(rgb),gain=clamp(145/Math.max(1,y),.83,1.75);
+      const chroma=rgbToLab(...rgb.map(v=>clamp(v*gain,0,255)));
+      return [rgbToLab(...rgb)[0]*.61,chroma[1]*1.35,chroma[2]*1.35];
+    }
+    for(let j=0;j<height;j++)for(let i=0;i<width;i++){
+      const x=x0+(i+.5)*(x1-x0)/width,y=y0+(j+.5)*(y1-y0)/height;
+      let a=mid,b,t;
+      if(y < -2){b=crown;t=Math.min(1,(-2-y)/36);}
+      else if(y<=8.2){b=nose;t=(y+2)/10.2;}
+      else {a=nose;b=chin;t=Math.min(1,(y-8.2)/27);}
+      const cenX=a.x+(b.x-a.x)*t,cenY=a.y+(b.y-a.y)*t;
+      // The rounded skull narrows towards the crown and the jaw.
+      const widthFactor=1-.29*Math.min(1,Math.abs(y+2)/38)**1.7;
+      const span=clamp(x/34.4,-1.05,1.05)*gap*widthFactor;
+      const rgb=fur(cenX+ux*span,cenY+uy*span),lab=coatFeature(rgb);colors.push(lab);
+      if(i%2===0&&j%2===0)samples.push({r:rgb[0],g:rgb[1],b:rgb[2],w:1,lab});
+    }
+    const k=clamp(Number(opts.colorCount)||3,2,8),clusters=kMeansLab(samples,k,6,true);
+    if(!clusters.length)return;
+    // Keep a narrow white blaze and a dark tabby patch even if most pixels
+    // belong to the mid-tone cheeks. Use observed colours from both tails.
+    const byLight=samples.slice().sort((a,b)=>brightness([a.r,a.g,a.b])-brightness([b.r,b.g,b.b]));
+    const byCluster=clusters.slice().sort((a,b)=>brightness(a.rgb)-brightness(b.rgb));
+    function tailColor(first,last,cluster) {
+      const subset=byLight.slice(Math.floor(byLight.length*first),Math.ceil(byLight.length*last));
+      if(!subset.length)return;
+      const rgb=median(subset.map(s=>[s.r,s.g,s.b]));
+      if(Math.abs(brightness(rgb)-brightness(cluster.rgb))<14)return;
+      cluster.rgb=rgb;cluster.lab=coatFeature(rgb);
+    }
+    if(byCluster.length>=3){
+      tailColor(.035,.16,byCluster[0]);tailColor(.87,.98,byCluster[byCluster.length-1]);
+    }
+    const ids=colors.map(lab=>{let d=Infinity,which=0;clusters.forEach((c,i)=>{const dist=coatLabDist(lab,c.lab);if(dist<d){d=dist;which=i;}});return which;});
+    const palette=clusters.map(c=>rgbToHex(...adjustColor(c.rgb,opts.tone))),counts=palette.map((_,i)=>ids.reduce((n,id)=>n+(id===i),0));
+    const base=counts.indexOf(Math.max(...counts));
+    const preview=document.createElement('canvas');preview.width=width;preview.height=height;
+    const previewCtx=preview.getContext('2d'), previewPixels=previewCtx.createImageData(width,height);
+    ids.forEach((id,i)=>{const rgb=clusters[id].rgb;previewPixels.data.set([rgb[0],rgb[1],rgb[2],255],4*i);});
+    previewCtx.putImageData(previewPixels,0,0);result.segDataUrl=preview.toDataURL('image/png');
+    result.modeLabel='毛色插画';
+    const sideL=rgbToLab(...fur(mid.x-dx*.70,mid.y+gap*.23)),sideR=rgbToLab(...fur(mid.x+dx*.70,mid.y+gap*.23));
+    // Keep the optional soft mask on a genuinely bilateral colourpoint coat.
+    if(labDist(sideL,sideR)>12){delete spec.palette.points;delete spec.palette.pointsMid;}
+    spec.headSurface='dome';spec.palette.headBody=palette[base];
+    spec.regions=spec.regions.filter(r=>r.space!=='head'&&r.space!=='skull');
+    // Synthetic symmetry and tabby presets obscure the photographed asymmetry.
+    if(opts.addTabby!=='on')spec.marks=spec.marks.filter(m=>m.space!=='head'&&m.space!=='skull');
+    const regions=[];
+    for(let id=0;id<palette.length;id++){
+      if(id===base)continue;
+      const mask=Uint8Array.from(ids,v=>Number(v===id));
+      for(const comp of findConnectedComponents(cleanBinaryMask(mask,width,height),width,height,16).slice(0,7)){
+        const path=traceContourMarchingSquares(comp.mask,width,height).map(p=>({x:x0+p.x*(x1-x0)/width,y:y0+p.y*(y1-y0)/height}));
+        const simple=simplifyClosedLoop(smoothPolygon(path,1),.65+(opts.smoothness||1)*.55);
+        if(simple.length>=3&&simple.length<=48)regions.push({space:'head',fill:palette[id],anchors:polyToBezierAnchors(simple,.19),area:comp.area});
+      }
+    }
+    regions.sort((a,b)=>b.area-a.area);spec.regions.push(...regions.map(({area,...r})=>r));
+    result.swatches=palette.map(hex=>({label:'脸部毛色',hex}));
+    if(opts.includeIris){
+      const [l,r]=eyes.map(iris);
+      if(l&&r){spec.palette.iris=l;spec.palette.irisLeft=l;spec.palette.irisRight=r;
+        result.swatches.push({label:'左眼虹膜',hex:l},{label:'右眼虹膜',hex:r});}
+    }
+    if(opts.includeNose)spec.palette.nose=rgbToHex(...median([-.06,0,.06].map(u=>pix(nose.x+u*gap,nose.y))));
+  }
 
-    // Reuse vector analysis for authentic matched ears/body/paws/tail palette & swatches
-    const baseRes = analyzeCatPhoto(imgSource, cropBox, {
-      ...opts,
-      sourceType: 'photo',
-      includeNose: false,
-      includeIris: false
-    });
-
-    const iw = imgSource.naturalWidth || imgSource.width || 256;
-    const ih = imgSource.naturalHeight || imgSource.height || 256;
-    const sx = clamp((cropBox ? cropBox.x : 0.08) * iw, 0, iw - 1);
-    const sy = clamp((cropBox ? cropBox.y : 0.06) * ih, 0, ih - 1);
-    const sw = clamp((cropBox ? cropBox.w : 0.84) * iw, 16, iw - sx);
-    const sh = clamp((cropBox ? cropBox.h : 0.88) * ih, 16, ih - sy);
-
-    // Map the photo's head region (norm x: 0.14..0.86, y: 0.07..0.59) cleanly onto the 256x256 head dome UV
-    // (PART_UV.head: x0=-56..56, y0=-46..44; visible head silhouette spans roughly x=-44..44, y=-34..32)
-    const headCanvas = document.createElement('canvas');
-    headCanvas.width = 256;
-    headCanvas.height = 256;
-    const hctx = headCanvas.getContext('2d');
-    hctx.imageSmoothingEnabled = true;
-    hctx.imageSmoothingQuality = 'high';
-
-    const faceX = sx + sw * 0.10;
-    const faceY = sy + sh * 0.05;
-    const faceW = sw * 0.80;
-    const faceH = sh * 0.56;
-
-    // Draw zoomed face centered slightly above UV midpoint to align eyes around y=-2 in head space
-    hctx.save();
-    hctx.beginPath();
-    hctx.ellipse(128, 128, 114, 108, 0, 0, Math.PI * 2);
-    hctx.clip();
-    hctx.drawImage(imgSource, faceX, faceY, faceW, faceH, 6, 8, 244, 240);
-    hctx.restore();
-
-    // Soft outer radial feather so the photo's fur blends seamlessly into the 3D silhouette edge
-    const id = hctx.getImageData(0, 0, 256, 256);
-    const d = id.data;
-    for (let y = 0; y < 256; y++) {
-      for (let x = 0; x < 256; x++) {
-        const nx = (x - 128) / 112;
-        const ny = (y - 128) / 106;
-        const r = Math.hypot(nx, ny);
-        if (r > 0.82) {
-          const k = clamp(1 - (r - 0.82) / 0.18, 0, 1);
-          const idx = (y * 256 + x) * 4 + 3;
-          d[idx] = Math.round(d[idx] * k * k * (3 - 2 * k));
+  function analyzeFittedPhoto(image, guides, fullBody, options) {
+    const parts = global.KuroPhotoFit.makePhotoParts(image, guides, fullBody);
+    // The legacy vectorizer expects anatomy in canonical positions. Feed only the aligned cat.
+    const result = analyzeCatPhoto(parts.vector, {x:0,y:0,w:1,h:1}, options);
+    const spec = result.spec;
+    const iw = image.naturalWidth || image.width, ih = image.naturalHeight || image.height;
+    const pixels = key => ({x:guides[key].x*iw,y:guides[key].y*ih});
+    const span = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
+    const crown=pixels('crown'), chin=pixels('chin'), left=pixels('tipL'), right=pixels('tipR');
+    const faceWidth=Math.max(1,span(pixels('cheekR'),pixels('cheekL'))), faceHeight=Math.max(1,span(crown,chin));
+    const down={x:(chin.x-crown.x)/faceHeight,y:(chin.y-crown.y)/faceHeight};
+    const earRise=(crown.x-(left.x+right.x)/2)*down.x+(crown.y-(left.y+right.y)/2)*down.y;
+    spec.shape.cheekFullness=clamp(faceWidth/faceHeight/1.30,.85,1.25);
+    spec.shape.earSize=clamp(.8+earRise/faceHeight,.8,1.25);
+    spec.shape.earSpacing=clamp(span(left,right)/faceWidth,.65,1.35);
+    if (!parts.texturedBody) {
+      for(const k of ['body','belly','legs','paws','tail','hindLeg','hindPaw']) spec.palette[k]=parts.neckFur;
+      spec.regions=spec.regions.filter(r=>!['body','leftArm','rightArm','hindLeg','tail'].includes(r.space));
+      spec.marks=spec.marks.filter(r=>!['body','leftArm','rightArm','hindLeg','tail'].includes(r.space));
+    }
+    if(options.photoRenderMode === 'photoFace') {
+      spec.formatVersion = 2;
+      // Follow the desktop face anchor. Preserve actual ear tips, cheeks and asymmetry in a single transparent image.
+      spec.decorations = [parts.faceDeco];
+      spec.partTextures = parts.thumbs;
+      spec.partTextureOptions = {irisOpacity:0,pupilOpacity:0,hideDefaultNose:true,hideDefaultMouth:true};
+      spec.palette = {body:'#00000000',headBody:'#00000000',earOuter:'#00000000',earInner:'#00000000',
+        whiskers:'#00000000',crease:'#00000000',legs:parts.torso,paws:parts.torso,tail:parts.torso,hindLeg:parts.torso,hindPaw:parts.torso};
+      const bodyRgb=[1,3,5].map(i=>parseInt(parts.torso.slice(i,i+2),16));
+      spec.palette.crease=rgbToHex(...shadeRgb(bodyRgb,.56))+'64';
+      if (!parts.texturedBody) {
+        const shoulder=rgbToHex(...mixRgb(bodyRgb,[20,18,17],.10));
+        const paw=rgbToHex(...mixRgb(bodyRgb,[255,250,244],.12));
+        spec.palette.paws=paw;
+        spec.partGradients={leftArm:{from:shoulder,to:paw,stop:.88},rightArm:{from:shoulder,to:paw,stop:.88}};
+      }
+      spec.regions=[];spec.marks=[];spec.shape.headScale=1;
+      result.segDataUrl=parts.face.toDataURL('image/png');
+      result.modeLabel='照片原貌';
+      result.swatches=[{label:'脸部毛色',hex:parts.fur}];
+      if(parts.texturedBody) result.swatches.push({label:'胸口毛色',hex:parts.torso},
+        {label:'左前爪',hex:parts.armColors.leftArm[3]}, {label:'右前爪',hex:parts.armColors.rightArm[3]});
+    } else if (parts.texturedBody) {
+      // Keep the two forelegs distinct even if the torso's dominant color is the same on both sides.
+      for (const [space, colors] of Object.entries(parts.armColors)) {
+        spec.regions=spec.regions.filter(r=>r.space!==space);
+        const bounds=[-8,35,69,88,122];
+        for(let i=0;i<colors.length;i++) {
+          const start=bounds[i],end=bounds[i+1];
+          spec.regions.unshift({space,fill:colors[i],anchors:[{x:start,y:-14},{x:end,y:-14},{x:end,y:14},{x:start,y:14}]});
         }
       }
     }
-    hctx.putImageData(id, 0, 0);
-
-    const headPng = headCanvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
-    const spec = Object.assign({}, baseRes.spec, {
-      formatVersion: 2,
-      partTextures: { head: headPng },
-      partTextureOptions: {
-        irisOpacity: 0,
-        pupilOpacity: 0,
-        hideDefaultNose: true,
-        hideDefaultMouth: true
-      }
-    });
-    // Strip head regions/marks so they don't show behind feathered photo edge
-    spec.regions = (spec.regions || []).filter((r) => r.space !== 'head' && r.space !== 'skull');
-    spec.marks = (spec.marks || []).filter((m) => m.space !== 'head' && m.space !== 'skull');
-
-    const thumb = document.createElement('canvas');
-    thumb.width = 96;
-    thumb.height = 86;
-    thumb.getContext('2d').drawImage(headCanvas, 0, 0, 256, 256, 5, 0, 86, 86);
-
-    return {
-      spec,
-      modeLabel: '照片原脸直贴（保留照片真眼）',
-      reason: '已将照片中猫咪的真实脸部与眼睛贴合到 3D 转动头部，默认卡通眼睛与黑瞳已自动调为 100% 透明隐藏，同时匹配了耳朵、身体、尾巴与打字猫爪毛色。',
-      swatches: baseRes.swatches,
-      segDataUrl: thumb.toDataURL('image/png'),
-      diagnostics: baseRes.diagnostics
-    };
+    if(options.photoRenderMode !== 'photoFace') fittedCoat(image,guides,options,spec,result);
+    spec.regions = spec.regions.slice(0,64);
+    result.reason = parts.texturedBody ? '已从照片分别提取头部、胸口和左右前爪。' : '已保留头部和双耳，身体按可见毛色补全。全身照可标记两肩和前爪，也可从模板库选身体。';
+    return result;
   }
 
   global.KuroPhotoAnalyzer = {
     analyzeCatPhoto,
     detectDrawingCrop,
     buildOriginalDrawingSkin,
-    buildPhotoFaceSkin
+    analyzeFittedPhoto
   };
 })(window);

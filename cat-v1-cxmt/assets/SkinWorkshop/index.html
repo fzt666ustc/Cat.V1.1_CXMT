@@ -4,11 +4,12 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="kurocat-workshop-version" content="20261212e" />
   <meta name="description" content="在浏览器中编辑、预览桌宠皮肤，并导出 .kurocat 文件。" />
   <meta name="author" content="chanke17" />
   <title>Cat 离线皮肤工坊</title>
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20261209b" />
+  <link rel="stylesheet" href="./styles.css?v=20261212e" />
 </head>
 <body>
   <div class="studio-shell sidebar-collapsed">
@@ -61,7 +62,6 @@
               <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M12.5 5l4 4-4 4M16 9H8.5a4.5 4.5 0 0 0 0 9H11" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>
-          <button type="button" class="btn btn-secondary" id="btn-vector-paint">兼容画笔</button>
           <button type="button" class="btn btn-secondary" id="btn-open-templates" title="打开内置皮肤与猫咪预设模板库">模板库</button>
           <button type="button" class="btn btn-ghost" id="btn-open-more-drawer" title="传猫照生成 / 全局毛色 / 高级设置">更多</button>
           <div class="help-anchor">
@@ -123,11 +123,15 @@
             <div class="exploded-canvas-wrap" id="exploded-canvas-wrap">
               <canvas id="exploded-canvas" width="600" height="460" aria-label="小猫拆件与组件画笔编辑区"></canvas>
 
-              <!-- Top-left quick mode pill: Rect / Lasso / Brush / Eraser / Bucket / Eyedropper -->
+              <!-- Top-left quick mode pill: Rect / Lasso / Brush / Line / Curve / Ellipse / Rect / Eraser / Bucket / Eyedropper -->
               <div class="ps-quick-tools" id="ps-quick-tools" hidden role="toolbar" aria-label="常用工具快捷切换">
                 <button type="button" class="ps-quick-btn" data-quick-tool="selectRect" title="矩形选区（M）：框选局部像素移动、缩放或旋转">▭ 框选</button>
                 <button type="button" class="ps-quick-btn" data-quick-tool="selectLasso" title="套索选区（L）：自由圈选局部像素变换">◯ 套索</button>
                 <button type="button" class="ps-quick-btn active" data-quick-tool="draw" title="画笔（B）：切回当前画笔继续绘制">🖌 画笔</button>
+                <button type="button" class="ps-quick-btn" data-quick-tool="line" title="直线：拖出起止点，按住 Shift 吸附水平/垂直/45°（Esc 取消）">╱ 直线</button>
+                <button type="button" class="ps-quick-btn" data-quick-tool="curve" title="曲线：先拉出两端，再拖中间圆点调弧度（Enter 确认，Esc 取消）">〰 曲线</button>
+                <button type="button" class="ps-quick-btn" data-quick-tool="ellipse" title="椭圆：拖出椭圆，按住 Shift 锁定正圆，支持对称与实心/描边（Esc 取消）">⬭ 椭圆</button>
+                <button type="button" class="ps-quick-btn" data-quick-tool="rect" title="矩形：拖出矩形，按住 Shift 锁定正方形，支持对称与实心/描边（Esc 取消）">▢ 矩形</button>
                 <button type="button" class="ps-quick-btn" data-quick-tool="eraser" title="像素橡皮擦（E）：真正擦除当前透明纸像素">橡皮</button>
                 <button type="button" class="ps-quick-btn" data-quick-tool="bucket" title="像素油漆桶（G）：按容差填充封闭区域">填色</button>
                 <button type="button" class="ps-quick-btn" data-quick-tool="eyedropper" title="吸管（I）：从画布取色">吸管</button>
@@ -165,6 +169,10 @@
                       <button type="button" class="brush-btn" data-brush-tool="selectRect" title="矩形选区（M）：框选像素区域，拖动移位、四角缩放、顶部旋转">▭ 框选</button>
                       <button type="button" class="brush-btn" data-brush-tool="selectLasso" title="自由套索（L）：自由圈画选区做局部变换">◯ 套索</button>
                       <button type="button" class="brush-btn" data-brush-tool="pen" title="硬边马克笔">硬笔</button>
+                      <button type="button" class="brush-btn" data-brush-tool="line" title="直线：拖出起止点，按住 Shift 吸附水平/垂直/45°">直线</button>
+                      <button type="button" class="brush-btn" data-brush-tool="curve" title="曲线：先拉两端，再拖中间手柄调弧度（支持镜像对称）">曲线</button>
+                      <button type="button" class="brush-btn" data-brush-tool="ellipse" title="椭圆：拖动绘制椭圆，按住 Shift 锁定正圆，支持对称与实心/描边">椭圆</button>
+                      <button type="button" class="brush-btn" data-brush-tool="rect" title="矩形：拖动绘制矩形，按住 Shift 锁定正方形，支持对称与实心/描边">矩形</button>
                       <button type="button" class="brush-btn active" data-brush-tool="calligraphy" title="毛笔：随运笔速度与压感变粗细出锋">毛笔</button>
                       <button type="button" class="brush-btn" data-brush-tool="soft" title="柔边画笔：柔和羽化边缘">柔边</button>
                       <button type="button" class="brush-btn" data-brush-tool="airbrush" title="喷枪：雾状柔边点喷，适合腮红与渐变">喷枪</button>
@@ -173,6 +181,12 @@
                       <button type="button" class="brush-btn" data-brush-tool="bucket" title="像素油漆桶（G）：容差洪水填充闭合区域">油漆桶</button>
                       <button type="button" class="brush-btn" data-brush-tool="eraser" title="像素橡皮擦（E）：真像素擦除当前透明纸，露出下层">橡皮</button>
                       <button type="button" class="brush-btn" data-brush-tool="eyedropper" title="吸管（I）：从画布取色">吸管</button>
+                    </div>
+
+                    <div class="shape-mode-row" id="exploded-shape-mode-row" hidden role="group" aria-label="图形绘制样式">
+                      <span>图形样式</span>
+                      <button type="button" class="shape-mode-pill active" data-shape-fill="fill">实心填充</button>
+                      <button type="button" class="shape-mode-pill" data-shape-fill="stroke">空心描边</button>
                     </div>
 
                     <div class="brush-params-row">
@@ -216,6 +230,17 @@
                 <button type="button" class="ps-sel-btn" id="btn-sel-debg" hidden title="自动去除白底或纯色背景">去白底</button>
                 <button type="button" class="ps-sel-btn danger" id="btn-sel-del" title="删除选区内容（Delete）">删除</button>
                 <button type="button" class="ps-sel-btn" id="btn-sel-clear" title="取消（Esc）">取消</button>
+              </div>
+
+              <!-- Curve preview floating action bar (confirm / mirror / cancel) -->
+              <div class="ps-selection-bar" id="ps-curve-bar" hidden>
+                <span class="ps-sel-info" id="ps-curve-info">拖橙点调弧度 · Enter 确认 · Esc 取消</span>
+                <label class="ps-sel-mirror" title="左右镜像对称绘制双侧弧线">
+                  <input type="checkbox" id="ps-curve-mirror" checked />
+                  <span>镜像</span>
+                </label>
+                <button type="button" class="ps-sel-btn primary" id="btn-curve-commit" title="确认绘制到当前透明纸（Enter）">✓ 确认</button>
+                <button type="button" class="ps-sel-btn" id="btn-curve-cancel" title="取消当前曲线预览（Esc）">取消</button>
               </div>
 
               <div class="exploded-zoom-bar" id="exploded-zoom-bar" hidden role="group" aria-label="画布缩放与平移">
@@ -439,20 +464,23 @@ SOFTWARE.</pre>
         </div>
         <div class="drawer-scroll-body">
           <section class="tab-panel active" id="tab-templates">
+            <div class="card-section" id="photo-template-options" hidden>
+              <label><input type="checkbox" id="keep-photo-head" checked> <span>换模板时保留照片头，只换身体</span></label>
+            </div>
             <div class="card-section">
               <div class="section-head">
-                <h2>内置皮肤</h2>
-                <span class="muted-note">点击载入并二次修改 · 支持撤销还原</span>
+                <h2>精选猫咪模板</h2>
+                <span class="muted-note">新款猫模板排在前排 · 全版本可用 · 支持撤销还原</span>
               </div>
-              <div class="template-grid" id="official-template-grid"></div>
+              <div class="template-grid" id="preset-template-grid"></div>
             </div>
 
             <div class="card-section">
               <div class="section-head">
-                <h2>猫咪预设</h2>
-                <span class="muted-note">含狸花/玳瑁/渐层/豹纹等难画花色 · 全版本可用</span>
+                <h2>经典内置皮肤</h2>
+                <span class="muted-note">KuroCat 原生四款基础模板</span>
               </div>
-              <div class="template-grid" id="preset-template-grid"></div>
+              <div class="template-grid" id="official-template-grid"></div>
             </div>
           </section>
         </div>
@@ -488,8 +516,8 @@ SOFTWARE.</pre>
               <div class="source-mode-bar" id="photo-render-mode-bar" style="margin-top:-2px;">
                 <span class="source-mode-label">生成方式</span>
                 <div class="pill-grid" id="photo-render-pills" role="group" aria-label="照片生成方式">
-                  <button type="button" class="pill active" data-pmode="vector">毛色提取（动态猫眼）</button>
-                  <button type="button" class="pill" data-pmode="photoFace">照片原脸（保留真眼）</button>
+                  <button type="button" class="pill" data-pmode="vector">毛色插画（动态猫眼）</button>
+                  <button type="button" class="pill active" data-pmode="photoFace">照片原貌（真脸与双耳）</button>
                 </div>
               </div>
 
@@ -545,9 +573,14 @@ SOFTWARE.</pre>
                     <canvas id="photo-canvas" width="420" height="320"></canvas>
                     <div class="photo-overlay-tip" id="photo-overlay-tip">橙色圈对准猫脸 · 拖动平移 · 滚轮缩放</div>
                   </div>
+                  <div id="photo-fit-tools" class="photo-fit-tools" hidden>
+                    <label><input type="checkbox" id="photo-full-body" /> 照片里能看见胸口和两只前爪</label>
+                    <label><input type="checkbox" id="photo-focus" checked /> 放大选中的猫</label>
+                    <span id="photo-fit-help">拖动橙色点，让轮廓贴住两只耳朵、脸颊和下巴。</span>
+                  </div>
                   <div class="photo-toolbar">
-                    <button type="button" class="mini-btn" id="btn-recenter-frame">重新点猫鼻子</button>
-                    <button type="button" class="mini-btn" id="btn-skip-face" hidden>跳过，用整张图</button>
+                    <button type="button" class="mini-btn" id="btn-recenter-frame">重选猫咪轮廓</button>
+                    <button type="button" class="mini-btn" id="btn-skip-face" hidden>先用默认轮廓</button>
                     <button type="button" class="mini-btn" id="btn-eyedrop-iris">吸取瞳色</button>
                     <button type="button" class="mini-btn" id="btn-eyedrop-body">吸取主毛色</button>
                     <button type="button" class="mini-btn" id="btn-change-photo">换一张图</button>
@@ -601,8 +634,8 @@ SOFTWARE.</pre>
                     <div class="control-label">提取毛色数量</div>
                     <div class="pill-grid" id="color-count-pills">
                       <button type="button" class="pill" data-k="2">2 色</button>
-                      <button type="button" class="pill active" data-k="3">3 色（推荐）</button>
-                      <button type="button" class="pill" data-k="4">4 色</button>
+                      <button type="button" class="pill" data-k="3">3 色</button>
+                      <button type="button" class="pill active" data-k="4">4 色（推荐）</button>
                       <button type="button" class="pill" data-k="5">5 色</button>
                     </div>
                   </div>
@@ -610,9 +643,9 @@ SOFTWARE.</pre>
                   <div class="control-block">
                     <div class="control-label">配色风格</div>
                     <div class="pill-grid" id="tone-pills">
-                      <button type="button" class="pill active" data-tone="balanced">柔和还原</button>
+                      <button type="button" class="pill" data-tone="balanced">柔和还原</button>
                       <button type="button" class="pill" data-tone="vivid">萌系提亮</button>
-                      <button type="button" class="pill" data-tone="faithful">原图直取</button>
+                      <button type="button" class="pill active" data-tone="faithful">原图直取</button>
                     </div>
                   </div>
 
@@ -946,77 +979,20 @@ SOFTWARE.</pre>
     </div>
   </div>
 
-  <dialog class="vector-paint" id="vector-paint" aria-labelledby="vector-paint-title">
-    <header class="vector-paint-header">
-      <h2 id="vector-paint-title">兼容画笔</h2>
-      <button type="button" class="btn btn-primary" id="btn-close-vector-paint">完成</button>
-    </header>
-    <div class="vector-paint-layout">
-      <section class="vector-board" aria-labelledby="paint-part-title">
-        <div class="vector-controls" id="paint-part-tabs" role="group" aria-label="绘制部位">
-          <button type="button" class="mini-btn paint-part-btn active" data-part="head">脸部</button>
-          <button type="button" class="mini-btn paint-part-btn" data-part="skull">头顶</button>
-          <button type="button" class="mini-btn paint-part-btn" data-part="body">身体</button>
-          <button type="button" class="mini-btn paint-part-btn" data-part="leftEar">左耳</button>
-          <button type="button" class="mini-btn paint-part-btn" data-part="rightEar">右耳</button>
-          <button type="button" class="mini-btn paint-part-btn" data-part="leftArm">左前腿</button>
-          <button type="button" class="mini-btn paint-part-btn" data-part="rightArm">右前腿</button>
-          <button type="button" class="mini-btn paint-part-btn" data-part="tail">尾巴</button>
-        </div>
-        <div class="vector-controls" id="paint-tool-grid" role="group" aria-label="画笔工具">
-          <button type="button" class="mini-btn paint-tool-btn active" data-tool="brush">画笔</button>
-          <button type="button" class="mini-btn paint-tool-btn" data-tool="fillBrush">色块</button>
-          <button type="button" class="mini-btn paint-tool-btn" data-tool="line">直线</button>
-          <button type="button" class="mini-btn paint-tool-btn" data-tool="ellipse">椭圆</button>
-          <button type="button" class="mini-btn paint-tool-btn" data-tool="rect">矩形</button>
-          <button type="button" class="mini-btn paint-tool-btn" data-tool="bucket">填色</button>
-          <button type="button" class="mini-btn paint-tool-btn" data-tool="eraser">橡皮</button>
-          <button type="button" class="mini-btn paint-tool-btn" data-tool="eyedropper">吸管</button>
-        </div>
-        <h3 id="paint-part-title">脸部</h3>
-        <p class="muted-note" id="paint-part-hint">沿着参考线绘制眼罩、腮红或虎斑纹。</p>
-        <canvas id="paint-canvas" width="520" height="410" aria-label="花纹绘制画布"></canvas>
-        <div class="vector-controls">
-          <button type="button" class="mini-btn" id="paint-btn-undo">撤销</button>
-          <button type="button" class="mini-btn danger" id="paint-btn-clear-part">清空当前部位</button>
-          <span class="muted-note" id="paint-tablet-badge" hidden>数位笔压感</span>
-        </div>
-      </section>
-      <aside class="vector-paint-settings">
-        <div class="vector-controls">
-          <label class="vector-label">笔色 <input type="color" id="paint-color" value="#3B2E28" /></label>
-          <div class="vector-controls vector-swatches" id="paint-swatches" role="group" aria-label="常用颜色"></div>
-        </div>
-        <label class="vector-label">粗细 <input type="range" id="paint-size" min="0.8" max="24" step="0.1" value="3.5" /><output id="paint-size-val">3.5</output></label>
-        <label class="vector-label">不透明度 <input type="range" id="paint-alpha" min="0.15" max="1" step="0.05" value="1" /><output id="paint-alpha-val">100%</output></label>
-        <div class="vector-controls">
-          <label><input type="checkbox" id="paint-mirror" checked /> 对称</label>
-          <label><input type="checkbox" id="paint-pressure" checked /> 压感</label>
-          <label><input type="checkbox" id="paint-grid" checked /> 参考线</label>
-        </div>
-        <h3>实时预览</h3>
-        <canvas id="paint-preview-canvas" width="360" height="320" aria-label="皮肤实时预览"></canvas>
-        <div class="vector-controls" id="paint-preview-poses" role="group" aria-label="预览动作">
-          <button type="button" class="mini-btn active" data-paint-pose="idle">日常</button>
-          <button type="button" class="mini-btn" data-paint-pose="typing">打字</button>
-          <button type="button" class="mini-btn" data-paint-pose="sleep">打盹</button>
-          <button type="button" class="mini-btn" data-paint-pose="drag">拎起</button>
-        </div>
-      </aside>
-    </div>
-  </dialog>
-
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="./i18n.js?v=20261209b"></script>
-  <script src="./spec.js?v=20261209b"></script>
-  <script src="./renderer.js?v=20261209b"></script>
-  <script src="./pixel-layers.js?v=20261209b"></script>
-  <script src="./decorations.js?v=20261209b"></script>
-  <script src="./photo-analyzer.js?v=20261209b"></script>
-  <script src="./templates.js?v=20261209b"></script>
-  <script src="./app.js?v=20261209b"></script>
-  <script src="./exploded-studio.js?v=20261209b"></script>
-  <script src="./paint-studio.js?v=20261209b"></script>
+  <script src="./i18n.js?v=20261212e"></script>
+  <script src="./spec.js?v=20261212e"></script>
+  <script src="./assets/photo-head-kernel.js?v=20261212e"></script>
+  <script src="./photo-head.js?v=20261212e"></script>
+  <script src="./renderer.js?v=20261212e"></script>
+  <script src="./pixel-layers.js?v=20261212e"></script>
+  <script src="./decorations.js?v=20261212e"></script>
+  <script src="./assets/cat-face-cascade.js?v=20261212e"></script>
+  <script src="./photo-fit.js?v=20261212e"></script>
+  <script src="./photo-analyzer.js?v=20261212e"></script>
+  <script src="./templates.js?v=20261212e"></script>
+  <script src="./app.js?v=20261212e"></script>
+  <script src="./exploded-studio.js?v=20261212e"></script>
 </body>
 </html>

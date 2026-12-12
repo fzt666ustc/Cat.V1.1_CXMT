@@ -279,6 +279,35 @@
     return Math.round(v * 10000) / 10000;
   }
 
+  function normalizedPhotoHead(d) {
+    const fit = d.photoHead;
+    if (d.anchor !== 'face' || !fit || fit.version !== 1 ||
+        !Number.isFinite(fit.noseX) || !Number.isFinite(fit.noseY)) return null;
+    const out={version:1,noseX:clamp(fit.noseX,.05,.95),noseY:clamp(fit.noseY,.05,.95)};
+    if(/^#[a-f0-9]{6}$/i.test(fit.neckFur||''))out.neckFur=fit.neckFur;
+    if(Array.isArray(fit.eyes)&&fit.eyes.length===4&&fit.eyes.every(v=>Number.isFinite(v)&&v>=0&&v<=1)&&fit.eyes[2]>fit.eyes[0])out.eyes=fit.eyes.slice();
+    return out;
+  }
+
+  // Promote the original photo export before changing its transparent body.
+  // A normal face sticker must never turn off the cat underneath it.
+  function photoLayer(skin) {
+    const layers=skin.decorations||[];
+    const tagged=layers.find(d=>normalizedPhotoHead(d) && pngInfo(d.png));
+    if(tagged)return tagged;
+    const p=skin.palette||{}, o=skin.partTextureOptions||{};
+    if(!skin.partTextures?.body || !o.hideDefaultNose || !o.hideDefaultMouth ||
+        ![p.body,p.earOuter].every(v=>typeof v==='string' && v.endsWith('00') && v.length===9))return null;
+    return layers.find(d=>{
+      if(d.anchor!=='face'||d.offsetX||d.rotation)return false;
+      const png=pngInfo(d.png);if(!png)return false;
+      const w=png.width*d.scale/2,h=png.height*d.scale/2;
+      return Math.abs(d.offsetY-(36-h/2))<.8 && (Math.abs(w-94)<.8||Math.abs(h-106)<.8);
+    })||null;
+  }
+  function isPhotoFacePart(key) {
+    return ['head','skull','leftEar','rightEar','leftIris','rightIris','leftPupil','rightPupil'].includes(key);
+  }
   function normalizePendant(rawPendant, anchor) {
     if (anchor !== 'neck' || !rawPendant || typeof rawPendant !== 'object') return null;
     const mode = rawPendant.mode;
@@ -624,12 +653,28 @@
           scale: clamp(typeof d.scale === 'number' ? d.scale : 1, 0.05, 4),
           rotation: clamp(typeof d.rotation === 'number' ? d.rotation : 0, -180, 180)
         };
+        const photoHead = normalizedPhotoHead(d);
+        if (photoHead) out.photoHead = photoHead;
         const pendant = normalizePendant(d.pendant, d.anchor);
         if (pendant) out.pendant = pendant;
         return out;
       }),
       colorpoint: Boolean(pal.points)
     };
+    const photo=photoLayer(raw);
+    if(photo && resolved.renderStyle==='standard'){
+      resolved.hasPhotoHead=true;
+      const head=resolved.decorations.find(d=>d.png===stripDataUrl(photo.png)&&d.anchor==='face');
+      if(head){
+        head.photoHead ||= {version:1,noseX:.5,noseY:.62};
+        resolved.decorations=[head,...resolved.decorations.filter(d=>d!==head&&!d.photoHead)];
+      }
+      resolved.regions=resolved.regions.filter(r=>!isPhotoFacePart(r.space));
+      resolved.marks=resolved.marks.filter(r=>!isPhotoFacePart(r.space));
+      delete resolved.partGradients.head;
+      for(const k of Object.keys(resolved.partTextures))if(isPhotoFacePart(k))delete resolved.partTextures[k];
+      resolved.palette.headBody=null;
+    }
     resolved.hasPartTexture = (key) => Boolean(
       (resolved._livePartTextures && resolved._livePartTextures[key]) || resolved.partTextures[key]
     );
@@ -750,6 +795,8 @@
             scale: round2(clamp(typeof d.scale === 'number' ? d.scale : 1, 0.05, 4)),
             rotation: round2(clamp(typeof d.rotation === 'number' ? d.rotation : 0, -180, 180))
           };
+          const photoHead = normalizedPhotoHead(d);
+          if (photoHead) out.photoHead = photoHead;
           const pendant = normalizePendant(d.pendant, d.anchor);
           if (pendant) out.pendant = pendant;
           return out;
@@ -1845,7 +1892,94 @@
     };
   }
 
+  function coatPatch(space, label, fill, points, alpha = 1) {
+    return {
+      space, _label: label, fill, alpha,
+      anchors: points.map(([x, y, inX, inY, outX, outY]) =>
+        inX === undefined ? { x, y } : { x, y, inX, inY, outX, outY })
+    };
+  }
+
+  const FEATURED_PRESETS = [
+    {
+      id: 'spruceSilver',
+      tag: '灰银虎斑 · 青绿瞳',
+      swatches: ['#9EA7AB', '#535E63'],
+      spec: {
+        name: '云杉 · 银虎斑',
+        palette: {
+          body: '#A2AAAD', bodyShade: '#81898E', belly: '#D7D7D1',
+          legs: '#9DA6A9', paws: '#D1D3D0', pawPads: '#B99199',
+          earOuter: '#7D878C', earInner: '#CFADB0', nose: '#A86E77',
+          mouth: '#69575F', iris: '#A8C2A1', pupil: '#232C2D',
+          tail: '#8E999D', tailTip: '#515B62', outline: '#46545C83',
+          whiskers: '#525C63C9', crease: '#4C565C82'
+        },
+        shape: { build: 'sleek', headScale: 1.02, cheekFullness: 0.98,
+          earSize: 1.08, earBaseWidth: 1.09, tailThickness: 1.13, tailLength: 1.09 },
+        regions: [
+          coatPatch('head', '银白下颌', '#D7DAD6', [
+            [0, 10, -10, 8, 10, 8], [26, 20, 18, 16, 30, 30],
+            [28, 46], [-28, 46], [-26, 20, -30, 30, -18, 16]
+          ], 0.85),
+          coatPatch('head', '额心虎斑', '#586469', [
+            [-8, -76], [7, -76], [5, -32, 6, -46, 4, -26],
+            [0, -19], [-4, -29, -3, -24, -6, -46]
+          ], 0.79),
+          ...[-1, 1].flatMap((side) => [
+            coatPatch('head', '额侧深纹', '#59666A', [
+              [side * 12, -76], [side * 26, -76],
+              [side * 20, -29, side * 23, -46, side * 17, -22],
+              [side * 12, -20], [side * 14, -40]
+            ], 0.66),
+            coatPatch('head', '斜颊虎斑', '#5F6B70', [
+              [side * 94, -4], [side * 94, 4],
+              [side * 50, 7, side * 68, 6, side * 40, 10],
+              [side * 30, 10], [side * 48, 2, side * 38, 6, side * 66, -2]
+            ], 0.74)
+          ]),
+          makePresetRegion('whiteBelly', '#CED1CE')
+        ],
+        marks: [...makeTailRingMarks('#525F65', 0.68), ...makeArmRingMarks('#68767B', 0.70, 2, 4.6)]
+      }
+    },
+    {
+      id: 'porcelainSnow',
+      tag: '丁香白短毛 · 鸳鸯瞳',
+      swatches: ['#F2EEF3', '#A19ABC'],
+      spec: {
+        name: '白瓷 · 鸳鸯眼白猫',
+        palette: {
+          body: '#EEEBF1', bodyShade: '#D6D2E0', belly: '#F9F6F8',
+          legs: '#EAE5EC', paws: '#F9F5F7', pawPads: '#DFADB8',
+          earOuter: '#E4DEE8', earInner: '#D7ABB9', nose: '#B6788B',
+          mouth: '#816673', iris: '#91B6DA', irisLeft: '#85B1E0', irisRight: '#D2B86B',
+          pupil: '#292635', tail: '#E0DCE8', tailTip: '#C0BAD1',
+          outline: '#948AA273', whiskers: '#907F96BB', crease: '#92839A71'
+        },
+        partGradients: {
+          tail: { from: '#EBE6EE', to: '#C5BDD2', stop: 0.59 }
+        },
+        shape: { build: 'sleek', headScale: 1.07, cheekFullness: 1.08, earSize: 1.04,
+          earBaseWidth: 0.99, earPointiness: 0.94, tailLength: 1.13, tailThickness: 1.15 },
+        regions: [
+          coatPatch('head', '清白脸颊', '#F8F4F7', [
+            [-96, 4], [-44, -6, -66, -1, -32, -10], [-19, -11, -28, -12, -11, -13],
+            [0, -20, -9, -17, 9, -17], [19, -11, 11, -13, 28, -12],
+            [44, -6, 32, -10, 66, -1], [96, 4], [96, 58], [-96, 58]
+          ], 0.72),
+          makePresetRegion('whiteBelly', '#F9F5F8')
+        ],
+        marks: []
+      }
+    }
+  ].map((preset) => ({
+    ...preset,
+    spec: { formatVersion: 1, author: 'KuroCat 皮肤工坊', headSurface: 'dome', ...preset.spec }
+  }));
+
   const EXTRA_PRESETS = [
+    ...FEATURED_PRESETS,
     {
       id: 'slimLiTabby',
       tag: '街头冷棕细纹踏雪',
@@ -2180,6 +2314,7 @@
   }
 
   global.KuroSpec = {
+    photoLayer, isPhotoFacePart,
     VALID_SPACES,
     PART_TEXTURE_KEYS,
     PART_TEXTURE_SPECS,
@@ -2230,6 +2365,7 @@
     makeTailRingMarks,
     makeArmRingMarks,
     OFFICIAL_TEMPLATES,
+    FEATURED_PRESETS,
     EXTRA_PRESETS
   };
 })(window);
