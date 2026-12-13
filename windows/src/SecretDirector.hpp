@@ -11,6 +11,7 @@ class SecretDirector {
   double lastTick = -1, lastBusy = -1, wait = 0;
   double started = 0, releasing = -1;
   bool awakeTried = false, sleepTried = false;
+  CsRound round{};
 
   void stop() {
     id = -1;
@@ -39,6 +40,7 @@ public:
       lastBusy = now;
       wait = 0;
       awakeTried = sleepTried = false;
+      round = {};
     }
 
     if (running()) {
@@ -60,11 +62,13 @@ public:
       } else {
         elapsed = static_cast<float>(now - started);
       }
-      if (!running()) { lastBusy = now; wait = 0; }
+      // An extra awake gesture must not move the original 88 s sleep
+      // opportunity or spend a new wait roll in the same rest.
+      if (!running() && (!awakeTried || round.baselineStarted)) { lastBusy = now; wait = 0; }
       return;
     }
 
-    if (busy || pointing) return;
+    if (busy || pointing || (awakeTried && sleepTried)) return;
     if (wait == 0) wait = 20 + roll() * 13;
     const double idle = now - lastBusy;
     if (idle < wait) return;
@@ -72,13 +76,13 @@ public:
     else if (!sleeping && awake && !awakeTried && idle < 34) awakeTried = true;
     else return;
 
-    id = draw(sleeping);
+    id = draw(sleeping, round);
+    if (round.baselineStarted || sleeping) awakeTried = sleepTried = true;
     if (!running()) return;
     started = now;
     skinId = skin;
     elapsed = 0;
     gain = 1;
     side = watching > 0 ? -1.0f : 1.0f;
-    awakeTried = sleepTried = true;
   }
 };

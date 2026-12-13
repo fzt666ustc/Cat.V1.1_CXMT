@@ -66,6 +66,16 @@ inline bool isModifierVirtualKey(UINT vk) {
   }
 }
 
+inline UINT modifierBit(UINT vk) {
+  switch (vk) {
+    case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return MOD_CONTROL;
+    case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: return MOD_SHIFT;
+    case VK_MENU: case VK_LMENU: case VK_RMENU: return MOD_ALT;
+    case VK_LWIN: case VK_RWIN: return MOD_WIN;
+    default: return 0;
+  }
+}
+
 inline bool isSingleKeyAllowed(UINT vk) {
   if (vk == VK_OEM_3) return true;                     // · / ` directly below Esc
   if (vk == VK_SNAPSHOT) return true;                  // PrintScreen
@@ -161,10 +171,39 @@ public:
   static constexpr double kMaxHideWithoutOverlay = 6.0;
 
   bool isAvoiding() const { return avoiding_; }
+  bool prepared() const { return prepared_; }
+
+  // A snipper can freeze the desktop before WM_INPUT for the main key
+  // reaches us. Pre-hide on the exact Ctrl+Shift prefix, without claiming
+  // a global hotkey or consuming any key from the foreground application.
+  static bool isPreparation(Chord saved, UINT vk, UINT mods) {
+    const UINT bit = modifierBit(vk);
+    return saved.isValid() && saved.mods == (MOD_CONTROL | MOD_SHIFT) &&
+           (saved.mods & bit) && ((mods | bit) & kAllowedMods) == saved.mods;
+  }
+
+  bool prepare(double now, DWORD clipSeq) {
+    if (avoiding_ && !prepared_) return false;
+    const bool hide = triggerFromShortcut(now, clipSeq);
+    prepared_ = true;
+    return hide;
+  }
+
+  void releasePreparation(double now) {
+    if (prepared_) scheduleRestore(now + 0.14);
+  }
+
+  // Covers a missed modifier-up without treating a released prefix as a
+  // completed screenshot. A held prefix can legitimately last several seconds.
+  void checkPreparation(double now, bool stillHeld) {
+    if (!prepared_ || now - startedAt_ < 0.10) return;
+    if (!stillHeld) releasePreparation(now);
+    else if (!hasRestoreAt_) startedAt_ = now;
+  }
 
   bool reset() {
     const bool was = avoiding_;
-    avoiding_ = false;
+    avoiding_ = prepared_ = false;
     startedAt_ = 0.0;
     baselineClipSeq_ = 0;
     sawOverlay_ = false;
@@ -177,6 +216,7 @@ public:
   bool triggerFromShortcut(double now, DWORD clipSeq, bool isInstantFullScreen = false) {
     const bool newlyHidden = !avoiding_;
     avoiding_ = true;
+    prepared_ = false;
     startedAt_ = now;
     baselineClipSeq_ = clipSeq;
     sawOverlay_ = false;
@@ -205,7 +245,9 @@ public:
         sawPointerDown_ = true;
         return false;
       }
-      if (sawPointerDown_ && !overlayActive) {
+      const bool wasSelecting = sawPointerDown_;
+      sawPointerDown_ = false;
+      if (wasSelecting && !overlayActive) {
         scheduleRestore(now + kMouseUpRestoreDelay);
         return true;
       }
@@ -226,14 +268,16 @@ public:
     if (overlayActive) {
       const bool hide = !avoiding_;
       if (hide) triggerFromShortcut(now, clipSeq);
+      prepared_ = false;
       sawOverlay_ = true;
       hasRestoreAt_ = false;
       return hide ? Action::HideNow : Action::None;
     }
     if (!avoiding_) return Action::None;
-    if (sawOverlay_ || clipSeq != baselineClipSeq_) {
+    if (sawOverlay_ || (!prepared_ && clipSeq != baselineClipSeq_)) {
       scheduleRestore(now + kRestoreDelay);
-    } else if (now - startedAt_ >= kMaxHideWithoutOverlay) {
+    } else if (!hasRestoreAt_ && now - startedAt_ >= kMaxHideWithoutOverlay &&
+               (!sawPointerDown_ || now - startedAt_ >= 60.0)) {
       reset();
       return Action::RestoreNow;
     }
@@ -253,7 +297,7 @@ private:
     }
   }
 
-  bool avoiding_ = false;
+  bool avoiding_ = false, prepared_ = false;
   double startedAt_ = 0.0;
   DWORD baselineClipSeq_ = 0;
   bool sawOverlay_ = false;

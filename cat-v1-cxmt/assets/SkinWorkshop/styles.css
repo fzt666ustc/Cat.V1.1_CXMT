@@ -6805,8 +6805,19 @@ body.modal-open {
 #shape-sliders .slider-row { grid-template-columns: 100px minmax(70px,1fr) 50px; }
 #shape-sliders input { min-width: 0; width: 100%; margin: 0; }
 .meta-fields { flex-wrap: wrap; }
-@media (max-width: 1360px) {
-  .meta-fields .inline-field-author input { width: 76px; }
+/* Keep the default byline and the MIT credit readable at smaller window widths. */
+.meta-fields .inline-field-author input { width: 108px; }
+.lang-toggle-btn { white-space: nowrap; width: auto; }
+@media (min-width: 761px) {
+  .topbar { height: auto; min-height: var(--topbar-h); padding-block: 8px; flex-wrap: wrap; gap: 8px 14px; }
+  .topbar-left { flex: 1 0 auto; max-width: 100%; }
+  .topbar-right { margin-left: auto; }
+}
+@media (max-width: 760px) {
+  .topbar-left { flex-wrap: wrap; }
+  .meta-fields { flex-basis: 260px; }
+  .meta-fields .inline-field { min-width: 110px; }
+  .meta-fields .inline-field-author { min-width: 124px; }
 }
 
 /* Photo coat fitting */

@@ -21,25 +21,57 @@ typedef struct CsState {
     int32_t signatureDay, familiarDay[2], familiarDue[2], keepsakeDay[3], keepsakeDue;
     uint8_t ordinaryToday;
     uint8_t padding[3];
+    // The first 216 bytes stay readable by the previous scheduler. Its
+    // 7-slot ledger governs rare eligibility, even when a bonus is active.
+    int64_t lastHead, lastOrdinary, actualOlder[6];
+    uint16_t headToday, headYesterday;
+    uint8_t normalToday, affinityVersion;
+    uint8_t reserved[2];
 } CsState;
 
-enum { CS_LEGACY_SIZE=128, CS_LIMIT=7, CS_GAP=2700, CS_WINDOW=28800 };
+enum { CS_LEGACY_SIZE=128, CS_CADENCE_SIZE=216, CS_LIMIT=7, CS_GAP=2700,
+       CS_WINDOW=28800, CS_AFFINITY_LIMIT=14, CS_AFFINITY_GAP=1800 };
+typedef char CsCheckCadenceOffset[(offsetof(CsState,lastHead)==CS_CADENCE_SIZE) ? 1 : -1];
+
+// Ephemeral, owned by the director. Never persist a pending animation.
+typedef struct CsRound {
+    uint8_t baselineStarted, ordinaryTried;
+} CsRound;
 typedef char CsCheckHistoryOffset[(offsetof(CsState,older)==CS_LEGACY_SIZE) ? 1 : -1];
 
 
-static inline int cs_init(CsState* s, unsigned seed) {
+// Migrate only facts present in old records. Earlier pet totals included
+// body strokes and cannot safely be treated as evidence of head strokes.
+static inline void cs_seed_ordinary(CsState* s) {
+    s->normalToday=(uint8_t)(s->today-(s->won && s->today ? 1 : 0));
+    s->lastOrdinary=0;
+    memset(s->actualOlder,0,sizeof(s->actualOlder));
+    int next=0;
+    for (int i=0;i<7;++i) {
+        int64_t t=i==0 ? s->lastStart : i==1 ? s->priorStart : s->older[i-2];
+        if (!t || t==s->lastRare) continue;
+        if (!next) s->lastOrdinary=t;
+        else s->actualOlder[next-1]=t;
+        ++next;
+    }
+}
+static inline int cs_init(CsState* s,unsigned seed) {
     if (s->magic==0x43530101u && s->personality<5 && s->dry<=13 &&
         s->today<=CS_LIMIT && s->day>=0 && s->day<4000000) {
-        if (s->cadenceVersion==1) return 0;
-        memset((uint8_t*)s+CS_LEGACY_SIZE,0,sizeof(*s)-CS_LEGACY_SIZE);
+        if (s->cadenceVersion!=1) {
+            memset((uint8_t*)s+CS_LEGACY_SIZE,0,sizeof(*s)-CS_LEGACY_SIZE);
+            s->cadenceVersion=1;
+        } else if (s->affinityVersion==1 && s->normalToday<=CS_AFFINITY_LIMIT) return 0;
+        memset((uint8_t*)s+CS_CADENCE_SIZE,0,sizeof(*s)-CS_CADENCE_SIZE);
+        cs_seed_ordinary(s);
+    } else {
+        memset(s,0,sizeof(*s));
+        s->magic=0x43530101u;
         s->cadenceVersion=1;
-        return 1;
+        s->personality=(uint8_t)(seed%5);
+        s->last[0]=s->last[1]=s->last[2]=-1;
     }
-    memset(s,0,sizeof(*s));
-    s->magic=0x43530101u;
-    s->cadenceVersion=1;
-    s->personality=(uint8_t)(seed%5);
-    s->last[0]=s->last[1]=s->last[2]=-1;
+    s->affinityVersion=1;
     return 1;
 }
 static inline int cs_sleep(int id) { return (id>=0 && id<8) || (id>=32 && id<=41); }
@@ -51,6 +83,9 @@ static inline double cs_duration(int id) {
 static inline void cs_day(CsState* s,int day) {
     if (day<=s->day) return;
     s->carry=(uint8_t)(day==s->day+1 && s->pets>=51 && !s->won);
+    s->headYesterday=day==s->day+1 ? s->headToday : 0;
+    s->headToday=0;
+    s->normalToday=0;
     s->pets=0;
     s->ordinaryToday=s->today=s->counted=s->won=0;
     s->day=day;
@@ -62,6 +97,18 @@ static inline int cs_pet(CsState* s,int64_t now,int day) {
     s->lastPet=now;
     if (s->pets<65535) ++s->pets;
     return 1;
+}
+// Called only on the first threshold crossing of a real head stroke.
+static inline int cs_head(CsState* s,int64_t now,int day) {
+    int changed=day>s->day;
+    cs_day(s,day);
+    if (day!=s->day || (s->lastHead && now-s->lastHead<30)) return changed;
+    s->lastHead=now;
+    if (s->headToday<65535) ++s->headToday;
+    return 1;
+}
+static inline int cs_boosted(const CsState* s) {
+    return s->headToday>=51 || s->headYesterday>=51;
 }
 // Hundredths keep the exact 10/15/20 percent boundaries.
 static inline double cs_rare_probability(const CsState* s) {
@@ -168,35 +215,68 @@ static inline int cs_pick(CsState* s,int pool,int weekday,int md,int mins,int pa
     }
     return last;
 }
-// Caller offers at most one awake attempt and, on a miss, one sleeping
-// attempt per uninterrupted rest. Never poll probabilities per frame.
-static inline int cs_draw(CsState* s,int64_t now,int day,int weekday,int md,int mins,
-                          int payday,int holiday,int sleeping,double chanceRoll,
-                          double rareRoll,double choiceRoll,double habitRoll) {
+// Account for exactly the starts that the pre-affinity scheduler would
+// have allowed. Bonus draws never spend its slots or change its cooldown.
+static inline void cs_note_baseline(CsState* s,int64_t now) {
+    for (int j=4;j>0;--j) s->older[j]=s->older[j-1];
+    s->older[0]=s->priorStart;
+    s->priorStart=s->lastStart;
+    s->lastStart=now;
+    ++s->today;
+}
+static inline int cs_ordinary_ready(const CsState* s,int64_t now,int boost) {
+    int gap=boost ? CS_AFFINITY_GAP : CS_GAP;
+    if ((s->lastOrdinary && now-s->lastOrdinary<gap) ||
+        (s->lastRare && now-s->lastRare<gap)) return 0;
+    if (boost) return s->normalToday<CS_AFFINITY_LIMIT;
+    // A boost may have expired at midnight. Respect actual displays as well
+    // as the old baseline, including any rare within the previous eight hours.
+    int recentRare=s->lastRare && now-s->lastRare<CS_WINDOW;
+    int64_t oldest=s->actualOlder[5-recentRare];
+    return s->normalToday+s->won<CS_LIMIT && (!oldest || now-oldest>=CS_WINDOW);
+}
+
+// The same four random inputs feed both ledgers. A rare result has priority.
+// If an awake bonus used the single ordinary roll, deep sleep can only
+// advance the original ledger; it cannot award another ordinary move.
+static inline int cs_attempt(CsState* s,CsRound* round,int64_t now,int day,int weekday,int md,int mins,
+                             int payday,int holiday,int sleeping,double chanceRoll,
+                             double rareRoll,double choiceRoll,double habitRoll) {
     cs_day(s,day);
-    if (day!=s->day || s->today>=CS_LIMIT ||
-        (s->lastStart && now-s->lastStart<CS_GAP) ||
-        (s->older[4] && now-s->older[4]<CS_WINDOW)) return -1;
-    if (!sleeping && !s->counted) {
+    if (day!=s->day || round->baselineStarted) return -1;
+    int base=s->today<CS_LIMIT && (!s->lastStart || now-s->lastStart>=CS_GAP) &&
+             (!s->older[4] || now-s->older[4]>=CS_WINDOW);
+    if (base && !sleeping && !s->counted) {
         s->counted=1;
         if (!s->won && s->dry<13) ++s->dry;
     }
-    if (chanceRoll>=0.12) return -1;
-    int pool=sleeping ? 1 : 0;
-    if (!sleeping && (!s->lastRare || now-s->lastRare>=172800)) {
-        if (rareRoll<cs_rare_probability(s)) pool=2;
-        s->carry=0;
+    if (base && chanceRoll<0.12) {
+        round->baselineStarted=1;
+        cs_note_baseline(s,now);
+        if (!sleeping && (!s->lastRare || now-s->lastRare>=172800)) {
+            int rare=rareRoll<cs_rare_probability(s);
+            s->carry=0;
+            if (rare) {
+                int id=cs_pick(s,2,weekday,md,mins,payday,holiday,choiceRoll);
+                s->lastRare=now;
+                s->won=1;
+                s->dry=0;
+                return id;
+            }
+        }
     }
-    int id=pool==0 ? cs_routine(s,day,habitRoll,choiceRoll) : -1;
-    if (id<0) id=cs_pick(s,pool,weekday,md,mins,payday,holiday,choiceRoll);
+    int boost=cs_boosted(s);
+    if (round->ordinaryTried || (!boost && !base) || !cs_ordinary_ready(s,now,boost)) return -1;
+    if (boost) round->ordinaryTried=1;
+    if (chanceRoll>=(boost ? 0.50 : 0.12)) return -1;
+    int id=sleeping ? -1 : cs_routine(s,day,habitRoll,choiceRoll);
+    if (id<0) id=cs_pick(s,sleeping ? 1 : 0,weekday,md,mins,payday,holiday,choiceRoll);
     if (id>=0) {
-        if (pool==0) cs_note_routine(s,id,day,choiceRoll);
-        for (int j=4;j>0;--j) s->older[j]=s->older[j-1];
-        s->older[0]=s->priorStart;
-        s->priorStart=s->lastStart;
-        s->lastStart=now;
-        ++s->today;
-        if (pool==2) {s->lastRare=now; s->won=1; s->dry=0;}
+        if (!sleeping) cs_note_routine(s,id,day,choiceRoll);
+        for (int j=5;j>0;--j) s->actualOlder[j]=s->actualOlder[j-1];
+        s->actualOlder[0]=s->lastOrdinary;
+        s->lastOrdinary=now;
+        ++s->normalToday;
     }
     return id;
 }

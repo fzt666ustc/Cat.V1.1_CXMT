@@ -2,6 +2,15 @@
 (function (global) {
   'use strict';
 
+  const DEFAULT_AUTHOR = 'Cat_支持自定义';
+  // Old workshop placeholders are not personal credits. Preserve names such as
+  // "Cat", the built-in "KuroCat" attribution, and any other non-empty byline.
+  function skinAuthor(value) {
+    const name = typeof value === 'string' ? value.trim().slice(0, 40) : '';
+    return !name || name === 'KuroCat 皮肤工坊' || name === 'KuroCat 皮肤工厂'
+      ? DEFAULT_AUTHOR : name;
+  }
+
   const VALID_SPACES = ['head', 'skull', 'body', 'tail', 'leftEar', 'rightEar', 'leftArm', 'rightArm', 'hindLeg'];
   const PART_TEXTURE_KEYS = [
     'head', 'body', 'leftEar', 'rightEar', 'leftArm', 'rightArm', 'hindLeg', 'tail',
@@ -641,7 +650,7 @@
 
     const resolved = {
       name: (raw.name || '未命名皮肤').trim().slice(0, 40),
-      author: (raw.author || '').trim().slice(0, 40),
+      author: skinAuthor(raw.author),
       palette: pal,
       shape,
       partGradients,
@@ -704,8 +713,7 @@
       formatVersion: 1,
       name: ((raw.name || '我的小猫').trim() || '我的小猫').slice(0, 40)
     };
-    const author = (raw.author || '').trim().slice(0, 40);
-    if (author) clean.author = author;
+    clean.author = skinAuthor(raw.author);
 
     clean.palette = {};
     for (const k of PALETTE_KEYS) {
@@ -985,7 +993,7 @@
     return {
       formatVersion: 1,
       name: '中华狸花猫',
-      author: 'KuroCat 皮肤工坊',
+      author: DEFAULT_AUTHOR,
       palette: {
         body: '#9D886E', bodyShade: '#7D6A53', belly: buff,
         legs: '#947E65', paws: '#89745C', pawPads: '#2B231E',
@@ -1082,7 +1090,7 @@
     return {
       formatVersion: 1,
       name: '琥珀玳瑁猫',
-      author: 'KuroCat 皮肤工坊',
+      author: DEFAULT_AUTHOR,
       palette: {
         body: '#241E1C', bodyShade: '#181412',
         legs: '#241E1C', paws: '#E69A48', pawPads: '#3A2925',
@@ -1151,7 +1159,7 @@
     return {
       formatVersion: 1,
       name: '招财金渐层',
-      author: 'KuroCat 皮肤工坊',
+      author: DEFAULT_AUTHOR,
       palette: {
         body: '#E8B878', bodyShade: '#F6E2C1', belly: '#FCF2DE',
         legs: '#F2D2A2', paws: '#FDF5E6', pawPads: '#4A3122',
@@ -1211,7 +1219,7 @@
     return {
       formatVersion: 1,
       name: '仙气银渐层',
-      author: 'KuroCat 皮肤工坊',
+      author: DEFAULT_AUTHOR,
       palette: {
         body: '#E3E7EE', bodyShade: '#F5F7FA', belly: '#FCFDFE',
         legs: '#E8ECF2', paws: '#FCFDFE', pawPads: '#404550',
@@ -1295,7 +1303,7 @@
     return {
       formatVersion: 1,
       name: '孟加拉豹猫',
-      author: 'KuroCat 皮肤工坊',
+      author: DEFAULT_AUTHOR,
       palette: {
         body: '#E39E49', bodyShade: '#CC822E', belly: '#FAF0DC',
         legs: '#DF9843', paws: '#D48A37', pawPads: '#2E1E14',
@@ -1356,7 +1364,7 @@
     return {
       formatVersion: 1,
       name: '正八字蓝白英短',
-      author: 'KuroCat 皮肤工坊',
+      author: DEFAULT_AUTHOR,
       palette: {
         body: milk, bodyShade: '#F1EFE9', belly: milk,
         legs: milk, paws: '#FFFFFF', pawPads: '#F0A4AE',
@@ -1424,7 +1432,7 @@
     return {
       formatVersion: 1,
       name: '长鑫星耀蓝猫',
-      author: 'KuroCat 皮肤工坊',
+      author: DEFAULT_AUTHOR,
       palette: {
         body: porcelain, bodyShade: '#EAF1FC', belly: '#FFFFFF',
         legs: porcelain, paws: '#FFFFFF', pawPads: '#8BB5F8',
@@ -1627,7 +1635,7 @@
     return {
       formatVersion: 1,
       name: '瘦高狸花猫',
-      author: 'KuroCat 皮肤工坊',
+      author: DEFAULT_AUTHOR,
       palette: {
         body: '#6F6554', bodyShade: '#5A5042', belly: '#E9E2D4',
         legs: '#6A604F', paws: '#FAF7F0', pawPads: '#E49AA3',
@@ -1701,7 +1709,7 @@
     return {
       formatVersion: 1,
       name: '瘦身深金渐层',
-      author: 'KuroCat 皮肤工坊',
+      author: DEFAULT_AUTHOR,
       palette: {
         body: '#CF8E42', bodyShade: '#F3D9A8', belly: '#F7E5C4',
         legs: '#E3B46C', paws: '#F1D6A0', pawPads: '#8A5A44',
@@ -1771,7 +1779,7 @@
     return {
       formatVersion: 1,
       name: '瘦身烟灰银渐层',
-      author: 'KuroCat 皮肤工坊',
+      author: DEFAULT_AUTHOR,
       palette: {
         body: '#7F8896', bodyShade: '#DDE1E8', belly: '#EEF0F4',
         legs: '#B9C0CB', paws: '#E7EAF0', pawPads: '#6C6470',
@@ -1842,7 +1850,7 @@
     return {
       formatVersion: 1,
       name: '瘦高大橘猫',
-      author: 'KuroCat 皮肤工坊',
+      author: DEFAULT_AUTHOR,
       palette: {
         body: '#E9923A', bodyShade: '#F2B160', belly: '#FBE0B6',
         legs: '#E48A33', paws: '#F8D8A8', pawPads: '#F1A09A',
@@ -1988,7 +1996,7 @@
     }
   ].map((preset) => ({
     ...preset,
-    spec: { formatVersion: 1, author: 'KuroCat 皮肤工坊', headSurface: 'dome', ...preset.spec }
+    spec: { formatVersion: 1, author: DEFAULT_AUTHOR, headSurface: 'dome', ...preset.spec }
   }));
 
   const EXTRA_PRESETS = [
@@ -2052,7 +2060,7 @@
       id: 'tuxedo',
       tag: '黑白礼服',
       spec: {
-        formatVersion: 1, name: '燕尾服奶牛猫', author: 'KuroCat 皮肤工坊',
+        formatVersion: 1, name: '燕尾服奶牛猫', author: DEFAULT_AUTHOR,
         palette: {
           body: '#1F2024', bodyShade: '#15161A', belly: '#FAF7F1', legs: '#1F2024', paws: '#FAF7F1',
           pawPads: '#E99CA6', earOuter: '#1F2024', earInner: '#4A3F42',
@@ -2069,7 +2077,7 @@
       id: 'calico',
       tag: '暖橘黑三花',
       spec: {
-        formatVersion: 1, name: '软萌三花猫', author: 'KuroCat 皮肤工坊',
+        formatVersion: 1, name: '软萌三花猫', author: DEFAULT_AUTHOR,
         palette: {
           body: '#FAF5EC', bodyShade: '#F1E8DA', belly: '#FAF5EC', legs: '#FAF5EC', paws: '#FAF5EC',
           pawPads: '#EAA1A7', earOuter: '#E08C45', earInner: '#F4BEB8',
@@ -2113,7 +2121,7 @@
       id: 'britishBlue',
       tag: '圆脸英短蓝',
       spec: {
-        formatVersion: 1, name: '英短蓝猫', author: 'KuroCat 皮肤工坊',
+        formatVersion: 1, name: '英短蓝猫', author: DEFAULT_AUTHOR,
         palette: {
           body: '#747D88', bodyShade: '#5E6670', belly: '#87909B', legs: '#747D88', paws: '#6C7580',
           pawPads: '#5C5458', earOuter: '#666E78', earInner: '#A3989D',
@@ -2130,7 +2138,7 @@
       id: 'ragdoll',
       tag: '海双布偶猫',
       spec: {
-        formatVersion: 1, name: '海双布偶猫', author: 'KuroCat 皮肤工坊',
+        formatVersion: 1, name: '海双布偶猫', author: DEFAULT_AUTHOR,
         palette: {
           body: '#F7F1E7', bodyShade: '#E9DFD0', belly: '#FCF9F3', legs: '#F7F1E7', paws: '#FCF9F3',
           pawPads: '#E9A7AE', earOuter: '#5D483C', earInner: '#D6B7AE',
@@ -2181,7 +2189,7 @@
   const BLANK_WHITE_SKIN = {
     formatVersion: 1,
     name: '纯白素胚小猫',
-    author: 'KuroCat 皮肤工坊',
+    author: DEFAULT_AUTHOR,
     palette: {
       body: '#FAF7F1',
       belly: '#FFFFFF',
@@ -2327,6 +2335,7 @@
   }
 
   global.KuroSpec = {
+    DEFAULT_AUTHOR, skinAuthor,
     photoLayer, isPhotoFacePart,
     VALID_SPACES,
     PART_TEXTURE_KEYS,

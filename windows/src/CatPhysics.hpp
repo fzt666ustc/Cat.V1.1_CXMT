@@ -947,8 +947,16 @@ public:
     }
   }
 
-  void registerPetStroke(Pt canvasPoint, float delta, bool isHead, const CatSettings& settings) {
-    if (!settings.petInteraction) return;
+  // A mixed body/head gesture needs real head travel of its own. Return
+  // true once per session, even if the same stroke continues for minutes.
+  bool registerPetStroke(Pt canvasPoint, float delta, bool isHead, const CatSettings& settings,
+                         bool eligibleCat) {
+    if (!settings.petInteraction) return false;
+    bool firstHeadStroke = false;
+    if (eligibleCat && isHead && headStrokeAccum_ <= 45.0f) {
+      headStrokeAccum_ += delta;
+      firstHeadStroke = headStrokeAccum_ > 45.0f;
+    }
     double now = nowSeconds();
     lastPetTime_ = now;
     sleepiness = 0.0f;
@@ -971,6 +979,7 @@ public:
     float dx = (canvasPoint.x - SeatAnchor.x) / 60.0f;
     headTilt.target = std::clamp(dx * 0.16f, -0.18f, 0.18f);
     headOffsetY.velocity += 18.0f;
+    return firstHeadStroke;
   }
 
   void step(float rawDt, const RECT& windowRect, InputEngine& engine, const CatSettings& settings,
@@ -1006,7 +1015,7 @@ public:
       petBodyIntensity = std::max(0.0f, petBodyIntensity - dt * 1.2f);
       if (petHeadIntensity < 0.05f && petBodyIntensity < 0.05f) {
         isCurrentlyPetting_ = false;
-        petStrokeAccum_ = 0.0f;
+        petStrokeAccum_ = headStrokeAccum_ = 0.0f;
       }
     } else if (petHeadIntensity > 0.55f || petBodyIntensity > 0.55f) {
       petSparkleCooldown_ -= dt;
@@ -1706,7 +1715,7 @@ private:
   bool isBlinking_ = false;
   float blinkTimer_ = 0.0f;
 
-  float petStrokeAccum_ = 0.0f;
+  float petStrokeAccum_ = 0.0f, headStrokeAccum_ = 0.0f;
   double lastPetTime_ = 0.0;
   bool isCurrentlyPetting_ = false;
   float petSparkleCooldown_ = 0.0f;

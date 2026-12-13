@@ -328,6 +328,11 @@ struct AppState {
   bool hiddenByScreenshot = false;
   bool bindCaptureOnPresent = true;
   bool captureExclusionConfirmed = false;
+  HHOOK prefixWatch = nullptr;
+  UINT firstModifier = 0;
+  double prefixDeadline = 0;
+  int captureRetries = 0;
+  double nextCaptureRetry = 0;
   windows_screenshot::AvoidanceTracker screenshotAvoidance;
   double lastScreenshotPollTime = 0.0;
   bool lastScreenshotOverlayVisible = false;
@@ -905,11 +910,13 @@ void applyScreenshotCaptureExclusion(AppState& app) {
     const bool applied = windows_screenshot::applyWindowCaptureExclusion(app.hwnd, app.settings.hideInScreenshots);
     app.captureExclusionConfirmed = applied && app.settings.hideInScreenshots;
     app.bindCaptureOnPresent = !applied || !IsWindowVisible(app.hwnd);
+    if (applied) app.captureRetries = 0;
+    app.nextCaptureRetry = nowSeconds() + 1.0;
   }
   app.peekGreeting.applyCaptureExclusion(app.settings.hideInScreenshots);
 }
 
-void setHiddenByScreenshot(AppState& app, bool hidden) {
+void setHiddenByScreenshot(AppState& app, bool hidden, bool flush = true) {
   if (hidden == app.hiddenByScreenshot) return;
   app.hiddenByScreenshot = hidden;
   if (hidden) {
@@ -922,7 +929,7 @@ void setHiddenByScreenshot(AppState& app, bool hidden) {
     app.peekGreeting.dismiss();
     app.physics.clearScrollReading();
     ShowWindow(app.hwnd, SW_HIDE);
-    DwmFlush(); // one compositor fence per hide, never on a regular frame
+    if (flush) DwmFlush(); // never wait on the compositor in an input callback
   } else if (app.isVisible && !app.hiddenByFullscreen && !app.screensAsleep && !app.sessionSuspended) {
     const double now = nowSeconds();
     app.lastTickTime = now;
@@ -935,13 +942,67 @@ void setHiddenByScreenshot(AppState& app, bool hidden) {
   }
 }
 
+// A third-party registered hotkey may run ahead of our queued WM_INPUT.
+// Watch only for the second modifier while a real Ctrl or Shift is down.
+// No hotkey registration, input suppression, key history or elevated rights.
+void endScreenshotPrefix(AppState& app) {
+  if (app.prefixWatch) {
+    UnhookWindowsHookEx(app.prefixWatch);
+    app.prefixWatch = nullptr;
+  }
+  app.firstModifier = 0;
+}
+
+bool canPrepareScreenshot(const AppState& app) {
+  return app.settings.hideInScreenshots && app.isVisible && !app.hiddenByFullscreen &&
+         !app.screensAsleep && !app.sessionSuspended && !app.shortcutGuard.isActionsSuspended() &&
+         !app.hiddenByScreenshot && app.settings.screenshotHotkeyVirtualKey &&
+         app.settings.screenshotHotkeyModifiers == (MOD_CONTROL | MOD_SHIFT);
+}
+
+LRESULT CALLBACK onScreenshotModifier(int code, WPARAM msg, LPARAM param) {
+  AppState* app = g_app;
+  if (code == HC_ACTION && app && app->prefixWatch) {
+    const UINT bit = windows_screenshot::modifierBit(reinterpret_cast<const KBDLLHOOKSTRUCT*>(param)->vkCode);
+    const bool second = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) &&
+                        (bit | app->firstModifier) == (MOD_CONTROL | MOD_SHIFT);
+    const double now = nowSeconds();
+    const bool arm = second && now < app->prefixDeadline && canPrepareScreenshot(*app) &&
+                     !(GetAsyncKeyState(VK_MENU) & 0x8000) && !(GetAsyncKeyState(VK_LWIN) & 0x8000) &&
+                     !(GetAsyncKeyState(VK_RWIN) & 0x8000);
+    endScreenshotPrefix(*app);
+    if (arm && app->screenshotAvoidance.prepare(now, GetClipboardSequenceNumber()))
+      setHiddenByScreenshot(*app, true, false);
+  }
+  return CallNextHookEx(nullptr, code, msg, param);
+}
+
 void handleScreenshotRawKeyDown(AppState& app, UINT vk, UINT mods) {
+  endScreenshotPrefix(app);
   if (!app.settings.hideInScreenshots || !app.isVisible || app.hiddenByFullscreen ||
     app.screensAsleep || app.sessionSuspended || app.shortcutGuard.isActionsSuspended()) {
     return;
   }
   const double now = nowSeconds();
-  const UINT cleanMods = mods & windows_screenshot::kAllowedMods;
+  // InputEngine dispatches key-down before inserting the key into its
+  // physical set. Include this modifier even if the OS snapshot is late.
+  const UINT cleanMods = (mods | windows_screenshot::modifierBit(vk)) & windows_screenshot::kAllowedMods;
+  const windows_screenshot::Chord saved{ app.settings.screenshotHotkeyVirtualKey, app.settings.screenshotHotkeyModifiers };
+  if (canPrepareScreenshot(app) && (cleanMods == MOD_CONTROL || cleanMods == MOD_SHIFT) &&
+      windows_screenshot::modifierBit(vk) == cleanMods) {
+    app.firstModifier = cleanMods;
+    app.prefixDeadline = now + 0.65;
+    // One event at most. If unavailable the raw input path below still works.
+    app.prefixWatch = SetWindowsHookExW(WH_KEYBOARD_LL, onScreenshotModifier, GetModuleHandleW(nullptr), 0);
+  }
+  if (windows_screenshot::AvoidanceTracker::isPreparation(saved, vk, cleanMods)) {
+    const bool alreadyPrepared = app.screenshotAvoidance.prepared();
+    if (app.screenshotAvoidance.prepare(now, GetClipboardSequenceNumber())) setHiddenByScreenshot(app, true);
+    else if (alreadyPrepared) DwmFlush();
+    return;
+  }
+  if (app.screenshotAvoidance.prepared() && !saved.matches(vk,cleanMods))
+    app.screenshotAvoidance.releasePreparation(now);
   if (vk == VK_ESCAPE && cleanMods == 0) {
     app.screenshotAvoidance.handleEscapeKey(now);
     return;
@@ -950,7 +1011,6 @@ void handleScreenshotRawKeyDown(AppState& app, UINT vk, UINT mods) {
     app.screenshotAvoidance.handleConfirmKey(now);
     return;
   }
-  const windows_screenshot::Chord saved{ app.settings.screenshotHotkeyVirtualKey, app.settings.screenshotHotkeyModifiers };
   const int builtIn = windows_screenshot::builtInWindowsCaptureKind(vk, cleanMods);
   if (builtIn != 0 || saved.matches(vk, cleanMods)) {
     if (app.screenshotAvoidance.triggerFromShortcut(now, GetClipboardSequenceNumber(), builtIn == 1)) {
@@ -965,6 +1025,7 @@ void handleScreenshotMouseClick(AppState& app, int button, bool isDown) {
 }
 
 void updateScreenshotAvoidance(AppState& app, double now) {
+  if (app.prefixWatch && (now >= app.prefixDeadline || !canPrepareScreenshot(app))) endScreenshotPrefix(app);
   if (!app.settings.hideInScreenshots) {
     app.lastScreenshotOverlayVisible = false;
     if (app.screenshotAvoidance.reset()) {
@@ -974,6 +1035,17 @@ void updateScreenshotAvoidance(AppState& app, double now) {
   }
   if (!app.isVisible || app.hiddenByFullscreen || app.screensAsleep || app.sessionSuspended) {
     return;
+  }
+  if (app.screenshotAvoidance.prepared()) {
+    const bool held = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000);
+    app.screenshotAvoidance.checkPreparation(now, held);
+  }
+  // Bound retries when a newly created layered surface or DWM is not ready.
+  if (!app.captureExclusionConfirmed && app.captureRetries < 3 && !app.hiddenByScreenshot &&
+      now >= app.nextCaptureRetry && app.hwnd && IsWindowVisible(app.hwnd)) {
+    ++app.captureRetries;
+    applyScreenshotCaptureExclusion(app);
+    app.bindCaptureOnPresent = false;
   }
   const double pollInterval = app.screenshotAvoidance.isAvoiding() ? 0.05 : 0.28;
   if (now - app.lastScreenshotPollTime >= pollInterval) {
@@ -1069,6 +1141,7 @@ void recoverAfterSystemEvent(AppState& app) {
   if (!app.trayIconRegistered) registerTrayIcon(app);
   double now = nowSeconds();
   app.input.resetAllState();
+  app.captureRetries = 0;
   app.input.registerRawInput(app.hwnd);
   app.input.lastMouseMoveTime = now; // wake the cat up so it visibly greets the user again
   app.destroyBuffer();
@@ -2604,19 +2677,28 @@ double secretRoll() {
 }
 
 void saveSecrets(const CsState& history) {
-  RegSetKeyValueW(HKEY_CURRENT_USER, greetingRegistryPath, L"SecretHistory", REG_BINARY, &history, sizeof(history));
+  // Retain the original reader's 216-byte record for version handoff.
+  RegSetKeyValueW(HKEY_CURRENT_USER, greetingRegistryPath, L"SecretHistory", REG_BINARY, &history, CS_CADENCE_SIZE);
+  RegSetKeyValueW(HKEY_CURRENT_USER, greetingRegistryPath, L"SecretHistoryAffinity", REG_BINARY, &history, sizeof(history));
 }
 
 CsState& loadSecrets(AppState& app) {
   auto& state = app.secretHistory;
   if (!app.secretHistoryLoaded) {
-    // 10912 stored only the leading 128 bytes. Leave the extension zeroed
-    // so cs_init can recognize and upgrade it without losing the old history.
     state = {};
-    DWORD size = sizeof(state);
+    DWORD size = CS_CADENCE_SIZE;
     if (RegGetValueW(HKEY_CURRENT_USER, greetingRegistryPath, L"SecretHistory", RRF_RT_REG_BINARY,
                      nullptr, &state, &size) != ERROR_SUCCESS ||
-        (size != CS_LEGACY_SIZE && size != sizeof(state))) state = {};
+        (size != CS_LEGACY_SIZE && size != CS_CADENCE_SIZE)) {
+      state = {};
+    } else if (size == CS_CADENCE_SIZE) {
+      // A downgraded app could have advanced the history in the meantime.
+      CsState extended{};
+      DWORD bytes = sizeof(extended);
+      if (RegGetValueW(HKEY_CURRENT_USER, greetingRegistryPath, L"SecretHistoryAffinity", RRF_RT_REG_BINARY,
+                       nullptr, &extended, &bytes) == ERROR_SUCCESS && bytes == sizeof(extended) &&
+          std::memcmp(&state, &extended, CS_CADENCE_SIZE) == 0) state = extended;
+    }
     if (cs_init(&state, secretRandom())) saveSecrets(state);
     app.secretHistoryLoaded = true;
   }
@@ -2628,22 +2710,31 @@ int secretDay(const SYSTEMTIME& local) {
   return static_cast<int>(ordinal({local.wYear, local.wMonth, local.wDay}) - ordinal({1970, 1, 1}));
 }
 
-void recordSecretPet(AppState& app) {
+bool supportsSecretMoves(const SkinSpec& skin) {
+  return skin.renderStyle == SkinRenderStyle::Standard && skin.palette.body.a > 0.05 &&
+         !(skin.builtIn && skin.id == "builtin:4");
+}
+
+void recordSecretPet(AppState& app, bool session, bool head) {
   if (!app.settings.secretMoments) return;
   SYSTEMTIME local{};
   GetLocalTime(&local);
   auto& state = loadSecrets(app);
-  if (cs_pet(&state, std::time(nullptr), secretDay(local))) saveSecrets(state);
+  const int day = secretDay(local);
+  const auto now = std::time(nullptr);
+  const bool changed = session && cs_pet(&state, now, day);
+  const bool headChanged = head && cs_head(&state, now, day);
+  if (changed || headChanged) saveSecrets(state);
 }
 
-int drawSecret(AppState& app, bool sleeping) {
+int drawSecret(AppState& app, bool sleeping, CsRound& round) {
   SYSTEMTIME local{};
   GetLocalTime(&local);
   const auto date = sangou::greetings::todayInChina();
   auto& state = loadSecrets(app);
   const CsState before = state;
   const double chance = secretRoll(), rare = secretRoll(), choice = secretRoll(), habit = secretRoll();
-  const int id = cs_draw(&state, std::time(nullptr), secretDay(local), local.wDayOfWeek, local.wDay,
+  const int id = cs_attempt(&state, &round, std::time(nullptr), secretDay(local), local.wDayOfWeek, local.wDay,
                          local.wHour * 60 + local.wMinute, sangou::greetings::daysUntilPayday(date) == 0,
                          sangou::greetings::detail::holidayPlan(date).has_value(), sleeping, chance, rare, choice, habit);
   if (std::memcmp(&state, &before, sizeof(state))) saveSecrets(state);
@@ -2652,8 +2743,7 @@ int drawSecret(AppState& app, bool sleeping) {
 
 void updateSecretMotion(AppState& app, double now, const SkinSpec& skin) {
   if (!app.settings.secretMoments || !app.greeting.empty() || blocksAmbientReactions(app) ||
-      skin.renderStyle != SkinRenderStyle::Standard || skin.palette.body.a <= 0.05 ||
-      (skin.builtIn && skin.id == "builtin:4") ||
+      !supportsSecretMoves(skin) ||
       app.pendingMenuAfterAlt || app.peekDragging) {
     pauseSecrets(app);
     return;
@@ -2672,7 +2762,9 @@ void updateSecretMotion(AppState& app, double now, const SkinSpec& skin) {
   director.tick(now, skin.id, busy, now - input.lastMouseMoveTime < 0.12,
                 cat.lieIntensity.value > 0.92f && cat.sleepiness > 0.94f,
                 cat.lieIntensity.value < 0.01f && !cat.isYawning_ && cat.sleepiness < 0.05f,
-                cat.headYaw.value, secretRoll, [&](bool sleeping) { return drawSecret(app, sleeping); });
+                cat.headYaw.value, secretRoll, [&](bool sleeping, CsRound& round) {
+                  return drawSecret(app, sleeping, round);
+                });
   if (director.running()) {
     cat.secret = sampleSecretPose(director.id, director.elapsed, director.gain, director.side);
     app.nextFrameTime = std::min(app.nextFrameTime, now + FRAME_INTERVAL);
@@ -3912,6 +4004,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                            windows_shortcut::kDefaultPeekChord.vk, true);
             break;
           case ID_CHK_HIDE_SCREENSHOTS:
+            app->captureRetries = 0;
             app->settings.hideInScreenshots = isChk(id);
             app->settings.saveToRegistry();
             applyScreenshotCaptureExclusion(*app);
@@ -4628,9 +4721,11 @@ void tickAndRender(AppState& app) {
           if (!skipPetForHunt && app.lastPetZone == zone) {
             float d = std::hypot(cp.x - app.lastHoverCanvas.x, cp.y - app.lastHoverCanvas.y);
             if (d > 1.2f && d < 80.0f) {
-              app.physics.registerPetStroke(cp, d, zone == CatHitZone::Head, app.settings);
-              if (app.physics.totalPetSessions != app.lastSavedPetSessions) {
-                settings_ui::recordSecretPet(app);
+              const bool head = app.physics.registerPetStroke(cp, d, zone == CatHitZone::Head, app.settings,
+                  app.settings.secretMoments && settings_ui::supportsSecretMoves(curSkin));
+              const bool session = app.physics.totalPetSessions != app.lastSavedPetSessions;
+              if (session || head) settings_ui::recordSecretPet(app, session, head);
+              if (session) {
                 app.lastSavedPetSessions = app.physics.totalPetSessions;
                 CatSettings::saveStatsToRegistry(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
               }
@@ -4917,6 +5012,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_DWMCOMPOSITIONCHANGED:
       if (app && hwnd == app->hwnd) {
+        app->captureRetries = 0;
         applyScreenshotCaptureExclusion(*app);
         app->bindCaptureOnPresent = true;
         app->forceRedraw = true;
@@ -5366,6 +5462,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_PRINT:
     case WM_PRINTCLIENT:
       if (app && hwnd == app->hwnd) {
+        if (app->settings.hideInScreenshots || app->hiddenByScreenshot) return 0;
         HDC hdc = (HDC)wParam;
         if (hdc && app->memDC && app->bufW > 0 && app->bufH > 0) {
           BitBlt(hdc, 0, 0, app->bufW, app->bufH, app->memDC, 0, 0, SRCCOPY);
@@ -5392,6 +5489,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             WTSUnRegisterSessionNotification(hwnd);
             app->sessionNotifyRegistered = false;
           }
+          endScreenshotPrefix(*app);
           if (app->foregroundHook) {
             UnhookWinEvent(app->foregroundHook);
             app->foregroundHook = nullptr;
@@ -5683,7 +5781,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     app.lastShortcutActivity = nowSeconds();
     handleScreenshotRawKeyDown(app, vk, mods);
   };
-  app.input.onRawVKeyUp = [&](UINT, UINT) {
+  app.input.onRawVKeyUp = [&](UINT vk, UINT) {
+    endScreenshotPrefix(app);
+    if (windows_screenshot::modifierBit(vk) & (MOD_CONTROL | MOD_SHIFT))
+      app.screenshotAvoidance.releasePreparation(nowSeconds());
     settings_ui::pollShortcutReleaseGuard(app, nowSeconds());
   };
 

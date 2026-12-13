@@ -24,4 +24,4 @@ copy /y "..\cat-v1-cxmt\assets\Interaction.tsv" "Interaction.tsv" >nul
 if errorlevel 1 exit /b 1
 
 del /q main.obj photo-head.obj resource.res 2>nul
-echo Built Cat-CXMT V1.10 [11000] at %~dp0Cat.exe
+echo Built Cat-CXMT V1.11 [11100] at %~dp0Cat.exe

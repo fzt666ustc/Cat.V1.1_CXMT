@@ -1510,7 +1510,7 @@
     const rawSpec = {
       formatVersion: 1,
       name: opts.name || '照片生成小猫',
-      author: 'Cat',
+      author: global.KuroSpec.DEFAULT_AUTHOR,
       palette,
       shape,
       headSurface: 'dome',

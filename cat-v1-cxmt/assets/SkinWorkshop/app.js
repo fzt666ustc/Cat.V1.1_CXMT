@@ -15,7 +15,7 @@
   // --- Application State ---
   const defaultBootPreset = Spec.EXTRA_PRESETS.find((p) => p.id === 'tuxedo') || Spec.EXTRA_PRESETS[0];
   let rawSkin = deepClone(defaultBootPreset.spec);
-  rawSkin.author = 'Cat'; // Start with a charming tuxedo cat (or loaded template)
+  rawSkin.author = Spec.DEFAULT_AUTHOR;
   if (!rawSkin.decorations) rawSkin.decorations = [];
   let resolvedSkin = Spec.resolveSkin(rawSkin);
   const animState = Renderer.createDefaultState();
@@ -362,7 +362,6 @@
 
   function buildExportObject(preview) {
     const skin = Spec.sanitizeForExport(rawSkin, preview);
-    skin.author ||= 'Cat';
     return PixelLayers && usesPixelLayers ? PixelLayers.applyToExportObject(skin) : skin;
   }
 
@@ -379,6 +378,7 @@
     if (project.skin) {
       const { _offlineUsesPixelLayers, ...skin } = project.skin;
       rawSkin = skin;
+      rawSkin.author = Spec.skinAuthor(rawSkin.author);
       if (!rawSkin.decorations) rawSkin.decorations = [];
       if (!rawSkin.shape) rawSkin.shape = { build: 'standard' };
     }
@@ -465,7 +465,7 @@
     if(resolvedSkin._levelHead||levelDirty)clearLevelPreview();
     if (!skipInputs) {
       if (skinNameInput) skinNameInput.value = rawSkin.name || '';
-      if (skinAuthorInput) skinAuthorInput.value = rawSkin.author || 'Cat';
+      if (skinAuthorInput) skinAuthorInput.value = rawSkin.author;
     }
     if (!rawSkin.decorations) rawSkin.decorations = [];
     if (selectedDecoIdx >= rawSkin.decorations.length) selectedDecoIdx = -1;
@@ -650,9 +650,9 @@
   });
 
   if (skinAuthorInput) {
-    skinAuthorInput.addEventListener('blur', () => { skinAuthorInput.value = rawSkin.author || 'Cat'; });
+    skinAuthorInput.addEventListener('blur', () => { skinAuthorInput.value = rawSkin.author; });
     skinAuthorInput.addEventListener('input', () => {
-      rawSkin.author = skinAuthorInput.value.trim().slice(0, 40) || 'Cat';
+      rawSkin.author = Spec.skinAuthor(skinAuthorInput.value);
       syncSkin(true);
     });
   }
@@ -785,7 +785,7 @@
     vectorRequested = false;
     snapshotCurrentSkinForUndo();
     rawSkin = parsed;
-    rawSkin.author ||= 'Cat';
+    rawSkin.author = Spec.skinAuthor(rawSkin.author);
     if (Spec.photoLayer(rawSkin) && !/^#[0-9a-f]{6}00$/i.test(rawSkin.palette?.body||'')) {
       rawSkin._photoTemplateBody=true;
     }
@@ -1655,7 +1655,7 @@
       rawSkin._photoTemplateBody = true;
     } else {
       const next = result.spec;
-      next.author = rawSkin.author || 'Cat';
+      next.author = rawSkin.author;
       next.decorations = (rawSkin.decorations || []).filter(d => d !== Spec.photoLayer(rawSkin) && !d.photoHead);
       if (previousPhotoMode === 'vector') {
         next.partTextureOptions = {...rawSkin.partTextureOptions};
@@ -2162,7 +2162,7 @@
     btn.appendChild(thumbWrap);
     btn.appendChild(info);
     btn.addEventListener('click', () => {
-      const nextSpec = { ...deepClone(specObj), author:rawSkin.author || 'Cat' };
+      const nextSpec = { ...deepClone(specObj), author:rawSkin.author };
       const keep=document.getElementById('keep-photo-head').checked;
       if (!applyPhotoToBody(nextSpec,rawSkin,keep) && (!nextSpec.decorations || !nextSpec.decorations.length) && rawSkin.decorations && rawSkin.decorations.length) {
         nextSpec.decorations = deepClone(rawSkin.decorations);
@@ -2316,7 +2316,7 @@
 
   function applyCoatPresetKeepMeta(specObj, shortLabel) {
     if (!specObj) return;
-    const nextSpec = { ...deepClone(specObj), author:rawSkin.author || 'Cat' };
+    const nextSpec = { ...deepClone(specObj), author:rawSkin.author };
     const knownAutoNames = new Set(['我的桌面小猫', '纯白素胚小猫', '曲线分区示例 · 胖橘白']);
     for (const t of Spec.OFFICIAL_TEMPLATES) if (t.fallback && t.fallback.name) knownAutoNames.add(t.fallback.name);
     for (const p of Spec.EXTRA_PRESETS) if (p.spec && p.spec.name) knownAutoNames.add(p.spec.name);

@@ -4368,7 +4368,7 @@
     if (btnStartBlank) {
       btnStartBlank.addEventListener('click', () => {
         const api = API();
-        if (api && Spec.BLANK_WHITE_SKIN) api.loadExternalSkin(Spec.BLANK_WHITE_SKIN, '纯白素胚');
+        if (api && Spec.BLANK_WHITE_SKIN) api.loadExternalSkin({ ...Spec.BLANK_WHITE_SKIN, author: api.getRawSkin().author }, '纯白素胚');
         enterExplodedMode(true);
       });
     }
