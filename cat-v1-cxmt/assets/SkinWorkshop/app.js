@@ -14,7 +14,8 @@
 
   // --- Application State ---
   const defaultBootPreset = Spec.EXTRA_PRESETS.find((p) => p.id === 'tuxedo') || Spec.EXTRA_PRESETS[0];
-  let rawSkin = deepClone(defaultBootPreset.spec); // Start with a charming tuxedo cat (or loaded template)
+  let rawSkin = deepClone(defaultBootPreset.spec);
+  rawSkin.author = 'Cat'; // Start with a charming tuxedo cat (or loaded template)
   if (!rawSkin.decorations) rawSkin.decorations = [];
   let resolvedSkin = Spec.resolveSkin(rawSkin);
   const animState = Renderer.createDefaultState();
@@ -53,10 +54,9 @@
 
   // Photo state
   let photoImg = null;
-  let photoCrop = { x: 0.12, y: 0.06, w: 0.76, h: 0.86 }; // normalized [0..1]
   let photoOpts = {
-    sourceType: 'photo',
-    photoRenderMode: 'photoFace', // 'vector' | 'photoFace'
+    levelAngle: 0,
+    photoRenderMode: 'photoCat', // smart coat, head only or vector
     colorCount: 4,
     smoothness: 1.0,
     tone: 'faithful',
@@ -67,42 +67,150 @@
     includeIris: true
   };
   let photoEyedropTarget = null; // null | 'iris' | 'body'
-  let photoDragging = false;
-  let photoDragStart = null;
   let photoFilename = '';
+  let lastPortrait = null, levelDirty = false, redrawCoat = null;
+  const levelThumb=document.createElement('canvas');
+  levelThumb.className='seg-thumb';levelThumb.hidden=true;
+  const levelImg=document.getElementById('photo-seg-img');
+  levelImg.after(levelThumb);
+  const photoViews = window.KuroPhotoViews.bind({
+    current:()=>Spec.photoLayer(rawSkin),
+    image:png=>Renderer.getDecorationImage(png),
+    level:()=>resolvedSkin._levelHead,
+    changed:finish=>{
+      if(finish){syncSkin(true);commitHistoryNow();}
+      else syncSkin(true,{fastPaint:true,keepShapeControls:true});
+    },
+    notify:showToast
+  });
   let photoGuide = null, activeGuide = null, photoLoadId = 0;
   let marksToPlace = [], previousPhotoMode = '';
   const landmarkSteps=['点照片左侧的耳尖','点照片右侧的耳尖','点下巴的最低处'];
   const fullBodyInput = document.getElementById('photo-full-body');
   const fitTools = document.getElementById('photo-fit-tools');
+  const coverage = document.getElementById('photo-coverage');
+  const coveragePanel = document.getElementById('photo-coverage-panel');
+  const coatCard = document.getElementById('photo-body-card');
+  const coatButton = document.getElementById('photo-apply-body');
+  const coatNote = document.getElementById('photo-body-note');
+  const smartMode = () => photoOpts.photoRenderMode==='photoCat';
+  const withBody = () => smartMode() ? coverage.value!=='head' : fullBodyInput.checked;
+  let estimate=null, pendingCoat=null, previewSerial=0, coatApplied=null;
+  function invalidateCoat(){
+    pendingCoat=null;redrawCoat=null;
+    ++previewSerial;
+    coatCard.hidden=true;
+    coveragePanel.hidden=true;
+  }
+  function resetCoverage(auto){
+    if(!photoGuide || !photoImg)return;
+    estimate=window.KuroPhotoBody.estimate(photoImg,photoGuide);
+    if(auto)coverage.value=estimate.kind;
+    if(coverage.value!=='head')Object.assign(photoGuide,estimate.guides(coverage.value));
+  }
+  function setCoverage(auto){
+    if(!fittingPhoto()||!smartMode())return;
+    resetCoverage(auto);
+    frameSelection();
+    drawPhotoWorkspace();
+    runPhotoAnalysis(true);
+  }
+  coverage.addEventListener('change',()=>setCoverage(false));
+  document.getElementById('photo-auto').addEventListener('click',()=>setCoverage(true));
+  function coatKey(){
+    return JSON.stringify([workspaceId,photoLoadId,coverage.value,photoGuide.shoulderL,photoGuide.shoulderR,photoGuide.pawL,photoGuide.pawR]);
+  }
+  function showCoatPreview(head){
+    if(!smartMode())return;
+    const area=coverage.value;
+    const proposal=window.KuroPhotoBody.generate(photoImg,photoGuide,area);
+    const maps=proposal?.maps;
+    const applied=maps && coatApplied===coatKey();
+    pendingCoat=maps?{...proposal,head,workspace:workspaceId}:null;
+    const title=document.getElementById('photo-body-title');
+    coveragePanel.hidden=false;
+    coatCard.hidden=false;
+    coatButton.hidden=!maps||applied;
+    title.textContent=area==='head'?'仅换猫头':!maps?'请调整取样点':applied?'已应用身体花纹':area==='full'?'全身预览':'半身预览';
+    coatNote.textContent=area==='head'?'保留现在的身体。如果照片还拍到了胸口或前爪，可手动更改照片范围。':
+      !maps?'青色点太近、交叉或超出猫咪。请重新定位，身体保持不变。':
+      applied?'已分层放入各部位。可继续画，也可撤销。':
+      area==='full'?'胸口和前爪取自照片，后腿和尾巴按毛色补配。确认后再换身体。':
+      '胸口取自照片，四肢和尾巴按胸前毛色补配。确认后再换身体。';
+    const st=Renderer.createDefaultState();
+    st.time=.4;
+    const skin={...resolvedSkin};
+    if(maps){
+      skin.photoCoat=true;
+      skin.palette={...skin.palette};
+      for(const [k,c] of Object.entries(proposal.palette))skin.palette[k]=Spec.parseHexColor(c);
+      skin._livePartTextures={...skin._livePartTextures,...maps};
+      skin._livePartTextureRev={};
+    }
+    const c=document.getElementById('photo-body-preview'),ctx=c.getContext('2d');
+    const serial=++previewSerial;
+    function render(){
+      if(serial!==previewSerial)return;
+      skin.decorations=resolvedSkin.decorations;
+      skin._levelHead=resolvedSkin._levelHead;
+      ctx.clearRect(0,0,c.width,c.height);
+      Renderer.drawScene(ctx,skin,st,{kbTheme,eyeTheme,overrideSkinIris,whiteOutline:showWhiteOutline});
+    }
+    redrawCoat=render;
+    // Decoration images can finish decoding one frame after a photo is replaced.
+    render();
+    const img=new Image();
+    img.onload=()=>requestAnimationFrame(render);
+    img.src='data:image/png;base64,'+head.png;
+  }
+  coatButton.addEventListener('click',()=>{
+    if(!pendingCoat || !fittingPhoto() || !smartMode())return;
+    if(loadingPixelWorkspaces || PixelLayers.getFloatingTransform()){
+      showToast('请等图层载入并完成贴图调整。');return;
+    }
+    if(pendingCoat.workspace!==workspaceId || Spec.photoLayer(rawSkin)!==pendingCoat.head){
+      runPhotoAnalysis(true);
+      showToast('皮肤已变化，请重新确认预览。');return;
+    }
+    commitHistoryNow();
+    preparePixelWorkspace();
+    if(!PixelLayers.applyPhotoCoat(pendingCoat.maps,pendingCoat.palette,usesPixelLayers)){
+      showToast('有部位已达图层上限，请先合并图层。');return;
+    }
+    coatApplied=coatKey();
+    syncSkin(true);
+    showCoatPreview(pendingCoat.head);
+    stageCoatBadge.textContent='照片原貌 · 身体已分层';
+    showToast('已应用身体花纹，原图层保留在下方');
+  });
   const photoFocus = document.getElementById('photo-focus');
   let focusBounds = null;
   // Freeze the viewport while a handle is being dragged.
   function frameSelection() {
-    const keys = Object.keys(photoGuide || {}).filter(key => fullBodyInput.checked || !/^(paw|shoulder)/.test(key));
+    const keys = Object.keys(photoGuide || {}).filter(key => withBody() || !/^(paw|shoulder)/.test(key));
     if (!keys.length || !photoFocus.checked) { focusBounds = null; return; }
     const xs = keys.map(key => photoGuide[key].x), ys = keys.map(key => photoGuide[key].y);
     focusBounds = {left:Math.min(...xs), right:Math.max(...xs), top:Math.min(...ys), bottom:Math.max(...ys)};
   }
   photoFocus.addEventListener('change', () => { frameSelection(); drawPhotoWorkspace(); });
-  function fittingPhoto() { return photoOpts.sourceType === 'photo' && framingStep === 'framed' && photoGuide; }
+  function fittingPhoto() { return framingStep === 'framed' && photoGuide; }
   function placePhotoGuide(box) {
     photoGuide = window.KuroPhotoFit.guides(box);
+    if(smartMode())resetCoverage(true);
     frameSelection();
     setFramingStep('framed');
     drawPhotoWorkspace();
     runPhotoAnalysis(false);
+    if(smartMode())coatCard.closest(".drawer-scroll-body").scrollTop=0;
   }
   fullBodyInput.addEventListener('change', () => {
     if (!fittingPhoto()) return;
-    delete rawSkin._photoTemplateBody;
     frameSelection();
     drawPhotoWorkspace();
     runPhotoAnalysis(true);
   });
-  // Photos use an automatic contour or three landmarks. Drawings retain the original crop gesture.
-  let framingStep = 'none'; // none | landmarks | nose | framed
-  let faceGesture = null;   // { x, y, r } in photo-canvas pixels while the nose gesture is in progress
+  let framingStep = 'none'; // none | landmarks | framed
+  let vectorRequested = false;
 
   // Pen tool (钢笔画分区) — see the "Pen Tool" section below
   let penSpace = 'head';
@@ -233,7 +341,8 @@
     pixelWorkspaceSkin = signature;
   }
 
-  function resetPixelWorkspace() {
+  function resetPixelWorkspace(id = ++workspaceSerial) {
+    workspaceId = id;
     const skin = rawSkin;
     usesPixelLayers = Boolean(skin.partTextures && Object.values(skin.partTextures).some(Boolean));
     pixelWorkspaceSkin = '';
@@ -253,6 +362,7 @@
 
   function buildExportObject(preview) {
     const skin = Spec.sanitizeForExport(rawSkin, preview);
+    skin.author ||= 'Cat';
     return PixelLayers && usesPixelLayers ? PixelLayers.applyToExportObject(skin) : skin;
   }
 
@@ -261,7 +371,12 @@
   }
 
   async function restoreLayerProject(project) {
-    if (project.skin && Spec.validateRawSkin(project.skin).ok) {
+    if (project.skin && !Spec.validateRawSkin(project.skin).ok) throw new Error('Invalid project skin');
+    if (!project.parts || !PixelLayers.PART_KEYS.some(k=>project.parts[k]?.layers?.length)) {
+      throw new Error('Empty layer project');
+    }
+    snapshotCurrentSkinForUndo();
+    if (project.skin) {
       const { _offlineUsesPixelLayers, ...skin } = project.skin;
       rawSkin = skin;
       if (!rawSkin.decorations) rawSkin.decorations = [];
@@ -269,7 +384,11 @@
     }
     usesPixelLayers = project.skin?._offlineUsesPixelLayers !== false;
     pixelWorkspaceSkin = '';
-    await PixelLayers.restoreProject(project);
+    workspaceId = ++workspaceSerial;
+    loadingPixelWorkspaces++;
+    try { await PixelLayers.restoreProject(project); }
+    finally { loadingPixelWorkspaces--; }
+    syncPhotoSource();
     syncNameTagControlsFromSkin();
     syncDeskSignControlsFromSkin();
     syncEyeOpacityControlsFromSkin();
@@ -309,7 +428,7 @@
 
     const eyelessWarn = document.getElementById('photo-eyeless-warn');
     if (eyelessWarn) {
-      const isVectorPhotoOnly = photoImg && photoOpts.sourceType === 'photo' && photoOpts.photoRenderMode !== 'photoFace'
+      const isVectorPhotoOnly = photoImg && photoOpts.photoRenderMode === 'vector'
         && !(rawSkin && rawSkin.partTextures && rawSkin.partTextures.head);
       eyelessWarn.hidden = !(isVectorPhotoOnly && irisTrans >= 100 && pupilTrans >= 100);
     }
@@ -330,19 +449,6 @@
     if (PixelLayers) {
       PixelLayers.setOption(kind, clamped, { silent: true });
     }
-    // If original-drawing mode previously cut out eye holes ('live') and user hides both default eyes & pupils,
-    // automatically restore uncut original eyes ('keep') so the artwork's real eyes never vanish into blank holes!
-    const bothClear = getEyeOpacity('irisOpacity') <= 0.002 && getEyeOpacity('pupilOpacity') <= 0.002;
-    if (bothClear && photoImg && photoOpts.sourceType === 'drawing' &&
-        drawingOpts.renderMode === 'original' && drawingOpts.eyeMode === 'live') {
-      drawingOpts.eyeMode = 'keep';
-      document.querySelectorAll('#drawing-eye-pills .pill').forEach((b) => {
-        b.classList.toggle('active', b.dataset.deye === 'keep');
-      });
-      runPhotoAnalysis(true);
-      showToast('已自动还原原画眼睛，避免出现空白眼洞');
-      return;
-    }
     syncEyeOpacityControlsFromSkin();
     syncSkin(true, skipPaletteRebuild ? { skipPaletteUI: true } : undefined);
   }
@@ -356,9 +462,10 @@
   // --- Core Sync ---
   function syncSkin(skipInputs, syncOpts) {
     const fastPaint = !!(syncOpts && syncOpts.fastPaint);
+    if(resolvedSkin._levelHead||levelDirty)clearLevelPreview();
     if (!skipInputs) {
       if (skinNameInput) skinNameInput.value = rawSkin.name || '';
-      if (skinAuthorInput) skinAuthorInput.value = rawSkin.author || '';
+      if (skinAuthorInput) skinAuthorInput.value = rawSkin.author || 'Cat';
     }
     if (!rawSkin.decorations) rawSkin.decorations = [];
     if (selectedDecoIdx >= rawSkin.decorations.length) selectedDecoIdx = -1;
@@ -367,6 +474,7 @@
     if (PixelLayers && usesPixelLayers) PixelLayers.attachToResolvedSkin(resolvedSkin);
     document.getElementById('photo-template-options').hidden=!resolvedSkin.hasPhotoHead;
     Renderer.preloadDecorations(resolvedSkin.decorations);
+    if(!fastPaint)photoViews.sync();
 
     if (!fastPaint) {
       const exportObj = buildExportObject();
@@ -407,7 +515,7 @@
       renderTurnCheck();
       if (!(syncOpts && syncOpts.skipPaletteUI)) renderPaletteUI();
       else syncEyeOpacityControlsFromSkin();
-      renderShapeUI();
+      if (!syncOpts?.keepShapeControls) renderShapeUI();
       renderDecorationsUI();
       syncEyeOpacityControlsFromSkin();
       scheduleHistory();
@@ -422,7 +530,9 @@
   function updateSkullBanner() {}
 
   // --- Undo / Redo: unified pixel layer deltas + rawSkin metadata history ---
-  const history = { undo: [], redo: [], current: null, timer: null, restoring: false };
+  const history = { undo: [], redo: [], current: null, timer: null, restoring: false, workspace: 0 };
+  // Keep shape/photo edits in sequence with brush strokes, without flattening layers.
+  let workspaceId = 0, workspaceSerial = 0;
 
   function updateHistoryButtons() {
     const canU = (PixelLayers && PixelLayers.canUndo()) || history.undo.length > 0;
@@ -437,12 +547,23 @@
     clearTimeout(history.timer);
     history.timer = null;
     const now = JSON.stringify(rawSkin);
-    if (history.current === null || now === history.current) {
+    if (history.current === null || (now === history.current && history.workspace === workspaceId)) {
       history.current = now;
+      history.workspace = workspaceId;
       return;
     }
-    history.undo.push(history.current);
+    const order = PixelLayers ? PixelLayers.nextEditOrder() : 0;
+    history.undo.push({ json:history.current, order, workspace:history.workspace, layers:history.leaving });
+    history.leaving = null;
+    history.workspace = workspaceId;
+    PixelLayers?.discardRedo();
     if (history.undo.length > 80) history.undo.shift();
+    // Bound the memory held by suspended canvases. Always retain the last switch.
+    let bytes=0;
+    for(let i=history.undo.length-1;i>=0;i--){
+      bytes+=history.undo[i].layers?.bytes||0;
+      if(bytes>96*1024*1024){history.undo.splice(0,i);break;}
+    }
     history.current = now;
     history.redo = [];
     updateHistoryButtons();
@@ -454,16 +575,19 @@
     history.timer = setTimeout(commitHistoryNow, 350);
   }
 
-  function snapshotCurrentSkinForUndo() {
-    if (PixelLayers && usesPixelLayers && rawSkin) {
-      const baked = PixelLayers.applyToExportObject(deepClone(rawSkin));
-      if (baked && baked.partTextures) rawSkin.partTextures = baked.partTextures;
-      if (baked && baked.partTextureOptions) rawSkin.partTextureOptions = baked.partTextureOptions;
-    }
-    commitHistoryNow();
+  function captureLayers() {
+    if (!PixelLayers || !(usesPixelLayers || PixelLayers.canUndo() || PixelLayers.canRedo())) return null;
+    return {...PixelLayers.captureWorkspace(), enabled:usesPixelLayers};
   }
 
-  function restoreHistory(json) {
+  function snapshotCurrentSkinForUndo() {
+    if (PixelLayers?.getFloatingTransform()) PixelLayers.commitFloatingTransform();
+    commitHistoryNow();
+    history.leaving = captureLayers();
+    if(history.leaving) history.leaving.future = [];
+  }
+
+  function restoreHistory({json,workspace,layers}, sameWorkspace) {
     history.restoring = true;
     rawSkin = JSON.parse(json);
     if (!rawSkin.decorations) rawSkin.decorations = [];
@@ -474,10 +598,15 @@
     selectedDecoIdx = -1;
     editModeBanner.hidden = true;
     decoBanner.hidden = true;
-    if (PixelLayers) {
-      resetPixelWorkspace();
-    }
+    if (!sameWorkspace && layers) {
+      workspaceId=workspace;
+      usesPixelLayers=layers.enabled;
+      pixelWorkspaceSkin=usesPixelLayers?'':json;
+      PixelLayers.resumeWorkspace(layers);
+    } else if (!sameWorkspace || !usesPixelLayers && !PixelLayers?.canRedo()) resetPixelWorkspace(workspace);
+    history.workspace = workspaceId;
     syncSkin();
+    syncPhotoSource();
     syncNameTagControlsFromSkin();
     syncDeskSignControlsFromSkin();
     syncEyeOpacityControlsFromSkin();
@@ -485,33 +614,31 @@
     updateHistoryButtons();
   }
 
-  function undo() {
-    if (PixelLayers && PixelLayers.undo()) {
+  function navigateHistory(forward) {
+    if (loadingPixelWorkspaces) return;
+    commitHistoryNow();
+    const from = forward ? history.redo : history.undo;
+    const to = forward ? history.undo : history.redo;
+    const next = from[from.length - 1];
+    const paint = PixelLayers?.nextLayerEdit(forward);
+    if (paint && (!next || (forward ? paint < next.order : paint > next.order))) {
+      if (forward) PixelLayers.redo(); else PixelLayers.undo();
       syncSkin(true);
-      showToast('已撤销画布操作');
+      showToast(forward ? '已重做画布操作' : '已撤销画布操作');
       return;
     }
-    commitHistoryNow();
-    if (!history.undo.length) return;
-    history.redo.push(history.current);
-    history.current = history.undo.pop();
-    restoreHistory(history.current);
-    showToast('已撤销');
+    if (!next) return;
+    from.pop();
+    const sameWorkspace = next.workspace === workspaceId;
+    to.push({json:history.current, order:next.order, workspace:history.workspace,
+      layers:sameWorkspace?null:captureLayers()});
+    history.current = next.json;
+    restoreHistory(next, sameWorkspace);
+    showToast(forward ? '已重做' : '已撤销');
   }
 
-  function redo() {
-    if (PixelLayers && PixelLayers.redo()) {
-      syncSkin(true);
-      showToast('已重做画布操作');
-      return;
-    }
-    commitHistoryNow();
-    if (!history.redo.length) return;
-    history.undo.push(history.current);
-    history.current = history.redo.pop();
-    restoreHistory(history.current);
-    showToast('已重做');
-  }
+  function undo() { navigateHistory(false); }
+  function redo() { navigateHistory(true); }
 
   document.getElementById('btn-undo').addEventListener('click', undo);
   document.getElementById('btn-redo').addEventListener('click', redo);
@@ -523,8 +650,9 @@
   });
 
   if (skinAuthorInput) {
+    skinAuthorInput.addEventListener('blur', () => { skinAuthorInput.value = rawSkin.author || 'Cat'; });
     skinAuthorInput.addEventListener('input', () => {
-      rawSkin.author = skinAuthorInput.value.slice(0, 40);
+      rawSkin.author = skinAuthorInput.value.trim().slice(0, 40) || 'Cat';
       syncSkin(true);
     });
   }
@@ -542,6 +670,7 @@
   }
 
   document.getElementById('btn-export').addEventListener('click', () => {
+    if (loadingPixelWorkspaces) { showToast('请等图层载入并完成贴图调整。');return; }
     if (framingStep === 'landmarks' && document.getElementById('tab-photo').getClientRects().length) {
       showToast('请先点选两耳和下巴，或使用默认轮廓。');
       return;
@@ -653,8 +782,10 @@
   }
 
   function loadSkin(parsed, badgeText, toastText) {
+    vectorRequested = false;
     snapshotCurrentSkinForUndo();
     rawSkin = parsed;
+    rawSkin.author ||= 'Cat';
     if (Spec.photoLayer(rawSkin) && !/^#[0-9a-f]{6}00$/i.test(rawSkin.palette?.body||'')) {
       rawSkin._photoTemplateBody=true;
     }
@@ -671,6 +802,7 @@
     resetPreviewEyeOverride();
     resetPixelWorkspace();
     syncSkin();
+    syncPhotoSource();
     syncNameTagControlsFromSkin();
     syncDeskSignControlsFromSkin();
     syncEyeOpacityControlsFromSkin();
@@ -704,6 +836,7 @@
   const btnExportProject = document.getElementById('btn-export-project');
   if (btnExportProject && PixelLayers) {
     btnExportProject.addEventListener('click', () => {
+      if (loadingPixelWorkspaces) { showToast('请等图层载入并完成贴图调整。');return; }
       preparePixelWorkspace();
       const proj = PixelLayers.serializeProject(skinForLayerProject());
       const blob = new Blob([JSON.stringify(proj)], { type: 'application/json;charset=utf-8' });
@@ -1405,64 +1538,24 @@
   }
 
   // --- Photo Upload, Framing, Eyedropper & Analysis ---
-  // Crop geometry shared with the analyzer: the cat's face (cheek to cheek) spans half the crop width,
-  // the head centre sits at 33% of the crop height and the crop has the analyzer grid's 72:84 shape.
-  const FACE_HALF_W = 0.25;
-  const FACE_CENTER_Y = 0.33;
-  const NOSE_BELOW = 0.25;   // the nose is this many cheek half-widths below the head centre
-  const FACE_ASPECT = 0.88;  // face height / width, for the on-photo face ring only
-  const CROP_ASPECT = 84 / 72;
-
-  function defaultPhotoCrop(img) {
-    const ar = img.naturalWidth / img.naturalHeight;
-    if (ar > 1.25) {
-      const w = Math.min(0.86, 0.86 / ar * 1.05);
-      return { x: (1 - w) * 0.5, y: 0.06, w, h: 0.88 };
-    }
-    return { x: 0.08, y: 0.06, w: 0.84, h: 0.88 };
-  }
-
-  // head centre (hx, hy) and cheek half-width r in image pixels -> normalized crop box
-  function cropFromFace(img, hx, hy, r) {
-    const iw = img.naturalWidth, ih = img.naturalHeight;
-    let cw = Math.max(48, r / FACE_HALF_W), chh = cw * CROP_ASPECT;
-    const fit = Math.min(1, iw / cw, ih / chh);
-    cw *= fit; chh *= fit;
-    const x0 = Spec.clamp(hx - 0.5 * cw, 0, iw - cw);
-    const y0 = Spec.clamp(hy - FACE_CENTER_Y * chh, 0, ih - chh);
-    return { x: x0 / iw, y: y0 / ih, w: cw / iw, h: chh / ih };
-  }
-
   function framingTip() {
     if (framingStep === 'landmarks') return landmarkSteps[marksToPlace.length];
-    if (framingStep === 'nose') return '在猫鼻子上按住，拖到脸颊边缘松开（单击也行）';
-    if (fittingPhoto()) return '拖点校准轮廓，松手预览';
-    return '拖动平移 · 滚轮缩放';
+    if (fittingPhoto()) return '';
+    return '选择照片后可调整轮廓';
   }
 
   function setFramingStep(step) {
     framingStep = step;
-    faceGesture = null;
     const tip = document.getElementById('photo-overlay-tip');
     tip.textContent = framingTip();
-    tip.classList.toggle('prompt', step === 'nose' || step === 'landmarks');
-    photoCanvas.classList.toggle('pick-face', step === 'nose' || step === 'landmarks');
-    document.getElementById('btn-skip-face').hidden = step !== 'nose' && step !== 'landmarks';
-    if (step === 'landmarks') document.getElementById('photo-controls').hidden = true;
-  }
-
-  function strokeFaceRing(cx, cy, r) {
-    photoCtx.save();
-    photoCtx.setLineDash([]);
-    photoCtx.lineWidth = 4;
-    photoCtx.strokeStyle = 'rgba(30, 20, 12, 0.45)';
-    photoCtx.beginPath();
-    photoCtx.ellipse(cx, cy, r, r * FACE_ASPECT, 0, 0, Math.PI * 2);
-    photoCtx.stroke();
-    photoCtx.lineWidth = 2;
-    photoCtx.strokeStyle = '#F39A4C';
-    photoCtx.stroke();
-    photoCtx.restore();
+    tip.classList.toggle('prompt', step === 'landmarks');
+    photoCanvas.classList.toggle('pick-face', step === 'landmarks');
+    document.getElementById('btn-skip-face').hidden = step !== 'landmarks';
+    if (step === 'landmarks') {
+      invalidateCoat();
+      document.getElementById('photo-controls').hidden = true;
+      document.getElementById('photo-level').hidden = true;
+    }
   }
 
   function drawPhotoWorkspace() {
@@ -1470,7 +1563,7 @@
     const cw = photoCanvas.width, ch = photoCanvas.height;
     photoCtx.clearRect(0, 0, cw, ch);
 
-    const iw = photoImg.naturalWidth, ih = photoImg.naturalHeight;
+    const iw = (photoImg.naturalWidth||photoImg.width), ih = (photoImg.naturalHeight||photoImg.height);
     let scale = Math.min(cw / iw, ch / ih);
     let cx = .5, cy = .5;
     if (fittingPhoto() && focusBounds) {
@@ -1492,8 +1585,10 @@
     fitTools.hidden = !fittingPhoto();
     if (fittingPhoto()) {
       photoCanvas._layout = {ox, oy, dw, dh};
-      window.KuroPhotoFit.display(photoCtx,photoGuide,photoCanvas._layout,fullBodyInput.checked,activeGuide);
-      document.getElementById('photo-fit-help').textContent = fullBodyInput.checked
+      window.KuroPhotoFit.display(photoCtx,photoGuide,photoCanvas._layout,withBody(),activeGuide);
+      document.getElementById('photo-fit-help').textContent = smartMode()&&coverage.value==='chest'
+        ? '青色上两点放在两肩，下两点放在胸口可见的下沿。'
+        : withBody()
         ? '蓝圈对准双眼，十字对准鼻尖，四个青色点对准肩膀和前爪。'
         : '蓝圈对准双眼，十字对准鼻尖，橙色点贴合耳朵和脸颊。';
       return;
@@ -1505,137 +1600,82 @@
       for(const p of marksToPlace){photoCtx.beginPath();photoCtx.arc(ox+p.x*dw,oy+p.y*dh,4,0,2*Math.PI);photoCtx.fill();photoCtx.stroke();}
       return;
     }
-    if (framingStep === 'nose') {
-      photoCanvas._layout = { ox, oy, dw, dh, rx: ox, ry: oy, rw: dw, rh: dh };
-      if (faceGesture) {
-        const r = Math.max(faceGesture.r, 3);
-        const hcx = faceGesture.x, hcy = faceGesture.y - NOSE_BELOW * r;
-        if (faceGesture.r >= 6) {
-          // preview of the crop this face will produce
-          const c = cropFromFace(photoImg, (hcx - ox) / scale, (hcy - oy) / scale, r / scale);
-          photoCtx.save();
-          photoCtx.strokeStyle = 'rgba(247, 194, 129, 0.85)';
-          photoCtx.lineWidth = 1.5;
-          photoCtx.setLineDash([6, 4]);
-          photoCtx.strokeRect(ox + c.x * dw, oy + c.y * dh, c.w * dw, c.h * dh);
-          photoCtx.restore();
-          strokeFaceRing(hcx, hcy, r);
-        }
-        photoCtx.save();
-        photoCtx.fillStyle = '#F39A4C';
-        photoCtx.strokeStyle = '#FFFFFF';
-        photoCtx.lineWidth = 2;
-        photoCtx.beginPath();
-        photoCtx.arc(faceGesture.x, faceGesture.y, 4.5, 0, Math.PI * 2);
-        photoCtx.fill();
-        photoCtx.stroke();
-        photoCtx.restore();
-      }
-      return;
-    }
-
-    // Dim outside crop rectangle
-    const rx = ox + photoCrop.x * dw;
-    const ry = oy + photoCrop.y * dh;
-    const rw = photoCrop.w * dw;
-    const rh = photoCrop.h * dh;
-
-    photoCtx.save();
-    photoCtx.fillStyle = 'rgba(20, 14, 10, 0.42)';
-    photoCtx.beginPath();
-    photoCtx.rect(0, 0, cw, ch);
-    photoCtx.rect(rx, ry, rw, rh);
-    photoCtx.fill('evenodd');
-
-    // Framing box + cat head/torso alignment guide matching the exact pixel-to-vector coordinate grid
-    photoCtx.strokeStyle = '#F7C281';
-    photoCtx.lineWidth = 2;
-    photoCtx.setLineDash([6, 4]);
-    photoCtx.strokeRect(rx, ry, rw, rh);
-
-    // Torso oval guide (matches insideBody: center 0.5, 0.74, rx 0.38, ry 0.25)
-    photoCtx.strokeStyle = 'rgba(255, 252, 245, 0.48)';
-    photoCtx.lineWidth = 1.3;
-    photoCtx.setLineDash([3, 3]);
-    photoCtx.beginPath();
-    photoCtx.ellipse(rx + rw * 0.50, ry + rh * 0.74, rw * 0.38, rh * 0.24, 0, 0, Math.PI * 2);
-    photoCtx.stroke();
-    photoCtx.restore();
-    // Face ring: where the cat's face (cheek to cheek) should sit inside this crop
-    strokeFaceRing(rx + rw * 0.5, ry + rh * FACE_CENTER_Y, rw * FACE_HALF_W);
-
-    photoCanvas._layout = { ox, oy, dw, dh, rx, ry, rw, rh };
   }
 
-  const drawingOpts = {
-    renderMode: 'vector',   // 'original' | 'vector'
-    eyeMode: 'keep',        // 'keep' | 'live'
-    removeBg: true,
-    hideBase: true,
-    userAdjustedCrop: false
-  };
+  const levelSlider = document.getElementById('photo-angle');
+  function setLevel(value) {
+    levelSlider.value = String(Math.round(value * 2) / 2);
+    photoOpts.levelAngle = Number(levelSlider.value);
+    document.getElementById('photo-angle-value').textContent = photoOpts.levelAngle + '°';
+  }
 
   function runPhotoAnalysis(silent) {
-    if (!photoImg) return;
-    const baseName = photoFilename ? photoFilename.replace(/\.[^.]+$/, '').slice(0, 24) : '照片小猫';
-    const useOriginalDrawing = photoOpts.sourceType === 'drawing' && drawingOpts.renderMode === 'original' && Analyzer.buildOriginalDrawingSkin;
-    const usePhotoFace = photoOpts.sourceType === 'photo' && photoOpts.photoRenderMode === 'photoFace';
-    const result = useOriginalDrawing
-      ? Analyzer.buildOriginalDrawingSkin(photoImg, photoCrop, {
-          removeBg: drawingOpts.removeBg,
-          eyeMode: drawingOpts.eyeMode,
-          hideBase: drawingOpts.hideBase,
-          useCustomCrop: drawingOpts.userAdjustedCrop,
-          name: baseName
-        })
-      : photoOpts.sourceType === 'photo' && photoGuide
-        ? Analyzer.analyzeFittedPhoto(photoImg, photoGuide, fullBodyInput.checked, {
-            ...photoOpts,
-            name: baseName
-          })
-        : Analyzer.analyzeCatPhoto(photoImg, photoCrop, {
-            ...photoOpts,
-            name: `${baseName}`
-          });
-
-    const preserveOpacity = !useOriginalDrawing && !usePhotoFace && previousPhotoMode !== 'photoFace';
-    previousPhotoMode = usePhotoFace ? 'photoFace' : photoOpts.sourceType;
-    const prevPhotoIrisOp = preserveOpacity ? getEyeOpacity('irisOpacity') : 1;
-    const prevPhotoPupilOp = preserveOpacity ? getEyeOpacity('pupilOpacity') : 1;
-    const oldHead = usePhotoFace && rawSkin._photoTemplateBody && Spec.photoLayer(rawSkin);
-    const fittedHead = oldHead && Spec.photoLayer(result.spec);
-    if (fittedHead) {
-      // Refit only the portrait. Keep the active body paint workspace,
-      // including unflattened layers and edits to the template's proportions.
-      rawSkin.decorations[rawSkin.decorations.indexOf(oldHead)] = fittedHead;
-      result.spec = rawSkin;
+    if (!fittingPhoto()) return;
+    const usePhotoFace = photoOpts.photoRenderMode !== 'vector';
+    invalidateCoat();
+    // Choosing a vector style or adjusting its handles is a preview choice.
+    // Only an explicit Generate may replace the user's existing body.
+    if (!usePhotoFace && !vectorRequested) {
+      document.getElementById('photo-controls').hidden = false;
+      document.getElementById('photo-summary-box').textContent = '点击下方生成按钮，将整只猫替换为毛色插画。';
+      return;
     }
-    rawSkin = result.spec;
-    if (preserveOpacity && (prevPhotoIrisOp < 0.999 || prevPhotoPupilOp < 0.999)) {
-      rawSkin.partTextureOptions = Object.assign({}, rawSkin.partTextureOptions || {});
-      if (prevPhotoIrisOp < 0.999) rawSkin.partTextureOptions.irisOpacity = prevPhotoIrisOp;
-      if (prevPhotoPupilOp < 0.999) rawSkin.partTextureOptions.pupilOpacity = prevPhotoPupilOp;
+    const baseName = photoFilename.replace(/\.[^.]+$/, '').slice(0, 24) || '照片小猫';
+    const result = Analyzer.analyzeFittedPhoto(photoImg, photoGuide, fullBodyInput.checked, {
+      ...photoOpts, photoRenderMode:usePhotoFace?'photoFace':'vector', name:baseName
+    });
+    if (usePhotoFace) {
+      const previous = Spec.photoLayer(rawSkin);
+      const accessories = (rawSkin.decorations || []).filter(d => d !== previous && !d.photoHead);
+      if (accessories.length >= 8) {
+        showToast('配饰已满，请先取下一件配饰给照片头留出位置。');
+        return;
+      }
+      if (resolvedSkin.renderStyle !== 'standard') {
+        showToast('当前特殊造型有独立骨架，请先选择普通猫咪模板。');
+        return;
+      }
+      // A portrait occupies only the face slot. Keep the active layer stack and the
+      // original head art so removing the photo also restores the original face.
+      rawSkin.formatVersion = 2;
+      const portrait=result.spec.decorations[0];
+      // Replacing just the face on a re-imported full cat leaves its fur bound.
+      if(previous?.photoHead?.coat && rawSkin.partTextures?.body)portrait.photoHead.coat=true;
+      // Re-fitting landmarks or re-projecting the same original must not drop the side
+      // references. Never attach another animal's samples to a new upload.
+      if(lastPortrait && lastPortrait.original===originalPhoto?.img && lastPortrait.png===previous?.png){
+        for(const k of ['snout','flat','views','profiles']){
+          if(previous.photoHead?.[k]!=null)portrait.photoHead[k]=previous.photoHead[k];
+        }
+      }
+      lastPortrait={source:photoImg,original:originalPhoto?.img,png:portrait.png,project:result.project,angle:photoOpts.levelAngle,
+        angles:new Map([[portrait.png,photoOpts.levelAngle]])};
+      Renderer.cachePortrait(portrait.png,result.face);
+      rawSkin.decorations = [portrait, ...accessories];
+      rawSkin._photoTemplateBody = true;
+    } else {
+      const next = result.spec;
+      next.author = rawSkin.author || 'Cat';
+      next.decorations = (rawSkin.decorations || []).filter(d => d !== Spec.photoLayer(rawSkin) && !d.photoHead);
+      if (previousPhotoMode === 'vector') {
+        next.partTextureOptions = {...rawSkin.partTextureOptions};
+      }
+      snapshotCurrentSkinForUndo();
+      rawSkin = next;
+      resetPixelWorkspace();
     }
-    if (!rawSkin.decorations) rawSkin.decorations = [];
-    Spec.migrateSkullToHead(rawSkin);
+    previousPhotoMode = photoOpts.photoRenderMode;
     editingRegionIdx = -1;
     selectedDecoIdx = -1;
     editModeBanner.hidden = true;
     decoBanner.hidden = true;
+    photoEyedropTarget = null;
 
     const tag = document.getElementById('photo-archetype-tag');
     tag.textContent = result.modeLabel;
-    stageCoatBadge.textContent = useOriginalDrawing
-      ? `手绘原图直用 · ${result.modeLabel}`
-      : usePhotoFace
-        ? `照片原脸直贴 · 保留真眼`
-        : `照片色块生成 · ${result.modeLabel}`;
-
-    const summary = document.getElementById('photo-summary-box');
-    const irisNote = preserveOpacity && result.diagnostics && result.diagnostics.irisDetected
-      ? '，并自动提取了照片瞳色。'
-      : (useOriginalDrawing || usePhotoFace ? '' : '。');
-    summary.innerHTML = `${result.reason}${irisNote}`;
+    stageCoatBadge.textContent = usePhotoFace ? '照片原貌 · 仅替换猫头' : '毛色插画 · ' + result.modeLabel;
+    document.getElementById('photo-summary-box').textContent = result.reason;
+    document.getElementById('photo-level').hidden = !usePhotoFace;
 
     const segImg = document.getElementById('photo-seg-img');
     if (segImg && result.segDataUrl) segImg.src = result.segDataUrl;
@@ -1650,73 +1690,167 @@
     `).join('');
 
     const vecCtrl = document.getElementById('photo-vector-controls');
-    if (vecCtrl) vecCtrl.hidden = useOriginalDrawing || usePhotoFace;
+    if (vecCtrl) vecCtrl.hidden = usePhotoFace;
     document.getElementById('photo-controls').hidden = false;
+    document.getElementById('photo-result-card').hidden=smartMode();
     resetPreviewEyeOverride();
-    if (!fittedHead) resetPixelWorkspace();
     syncSkin();
     syncEyeOpacityControlsFromSkin();
     commitHistoryNow();
+    if(smartMode())showCoatPreview(result.spec.decorations[0]);
     if (!silent) {
-      showToast(useOriginalDrawing
-        ? `已保留手绘原图生成「${baseName}」，已转化为透明纸图层`
-        : usePhotoFace
-          ? `已用照片原脸生成「${baseName}」，完整保留照片真眼`
-          : `已提取色块并生成「${baseName}」皮肤`);
+      showToast(smartMode()&&pendingCoat ? '猫头已换好，看看身体预览吧' : usePhotoFace ? '已替换猫头，保留身体和配饰' : '已根据照片生成毛色插画');
     }
   }
 
-  function handlePhotoFile(file) {
-    if (!file || !file.type.startsWith('image/')) {
+  function clearLevelPreview(){
+    levelDirty=false;
+    delete resolvedSkin._levelHead;
+    levelThumb.hidden=true;levelImg.hidden=false;
+  }
+  function levelProjection(commit){
+    const head=Spec.photoLayer(rawSkin);
+    if(!fittingPhoto()||!head?.photoHead||!lastPortrait?.project||
+       lastPortrait.source!==photoImg||lastPortrait.png!==head.png||photoOpts.photoRenderMode==='vector')return null;
+    const angle=photoOpts.levelAngle;
+    const {face,photoHead,offsetY,scale}=lastPortrait.project(angle,commit?320:208);
+    const fit={...head.photoHead,eyes:photoHead.eyes,noseX:photoHead.noseX,noseY:photoHead.noseY};
+    return {head,draft:{...head,photoHead:fit,face,scale,offsetY}};
+  }
+  function previewLevel(){
+    levelDirty=false;
+    const step=levelProjection(false);
+    if(!step)return;
+    const {draft}=step;
+    // The live layer only exists in the renderer. History, export and the
+    // original body stay unchanged until change/pointer release.
+    resolvedSkin._levelHead=draft;
+    if(!document.getElementById('photo-result-card').hidden){
+      levelImg.hidden=true;levelThumb.hidden=false;
+      levelThumb.width=draft.face.width;levelThumb.height=draft.face.height;
+      levelThumb.getContext('2d').drawImage(draft.face,0,0);
+    }
+    redrawCoat?.();photoViews.refresh();renderTurnCheck();
+  }
+  function commitLevel(){
+    clearLevelPreview();
+    const step=levelProjection(true);
+    if(!step)return;
+    const {head,draft}=step;
+    const data=draft.face.toDataURL('image/png');
+    Object.assign(head,{scale:draft.scale,offsetY:draft.offsetY,photoHead:draft.photoHead,png:data.split(',')[1]});
+    lastPortrait.png=head.png;lastPortrait.angle=photoOpts.levelAngle;
+    lastPortrait.angles.set(head.png,photoOpts.levelAngle);
+    if(lastPortrait.angles.size>81)lastPortrait.angles.delete(lastPortrait.angles.keys().next().value);
+    Renderer.cachePortrait(head.png,draft.face);
+    levelImg.src=data;
+    syncSkin(true);commitHistoryNow();
+    if(redrawCoat){
+      // Reuse the previously sampled body, but draw the new high-res portrait.
+      redrawCoat();
+    }
+  }
+  levelSlider.addEventListener('input',()=>{
+    setLevel(levelSlider.value);
+    // Move any pending autosave out of the drag, including after applying a coat.
+    PixelLayers?.scheduleSave();
+    levelDirty=true;
+  });
+  levelSlider.addEventListener('change',commitLevel);
+  levelSlider.addEventListener('pointercancel',()=>{
+    clearLevelPreview();setLevel(lastPortrait?.angle??0);redrawCoat?.();photoViews.refresh();
+  });
+  document.getElementById('photo-level-reset').addEventListener('click', () => {
+    setLevel(0);
+    commitLevel();
+  });
+  document.getElementById('photo-level-auto').addEventListener('click', () => {
+    if (!fittingPhoto()) return;
+    const {eyeL, eyeR} = photoGuide;
+    const dx = (eyeR.x - eyeL.x) * (photoImg.naturalWidth||photoImg.width);
+    const dy = (eyeR.y - eyeL.y) * (photoImg.naturalHeight||photoImg.height);
+    if (dx <= 1) return showToast('请先标好左眼和右眼。');
+    setLevel(-Math.atan2(dy, dx) * 180 / Math.PI);
+    commitLevel();
+  });
+
+  // Keep the untouched image separate from the accepted projection. Cancelling
+  // a new upload or a re-edit leaves the previous guides, layers and skin intact.
+  let originalPhoto=null,decodeRequest=0;
+  // Keep the last editable source for undo, but never apply it to another cat.
+  function syncPhotoSource(){
+    ++decodeRequest;
+    const head=Spec.photoLayer(rawSkin);
+    const angle=head && lastPortrait?.angles.get(head.png);
+    const match=angle!=null && photoGuide && photoOpts.photoRenderMode!=='vector' &&
+      lastPortrait.original===originalPhoto?.img;
+    clearLevelPreview();
+    invalidateCoat();
+    activeGuide=null;
+    photoEyedropTarget=null;
+    photoCanvas.classList.remove('eyedropper');
+    document.getElementById('dropzone-empty').hidden=!!match;
+    for(const id of ['photo-workspace','photo-controls','photo-level']){
+      document.getElementById(id).hidden=!match;
+    }
+    if(!match){
+      photoImg=null;
+      setFramingStep('none');
+      return;
+    }
+    photoImg=lastPortrait.source;
+    setFramingStep('framed');
+    lastPortrait.png=head.png;
+    lastPortrait.angle=angle;
+    setLevel(angle);
+    levelImg.src='data:image/png;base64,'+head.png;
+    drawPhotoWorkspace();
+    if(smartMode())showCoatPreview(head);
+  }
+  const alignment=window.KuroPhotoAlign.bind((source,img)=>{
+    originalPhoto=source;
+    ++photoLoadId;previousPhotoMode='';vectorRequested=false;
+    invalidateCoat();clearLevelPreview();estimate=null;coatApplied=null;
+    setLevel(0);
+    document.getElementById('keep-photo-head').checked=true;
+    if(photoEyedropTarget)toggleEyedropper(photoEyedropTarget);
+    photoGuide=null;activeGuide=null;focusBounds=null;fullBodyInput.checked=false;
+    photoFilename=source.name;photoImg=img;
+    document.getElementById('dropzone-empty').hidden=true;
+    const workspace=document.getElementById('photo-workspace');
+    workspace.hidden=false;
+    const found=window.KuroPhotoFit.detect(img);
+    if(found){
+      const frame=window.KuroPhotoFit.guides(found);
+      if(smartMode())window.KuroPhotoBody.refinePortrait(img,frame);
+      placePhotoGuide({frame});
+    }else{
+      marksToPlace=[];
+      setFramingStep('landmarks');
+      document.getElementById('photo-archetype-tag').textContent='等待定位猫脸';
+      document.getElementById('photo-summary-box').textContent='请依次点选两侧耳尖和下巴。合照也可以，只点同一只猫即可。';
+      drawPhotoWorkspace();
+    }
+    workspace.scrollIntoView({block:'start'});
+  });
+  document.getElementById('photo-realign').onclick=()=>{
+    if(!originalPhoto)return;
+    ++decodeRequest;
+    const {img,name,values}=originalPhoto;
+    alignment.open(img,name,values);
+  };
+  async function handlePhotoFile(file) {
+    if(!file||!file.type.startsWith('image/')){
       showToast('请选择 JPG / PNG / WebP 格式的猫咪照片');
       return;
     }
-    const loadId = ++photoLoadId;
-    const failed = () => { if (loadId===photoLoadId) showToast('图片无法读取，请换成 JPG、PNG 或 WebP。'); };
-    previousPhotoMode = '';
-    const filename = file.name || '我的猫咪';
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = failed;
-      img.onload = () => {
-        if (loadId !== photoLoadId) return;
-        delete rawSkin._photoTemplateBody;
-        document.getElementById('keep-photo-head').checked=true;
-        photoGuide=null; activeGuide=null; focusBounds=null; fullBodyInput.checked=false;
-        photoFilename = filename;
-        photoImg = img;
-        drawingOpts.userAdjustedCrop = false;
-        if (rawSkin.partTextureOptions) {
-          delete rawSkin.partTextureOptions.irisOpacity;
-          delete rawSkin.partTextureOptions.pupilOpacity;
-          if (!Object.keys(rawSkin.partTextureOptions).length) delete rawSkin.partTextureOptions;
-        }
-        if (PixelLayers) {
-          PixelLayers.setOption('irisOpacity', 1, { silent: true });
-          PixelLayers.setOption('pupilOpacity', 1, { silent: true });
-        }
-        document.getElementById('dropzone-empty').hidden = true;
-        document.getElementById('photo-workspace').hidden = false;
-        if (photoOpts.sourceType === 'drawing') {
-          photoCrop = Analyzer.detectDrawingCrop ? Analyzer.detectDrawingCrop(img) : defaultPhotoCrop(img);
-          setFramingStep('framed');
-          drawPhotoWorkspace();
-          runPhotoAnalysis(false);
-        } else {
-          photoCrop = defaultPhotoCrop(img);
-          const found = window.KuroPhotoFit.detect(img);
-          if (found) { placePhotoGuide(found); return; }
-          marksToPlace=[]; setFramingStep('landmarks');
-          document.getElementById('photo-archetype-tag').textContent = '等待定位猫脸';
-          document.getElementById('photo-summary-box').textContent = '请依次点选两侧耳尖和下巴。合照也可以，只点同一只猫即可。';
-          drawPhotoWorkspace();
-        }
-      };
-      img.src = String(reader.result);
-    };
-    reader.onerror = failed;
-    reader.readAsDataURL(file);
+    const ticket=++decodeRequest,img=new Image(),url=URL.createObjectURL(file);
+    try{
+      img.src=url;await img.decode();
+      if(ticket===decodeRequest)alignment.open(img,file.name||'我的猫咪');
+    }catch(e){
+      if(ticket===decodeRequest)showToast('图片无法读取，请换成 JPG、PNG 或 WebP。');
+    }finally{URL.revokeObjectURL(url);}
   }
 
   document.getElementById('btn-choose-photo').addEventListener('click', (e) => {
@@ -1747,7 +1881,7 @@
     if (file) handlePhotoFile(file);
   });
 
-  // Photo canvas drag to pan crop box, wheel to zoom, or eyedropper click
+  // Adjust landmarks or sample a color on the source photo.
   photoCanvas.addEventListener('pointerdown', (e) => {
     if (!photoImg || !photoCanvas._layout) return;
     const rect = photoCanvas.getBoundingClientRect();
@@ -1759,7 +1893,7 @@
       if (cx<ox || cy<oy || cx>=ox+dw || cy>=oy+dh) return;
       const swatch = document.createElement('canvas'); swatch.width=swatch.height=1;
       const ctx = swatch.getContext('2d');
-      ctx.drawImage(photoImg, Math.floor((cx-ox)/dw*photoImg.naturalWidth), Math.floor((cy-oy)/dh*photoImg.naturalHeight),1,1,0,0,1,1);
+      ctx.drawImage(photoImg, Math.floor((cx-ox)/dw*(photoImg.naturalWidth||photoImg.width)), Math.floor((cy-oy)/dh*(photoImg.naturalHeight||photoImg.height)),1,1,0,0,1,1);
       const px = ctx.getImageData(0,0,1,1).data;
       const hex = Spec.rgbToHex(px[0], px[1], px[2]);
       if (photoEyedropTarget === 'iris') {
@@ -1789,31 +1923,19 @@
       if(marksToPlace.length===3){
         const guide=window.KuroPhotoFit.fromLandmarks(...marksToPlace);
         marksToPlace=[];
-        if(guide){photoGuide=window.KuroPhotoFit.refineManual(photoImg,guide);frameSelection();setFramingStep('framed');drawPhotoWorkspace();runPhotoAnalysis(false);return;}
+        if(guide){placePhotoGuide({frame:window.KuroPhotoFit.refineManual(photoImg,guide)});return;}
         showToast('三点太近，请重新点两耳和下巴。');
       }
       document.getElementById('photo-overlay-tip').textContent=framingTip();drawPhotoWorkspace();return;
     }
     if (fittingPhoto()) {
-      activeGuide = window.KuroPhotoFit.closest(photoGuide,photoCanvas._layout,cx,cy,fullBodyInput.checked);
+      activeGuide = window.KuroPhotoFit.closest(photoGuide,photoCanvas._layout,cx,cy,withBody());
       if (activeGuide) {
         photoCanvas.setPointerCapture(e.pointerId);
         document.getElementById('photo-overlay-tip').textContent = window.KuroPhotoFit.labels[activeGuide];
       }
       return;
     }
-    if (framingStep === 'nose') {
-      const L=photoCanvas._layout;
-      if(cx<L.ox || cy<L.oy || cx>L.ox+L.dw || cy>L.oy+L.dh)return;
-      faceGesture = { x: cx, y: cy, r: 0 };
-      photoCanvas.setPointerCapture(e.pointerId);
-      drawPhotoWorkspace();
-      return;
-    }
-
-    photoDragging = true;
-    photoDragStart = { cx, cy, cropX: photoCrop.x, cropY: photoCrop.y };
-    photoCanvas.setPointerCapture(e.pointerId);
   });
 
   photoCanvas.addEventListener('pointermove', (e) => {
@@ -1826,95 +1948,28 @@
       drawPhotoWorkspace();
       return;
     }
-    if (faceGesture) {
-      const rect = photoCanvas.getBoundingClientRect();
-      const cx = ((e.clientX - rect.left) / rect.width) * photoCanvas.width;
-      const cy = ((e.clientY - rect.top) / rect.height) * photoCanvas.height;
-      // nose -> cheek edge is ~1.03 cheek half-widths (the nose sits a little below the head centre)
-      faceGesture.r = Math.hypot(cx - faceGesture.x, cy - faceGesture.y) / 1.03;
-      drawPhotoWorkspace();
-      return;
-    }
-    if (!photoDragging || !photoDragStart || !photoCanvas._layout) return;
-    const rect = photoCanvas.getBoundingClientRect();
-    const cx = ((e.clientX - rect.left) / rect.width) * photoCanvas.width;
-    const cy = ((e.clientY - rect.top) / rect.height) * photoCanvas.height;
-    const { dw, dh } = photoCanvas._layout;
-    photoCrop.x = Spec.clamp(photoDragStart.cropX + (cx - photoDragStart.cx) / dw, 0, 1 - photoCrop.w);
-    photoCrop.y = Spec.clamp(photoDragStart.cropY + (cy - photoDragStart.cy) / dh, 0, 1 - photoCrop.h);
-    drawPhotoWorkspace();
   });
 
-  function finishFaceGesture() {
-    const g = faceGesture;
-    const L = photoCanvas._layout;
-    if (!g || !L || !photoImg) return;
-    const iw = photoImg.naturalWidth, ih = photoImg.naturalHeight;
-    const scale = L.dw / iw;
-    const noseX = (g.x - L.ox) / scale, noseY = (g.y - L.oy) / scale;
-    // a plain click gets the typical size of a cat face in a phone photo; the wheel fine-tunes it
-    const r = g.r >= 6 ? g.r / scale : 0.19 * Math.min(iw, ih);
-    if (photoOpts.sourceType === 'photo') {
-      placePhotoGuide({x:(noseX-r)/iw,y:(noseY-1.23*r)/ih,w:2*r/iw,h:2*r/ih});
-      return;
-    }
-    photoCrop = cropFromFace(photoImg, noseX, noseY - NOSE_BELOW * r, r);
-    setFramingStep('framed');
-    drawPhotoWorkspace();
-    runPhotoAnalysis(false);
-  }
-
-  photoCanvas.addEventListener('pointerup', () => {
-    if(activeGuide){activeGuide=null;document.getElementById('photo-overlay-tip').textContent=framingTip();drawPhotoWorkspace();runPhotoAnalysis(true);return;}
-    if (faceGesture) {
-      finishFaceGesture();
-      return;
-    }
-    if (photoDragging) {
-      photoDragging = false;
-      drawingOpts.userAdjustedCrop = true;
-      runPhotoAnalysis(true);
-    }
-  });
-
-  photoCanvas.addEventListener('pointercancel', () => {
-    if(activeGuide){activeGuide=null;runPhotoAnalysis(true);}
-    faceGesture = null;
-    photoDragging = false;
-    drawPhotoWorkspace();
-  });
-
-  photoCanvas.addEventListener('wheel', (e) => {
-    if (!photoImg || framingStep !== 'framed' || fittingPhoto()) return;
-    e.preventDefault();
-    // zoom about the face ring so the face stays put; keep the crop's shape
-    let factor = e.deltaY > 0 ? 1.07 : 0.93;
-    factor = Math.min(factor, 1 / photoCrop.w, 1 / photoCrop.h);
-    factor = Math.max(factor, 0.06 / photoCrop.w, 0.06 / photoCrop.h);
-    const fx = photoCrop.x + photoCrop.w * 0.5;
-    const fy = photoCrop.y + photoCrop.h * FACE_CENTER_Y;
-    photoCrop.w *= factor;
-    photoCrop.h *= factor;
-    photoCrop.x = Spec.clamp(fx - photoCrop.w * 0.5, 0, 1 - photoCrop.w);
-    photoCrop.y = Spec.clamp(fy - photoCrop.h * FACE_CENTER_Y, 0, 1 - photoCrop.h);
+  function finishPhotoAdjustment() {
+    if (!activeGuide) return;
+    activeGuide = null;
+    document.getElementById('photo-overlay-tip').textContent = framingTip();
     drawPhotoWorkspace();
     runPhotoAnalysis(true);
-  }, { passive: false });
+  }
+  photoCanvas.addEventListener('pointerup', finishPhotoAdjustment);
+  photoCanvas.addEventListener('pointercancel', finishPhotoAdjustment);
 
   document.getElementById('btn-recenter-frame').addEventListener('click', () => {
     if (!photoImg) return;
     marksToPlace=[];
-    setFramingStep(photoOpts.sourceType==='photo'?'landmarks':'nose');
+    setFramingStep('landmarks');
     drawPhotoWorkspace();
   });
 
   document.getElementById('btn-skip-face').addEventListener('click', () => {
     if (!photoImg) return;
-    if (photoOpts.sourceType==='photo') { placePhotoGuide({x:.15,y:.12,w:.70,h:.68});return; }
-    photoCrop = defaultPhotoCrop(photoImg);
-    setFramingStep('framed');
-    drawPhotoWorkspace();
-    runPhotoAnalysis(false);
+    placePhotoGuide({x:.15,y:.12,w:.70,h:.68});
   });
 
   function toggleEyedropper(mode) {
@@ -1926,192 +1981,55 @@
     tip.textContent = photoEyedropTarget
       ? `吸管模式：请在照片上点击要吸取的${photoEyedropTarget === 'iris' ? '眼睛虹膜' : '主毛色'}位置`
       : framingTip();
-    tip.classList.toggle('prompt', !photoEyedropTarget && framingStep === 'nose');
+    tip.classList.toggle('prompt', !photoEyedropTarget && framingStep === 'landmarks');
   }
   document.getElementById('btn-eyedrop-iris').addEventListener('click', () => toggleEyedropper('iris'));
   document.getElementById('btn-eyedrop-body').addEventListener('click', () => toggleEyedropper('body'));
 
-  function updatePhotoSourceModeUI(mode) {
-    const isDrawing = mode === 'drawing';
-    const isOriginal = isDrawing && drawingOpts.renderMode === 'original';
-    const isPhotoFace = !isDrawing && photoOpts.photoRenderMode === 'photoFace';
-    const dropzone = document.getElementById('photo-dropzone');
-    const iconEl = document.getElementById('photo-drop-icon');
-    const titleEl = document.getElementById('photo-drop-title');
-    const subEl = document.getElementById('photo-drop-sub');
-    const btnEl = document.getElementById('btn-choose-photo');
-    const tagEl = document.getElementById('photo-archetype-tag');
-    const summaryEl = document.getElementById('photo-summary-box');
-    const drawPanel = document.getElementById('drawing-mode-panel');
-    const photoRenderBar = document.getElementById('photo-render-mode-bar');
-    const origOpts = document.getElementById('drawing-original-opts');
-    const resTitle = document.getElementById('photo-result-title');
-    const vecCtrl = document.getElementById('photo-vector-controls');
-
-    for (const id of ['btn-eyedrop-body','btn-eyedrop-iris']) {
-      document.getElementById(id).hidden = isPhotoFace || isOriginal;
-    }
-    if (photoEyedropTarget && (isPhotoFace || isOriginal)) toggleEyedropper(photoEyedropTarget);
-    if (dropzone) dropzone.dataset.source = mode;
-    if (drawPanel) drawPanel.hidden = !isDrawing;
-    if (photoRenderBar) photoRenderBar.hidden = isDrawing;
-    if (origOpts) origOpts.hidden = !isOriginal;
-    if (resTitle) resTitle.textContent = isOriginal ? '手绘原图直用' : (isPhotoFace ? '照片原脸直贴' : '色块向量化提取');
-    if (vecCtrl && photoImg) vecCtrl.hidden = isOriginal || isPhotoFace;
-
-    if (iconEl) {
-      iconEl.innerHTML = isDrawing
-        ? `<svg viewBox="0 0 48 48" width="36" height="36" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10 38l4.5-1.5L35 16l-3-3L11.5 33.5 10 38z"/>
-            <path d="M29 16l3 3"/>
-            <path d="M22 38h16"/>
-            <circle cx="15" cy="14" r="3"/>
-          </svg>`
-        : `<svg viewBox="0 0 48 48" width="36" height="36" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="6" y="10" width="36" height="28" rx="6"/>
-            <circle cx="18" cy="21" r="3.5"/>
-            <path d="M8 33l10-9 7 6 6-5 9 8"/>
-          </svg>`;
-    }
-    if (titleEl) {
-      titleEl.textContent = isDrawing
-        ? '拖入你的手绘 / 板绘小猫图，或点击上传'
-        : '拖入真实猫咪照片，或点击上传';
-    }
-    if (subEl) {
-      subEl.textContent = isDrawing
-        ? (isOriginal
-            ? '支持透明底 PNG / 白底手绘图 · 直接保留原画笔触，按底图画可精准 1:1 对齐'
-            : '支持透明底 PNG / 白底插画 · 自动抠底裁切并转为可编辑贝塞尔色块')
-        : '推荐正面清晰拍到花色与毛色 · 纯本地识别，不上传服务器';
-    }
-    if (btnEl) {
-      btnEl.textContent = isDrawing ? '选择手绘 / 板绘图' : '选择真实猫照片';
-    }
-    if (!photoImg) {
-      if (tagEl) {
-        tagEl.textContent = isDrawing
-          ? (isOriginal ? '原图直用 · 待上传' : '绘稿向量化 · 待上传')
-          : '照片模式 · 待上传';
-      }
-      if (summaryEl) {
-        summaryEl.textContent = isDrawing
-          ? (isOriginal
-              ? '可直接下载上方 720×640 原版手绘底图垫底绘制，也可直接拖入已有画作：系统会完整保留你的原画笔触（自动拆分为 2.5D 跟随头部 + 躯干两层），并自动匹配打字手与摇尾颜色，导出 .kurocat 即可在桌面端使用。'
-              : '将你的手绘/板绘图按像素硬边提取为可编辑的贝塞尔曲线色块分区（免点鼻尖、原图直取、关闭自动虎斑），适合后续在「手绘花纹」里继续微调。')
-          : '上传后自动找猫脸。也可以点两耳和下巴定位，拖动轮廓微调。';
-      }
-    }
-  }
-
-  const btnDownloadTemplate = document.getElementById('btn-download-template');
-  if (btnDownloadTemplate) {
-    btnDownloadTemplate.addEventListener('click', () => {
-      if (!Renderer.generateHandDrawTemplateDataUrl) return;
-      const dataUrl = Renderer.generateHandDrawTemplateDataUrl(resolvedSkin);
-      const a = document.createElement('a');
-      a.href = dataUrl;
-      a.download = 'kurocat-handdraw-template-720x640.png';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      showToast('已下载 720×640 原版手绘底图 PNG，在画图软件中新建图层垫底绘制即可！');
+  function updatePhotoMode() {
+    const portrait = photoOpts.photoRenderMode !== 'vector';
+    invalidateCoat();
+    document.getElementById('photo-result-card').hidden=smartMode();
+    if(smartMode()&&fittingPhoto()&&!estimate)resetCoverage(true);
+    document.querySelectorAll('#photo-render-pills .pill').forEach(b => {
+      b.classList.toggle('active', b.dataset.pmode === photoOpts.photoRenderMode);
+      b.setAttribute('aria-pressed',String(b.classList.contains('active')));
     });
+    document.getElementById('photo-scope').textContent = smartMode()
+      ? '自动判断照片范围。只有头像时保留原身体，能看到身体时可预览新毛色。'
+      : portrait
+      ? '照片原貌只替换猫头，保留当前身体和绘画图层。'
+      : '毛色插画会重新生成整只猫，含身体和四肢。';
+    document.getElementById('photo-result-title').textContent = portrait ? '照片原貌' : '毛色插画';
+    document.getElementById('photo-level').hidden = !portrait || !fittingPhoto();
+    document.getElementById('photo-vector-controls').hidden = portrait;
+    document.getElementById('photo-eye-opacity-block').hidden = portrait;
+    document.getElementById('btn-eyedrop-iris').hidden = portrait;
+    document.getElementById('btn-eyedrop-body').hidden = portrait;
+    fullBodyInput.closest('label').hidden = portrait;
+    if (portrait) { fullBodyInput.checked = false; vectorRequested = false; }
+    photoEyedropTarget = null;
+    photoCanvas.classList.remove('eyedropper');
+    if (!fittingPhoto()) return;
+    frameSelection();
+    drawPhotoWorkspace();
+    if (portrait) runPhotoAnalysis(true);
+    else {
+      document.getElementById('photo-controls').hidden = false;
+      document.getElementById('photo-summary-box').textContent = '点击下方生成按钮，将整只猫替换为毛色插画。';
+    }
   }
-
-  document.querySelectorAll('#photo-render-pills .pill').forEach((btn) => {
+  document.querySelectorAll('#photo-render-pills .pill').forEach(btn => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('#photo-render-pills .pill').forEach((b) => b.classList.toggle('active', b === btn));
-      photoOpts.photoRenderMode = btn.dataset.pmode || 'vector';
-      updatePhotoSourceModeUI(photoOpts.sourceType);
-      if (photoImg && framingStep === 'framed') runPhotoAnalysis(true);
+      photoOpts.photoRenderMode = btn.dataset.pmode;
+      updatePhotoMode();
     });
   });
-
-  const btnSwitchPhotoFace = document.getElementById('btn-switch-photo-face');
-  if (btnSwitchPhotoFace) {
-    btnSwitchPhotoFace.addEventListener('click', () => {
-      photoOpts.photoRenderMode = 'photoFace';
-      document.querySelectorAll('#photo-render-pills .pill').forEach((b) => {
-        b.classList.toggle('active', b.dataset.pmode === 'photoFace');
-      });
-      updatePhotoSourceModeUI(photoOpts.sourceType);
-      if (photoImg && framingStep==='framed') runPhotoAnalysis(false);
-    });
-  }
-
-  document.querySelectorAll('#drawing-render-pills .pill').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#drawing-render-pills .pill').forEach((b) => b.classList.toggle('active', b === btn));
-      drawingOpts.renderMode = btn.dataset.dmode || 'original';
-      updatePhotoSourceModeUI(photoOpts.sourceType);
-      if (photoImg && framingStep === 'framed') runPhotoAnalysis(true);
-    });
+  document.getElementById('btn-switch-photo-face').addEventListener('click', () => {
+    photoOpts.photoRenderMode = 'photoFace';
+    updatePhotoMode();
   });
-
-  document.querySelectorAll('#drawing-eye-pills .pill').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#drawing-eye-pills .pill').forEach((b) => b.classList.toggle('active', b === btn));
-      drawingOpts.eyeMode = btn.dataset.deye || 'keep';
-      if (photoImg && photoOpts.sourceType === 'drawing' && drawingOpts.renderMode === 'original') {
-        runPhotoAnalysis(true);
-      }
-    });
-  });
-
-  const chkDrawBg = document.getElementById('drawing-opt-remove-bg');
-  if (chkDrawBg) {
-    chkDrawBg.addEventListener('change', () => {
-      drawingOpts.removeBg = chkDrawBg.checked;
-      if (photoImg && photoOpts.sourceType === 'drawing' && drawingOpts.renderMode === 'original') {
-        runPhotoAnalysis(true);
-      }
-    });
-  }
-  const chkDrawBase = document.getElementById('drawing-opt-hide-base');
-  if (chkDrawBase) {
-    chkDrawBase.addEventListener('change', () => {
-      drawingOpts.hideBase = chkDrawBase.checked;
-      if (photoImg && photoOpts.sourceType === 'drawing' && drawingOpts.renderMode === 'original') {
-        runPhotoAnalysis(true);
-      }
-    });
-  }
-
-  document.querySelectorAll('#photo-source-pills .pill').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#photo-source-pills .pill').forEach((b) => b.classList.toggle('active', b === btn));
-      const mode = btn.dataset.source || 'photo';
-      photoOpts.sourceType = mode;
-      if (mode === 'drawing') {
-        photoOpts.tone = 'faithful';
-        photoOpts.addTabby = 'off';
-        document.querySelectorAll('#tone-pills .pill').forEach((b) => b.classList.toggle('active', b.dataset.tone === 'faithful'));
-        document.querySelectorAll('#tabby-pills .pill').forEach((b) => b.classList.toggle('active', b.dataset.tabby === 'off'));
-      } else {
-        photoOpts.tone = 'faithful';
-        photoOpts.addTabby = 'auto';
-        document.querySelectorAll('#tone-pills .pill').forEach((b) => b.classList.toggle('active', b.dataset.tone === 'faithful'));
-        document.querySelectorAll('#tabby-pills .pill').forEach((b) => b.classList.toggle('active', b.dataset.tabby === 'auto'));
-      }
-      updatePhotoSourceModeUI(mode);
-      if (photoImg) {
-        if (mode === 'drawing') {
-          photoCrop = Analyzer.detectDrawingCrop ? Analyzer.detectDrawingCrop(photoImg) : defaultPhotoCrop(photoImg);
-          setFramingStep('framed');
-          drawPhotoWorkspace();
-        }
-        if (mode==='photo' && !photoGuide) {
-          const found=window.KuroPhotoFit.detect(photoImg);
-          if(found){placePhotoGuide(found);return;}
-          marksToPlace=[];setFramingStep('landmarks');
-        }
-        drawPhotoWorkspace();
-        if (framingStep === 'framed') runPhotoAnalysis(true);
-      }
-    });
-  });
-  updatePhotoSourceModeUI(photoOpts.sourceType || 'photo');
+  updatePhotoMode();
 
   document.querySelectorAll('#color-count-pills .pill').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -2160,7 +2078,10 @@
     photoOpts.includeIris = e.target.checked;
     runPhotoAnalysis(true);
   });
-  document.getElementById('btn-regenerate-photo').addEventListener('click', () => runPhotoAnalysis(false));
+  document.getElementById('btn-regenerate-photo').addEventListener('click', () => {
+    vectorRequested = photoOpts.photoRenderMode === 'vector';
+    runPhotoAnalysis(false);
+  });
 
   // The template supplies editable body paint and the articulated limbs.
   // Keep the fitted photo geometry together with its image in one head slot.
@@ -2174,6 +2095,7 @@
     if(keepHead){
       const retained=deepClone(head);
       retained.photoHead ||= {version:1,noseX:.5,noseY:.62};
+      delete retained.photoHead.coat;
       if(!retained.photoHead.neckFur && /^#[a-f0-9]{6}$/i.test(source.palette?.legs||'') && source.palette?.body==='#00000000'){
         retained.photoHead.neckFur=source.palette.legs;
       }
@@ -2240,7 +2162,7 @@
     btn.appendChild(thumbWrap);
     btn.appendChild(info);
     btn.addEventListener('click', () => {
-      const nextSpec = deepClone(specObj);
+      const nextSpec = { ...deepClone(specObj), author:rawSkin.author || 'Cat' };
       const keep=document.getElementById('keep-photo-head').checked;
       if (!applyPhotoToBody(nextSpec,rawSkin,keep) && (!nextSpec.decorations || !nextSpec.decorations.length) && rawSkin.decorations && rawSkin.decorations.length) {
         nextSpec.decorations = deepClone(rawSkin.decorations);
@@ -2394,7 +2316,7 @@
 
   function applyCoatPresetKeepMeta(specObj, shortLabel) {
     if (!specObj) return;
-    const nextSpec = deepClone(specObj);
+    const nextSpec = { ...deepClone(specObj), author:rawSkin.author || 'Cat' };
     const knownAutoNames = new Set(['我的桌面小猫', '纯白素胚小猫', '曲线分区示例 · 胖橘白']);
     for (const t of Spec.OFFICIAL_TEMPLATES) if (t.fallback && t.fallback.name) knownAutoNames.add(t.fallback.name);
     for (const p of Spec.EXTRA_PRESETS) if (p.spec && p.spec.name) knownAutoNames.add(p.spec.name);
@@ -2622,47 +2544,63 @@
   }
 
   // --- Shape Tab ---
-  const SHAPE_LABELS = [
-    ['bodyWidth', '身宽圆润度'],
-    ['headScale', '头部大小'],
-    ['cheekFullness', '腮帮饱满度'],
-    ['neckWidth', '脖子宽度'],
-    ['earSize', '耳朵大小'],
-    ['earBaseWidth', '耳朵底部宽度'],
-    ['earPointiness', '耳尖尖度'],
-    ['tailLength', '尾巴长度'],
-    ['tailThickness', '尾巴粗细'],
-    ['pawStagger', '后爪错落度']
+  const shapeGroups = [
+    ['身体与头部', {bodyWidth:'身体宽度', headScale:'头部大小', cheekFullness:'腮帮饱满度', neckWidth:'脖子宽度'}],
+    ['耳朵', {earSize:'耳朵大小', earBaseWidth:'耳根宽度', earPointiness:'耳尖尖度', earSpacing:'双耳间距'}],
+    ['前爪', {armSpacing:'前爪间距', armRootY:'肩部高度', armLength:'前臂长度'}],
+    ['后腿与坐姿', {hindLegRootX:'后腿左右', hindLegRootY:'后腿上下', hindLegWidth:'后腿宽度', hindLegReach:'后腿伸展', pawStagger:'后爪错落度'}],
+    ['尾巴', {tailLength:'尾巴长度', tailThickness:'尾巴粗细', tailRootY:'尾根高度'}]
   ];
 
   function renderShapeUI() {
-    const sh = rawSkin.shape || (rawSkin.shape = { build: 'standard' });
-    document.querySelectorAll('#build-segmented .seg-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.build === (sh.build || 'standard'));
+    const sh = resolvedSkin.shape;
+    const photo = resolvedSkin.hasPhotoHead;
+    document.querySelectorAll('#build-segmented .seg-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.build === sh.build);
     });
-    document.querySelectorAll('#surface-segmented .seg-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.surface === (rawSkin.headSurface || 'dome'));
+    document.getElementById('surface-segmented').closest('.control-block').hidden = !!photo;
+    document.querySelectorAll('#surface-segmented .seg-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.surface === resolvedSkin.headSurface);
     });
 
     const container = document.getElementById('shape-sliders');
-    container.innerHTML = '';
-    for (const [key, label] of SHAPE_LABELS) {
-      const [lo, hi, def] = Spec.SHAPE_RANGES[key];
-      const val = typeof sh[key] === 'number' ? sh[key] : def;
-      const row = document.createElement('div');
-      row.className = 'slider-row';
-      row.innerHTML = `<label>${label}</label><input type="range" min="${lo}" max="${hi}" step="0.02" value="${val}" /><span class="slider-val">${val.toFixed(2)}</span>`;
-      const input = row.querySelector('input');
-      const valSpan = row.querySelector('.slider-val');
-      input.addEventListener('input', () => {
-        const nv = parseFloat(input.value);
-        keepEditedPhotoBody();
-        rawSkin.shape[key] = nv;
-        valSpan.textContent = nv.toFixed(2);
-        resolvedSkin = Spec.resolveSkin(rawSkin);
-      });
-      input.addEventListener('change', () => syncSkin(true));
-      container.appendChild(row);
+    container.replaceChildren();
+    for (const [group, fields] of shapeGroups) {
+      if (photo && group === '耳朵') continue;
+      const heading = document.createElement('h3');
+      heading.className = 'shape-group';
+      heading.textContent = group;
+      container.appendChild(heading);
+      for (const [key, label] of Object.entries(fields)) {
+        const [lo, hi] = Spec.SHAPE_RANGES[key];
+        const val = sh[key];
+        const pixels = lo < 0;
+        const row = document.createElement('div');
+        row.className = 'slider-row';
+        row.innerHTML = `<label for="shape-${key}">${label}</label>
+          <input id="shape-${key}" type="range" step="${pixels ? 1 : .01}" />
+          <output class="slider-val" for="shape-${key}"></output>`;
+        const input = row.querySelector('input');
+        const value = row.querySelector('output');
+        // A previously imported shape may use a wider desktop range.
+        input.min = Math.min(val,lo);
+        input.max = Math.max(val,hi);
+        input.value = val;
+        const format = v => pixels ? v + ' px' : v.toFixed(2);
+        value.textContent = format(val);
+        input.addEventListener('input', () => {
+          keepEditedPhotoBody();
+          rawSkin.shape ||= {build:'standard'};
+          rawSkin.shape[key] = input.valueAsNumber;
+          value.textContent = format(input.valueAsNumber);
+          syncSkin(true, {fastPaint:true});
+        });
+        input.addEventListener('change', () => {
+          syncSkin(true, {keepShapeControls:true});
+          commitHistoryNow();
+        });
+        container.appendChild(row);
+      }
     }
   }
 
@@ -2672,6 +2610,7 @@
       keepEditedPhotoBody();
       rawSkin.shape.build = btn.dataset.build;
       syncSkin(true);
+      commitHistoryNow();
     });
   });
 
@@ -2679,14 +2618,16 @@
     btn.addEventListener('click', () => {
       rawSkin.headSurface = btn.dataset.surface;
       syncSkin(true);
+      commitHistoryNow();
     });
   });
 
   document.getElementById('btn-reset-shape').addEventListener('click', () => {
     keepEditedPhotoBody();
     rawSkin.shape = { build: 'standard' };
-    rawSkin.headSurface = 'dome';
+    if (!resolvedSkin.hasPhotoHead) rawSkin.headSurface = 'dome';
     syncSkin(true);
+    commitHistoryNow();
     showToast('已恢复默认体型');
   });
 
@@ -3740,6 +3681,7 @@
     live.petBody = Math.max(0, live.petBody - dt * 0.55);
     live.huntEnergy = Math.max(0, live.huntEnergy - dt * 0.85);
 
+    if(levelDirty)previewLevel();
     const activeSkinForTick = penPreviewSkin || resolvedSkin;
     const isDouniTick = activeSkinForTick && (activeSkinForTick.renderStyle === 'douni' || activeSkinForTick.typingStyle === 'douni');
 
@@ -4218,9 +4160,20 @@
   if (PixelLayers) {
     PixelLayers.setRawSkinGetter(skinForLayerProject);
     PixelLayers.onChange((kind) => {
+      if(kind==='undoToVector')usesPixelLayers=false;
+      if(kind==='redoToCoat')usesPixelLayers=true;
+      if(['undo','redo','undoToVector','redoToCoat'].includes(kind) && smartMode() && fittingPhoto()){
+        coatApplied=null;
+        if(pendingCoat && !coatCard.hidden) {
+          coatButton.hidden=false;
+          coatNote.textContent='预览只在确认后替换身体花纹。';
+          document.getElementById('photo-body-title').textContent='身体预览';
+        }
+      }
       if (!loadingPixelWorkspaces && ['paint', 'layers', 'commit', 'options'].includes(kind)) {
         keepEditedPhotoBody();
         usesPixelLayers = true;
+        history.redo.length = 0;
       }
       updateHistoryButtons();
     });

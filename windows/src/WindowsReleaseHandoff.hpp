@@ -16,9 +16,9 @@ namespace windows_release {
 
 // Independent CXMT Windows package release version (separate from upstream KuroCat 1.7.1 skin engine version).
 // Pre-1.9 builds (V1.3–V1.8) do not handle WM_QUERY_CXMT_VERSION and return 0 from DefWindowProcW.
-constexpr uint32_t kCxmtReleaseCode = 10908u; // V1.9 release
+constexpr uint32_t kCxmtReleaseCode = 10914u; // V1.9 Windows local revision
 constexpr const wchar_t* kCxmtReleaseLabel = L"Cat.V1.9_CXMT";
-constexpr const wchar_t* kOfflineWorkshopVersion = L"20261212e";
+constexpr const wchar_t* kOfflineWorkshopVersion = L"20261212l";
 
 #ifdef _WIN32
 constexpr UINT kMsgQueryCxmtVersion = WM_APP + 6;
@@ -323,6 +323,7 @@ inline WorkshopCheckResult inspectLocalWorkshop(const std::wstring& exePath,
     L"pixel-layers.js",
     L"exploded-studio.js",
     L"photo-analyzer.js",
+    L"photo-align.js", L"photo-body.js", L"photo-multiview.js", L"photo-views.js",
     L"photo-fit.js", L"photo-head.js", L"assets/photo-head-kernel.js",
     L"assets/cat-face-cascade.js", L"assets/favicon.svg",
     L"app.js",

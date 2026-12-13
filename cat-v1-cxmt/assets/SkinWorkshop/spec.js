@@ -284,6 +284,18 @@
     if (d.anchor !== 'face' || !fit || fit.version !== 1 ||
         !Number.isFinite(fit.noseX) || !Number.isFinite(fit.noseY)) return null;
     const out={version:1,noseX:clamp(fit.noseX,.05,.95),noseY:clamp(fit.noseY,.05,.95)};
+    if(fit.coat===true)out.coat=true;
+    for(const k of ['snout','flat'])if(Number.isFinite(fit[k]))out[k]=clamp(fit[k],0,1);
+    // A 64 × 96 RGBA sample has exactly 32768 base64 characters, no padding.
+    for(const k of ['left','right','back']){
+      const data=fit.views?.[k];
+      if(typeof data==='string' && data.length===32768 && !/[^A-Za-z0-9+/]/.test(data)){
+        (out.views ||= {})[k]=data;
+        const profile=fit.profiles?.[k];
+        if(Array.isArray(profile)&&profile.length===16&&profile.every(v=>Number.isFinite(v)&&v>=.72&&v<=1.28))
+          (out.profiles ||= {})[k]=profile.slice();
+      }
+    }
     if(/^#[a-f0-9]{6}$/i.test(fit.neckFur||''))out.neckFur=fit.neckFur;
     if(Array.isArray(fit.eyes)&&fit.eyes.length===4&&fit.eyes.every(v=>Number.isFinite(v)&&v>=0&&v<=1)&&fit.eyes[2]>fit.eyes[0])out.eyes=fit.eyes.slice();
     return out;
@@ -664,6 +676,7 @@
     const photo=photoLayer(raw);
     if(photo && resolved.renderStyle==='standard'){
       resolved.hasPhotoHead=true;
+      resolved.photoCoat=photo.photoHead?.coat===true&&!!resolved.partTextures.body;
       const head=resolved.decorations.find(d=>d.png===stripDataUrl(photo.png)&&d.anchor==='face');
       if(head){
         head.photoHead ||= {version:1,noseX:.5,noseY:.62};
@@ -675,7 +688,7 @@
       for(const k of Object.keys(resolved.partTextures))if(isPhotoFacePart(k))delete resolved.partTextures[k];
       resolved.palette.headBody=null;
     }
-    resolved.hasPartTexture = (key) => Boolean(
+    resolved.hasPartTexture = (key) => !(resolved.hasPhotoHead && isPhotoFacePart(key)) && Boolean(
       (resolved._livePartTextures && resolved._livePartTextures[key]) || resolved.partTextures[key]
     );
     resolved.hasPartArt = (space) =>

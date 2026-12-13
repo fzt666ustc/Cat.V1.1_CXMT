@@ -96,6 +96,8 @@
 
   // Undo / Redo history
   const MAX_HISTORY = 55;
+  let editOrder = 0;
+  const nextEditOrder = () => ++editOrder;
   const undoStack = [];
   const redoStack = [];
   let changeListeners = [];
@@ -301,8 +303,27 @@
     return spaces;
   }
 
+  // Associate fallback colours with the visible photo layer, not with the
+  // user's template. Hiding the layer or undoing must restore the old palette.
+  function photoPalette(){
+    const layers=parts.body.layers;
+    for(let i=layers.length-1;i>=0;i--){
+      const l=layers[i];
+      if(!l.visible||!l.coat||!l.opacity)continue;
+      const colors={};
+      for(const key of ['body','bodyShade','legs','paws','hindPaw','hindLeg','tail','tailTip','crease']){
+        if(typeof l.coat[key]==='string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(l.coat[key]))colors[key]=l.coat[key];
+      }
+      return colors;
+    }
+    return {};
+  }
+
   function attachToResolvedSkin(resolvedSkin) {
     if (!resolvedSkin) return;
+    const coat = photoPalette();
+    if(coat.body && resolvedSkin.hasPhotoHead)resolvedSkin.photoCoat=true;
+    for(const [k,c] of Object.entries(coat))resolvedSkin.palette[k]=Spec.parseHexColor(c);
     resolvedSkin._livePartTextures = liveCanvasMap;
     resolvedSkin._livePartTextureRev = liveRevMap;
     const hasAnyLiveTex = PART_KEYS.some((k) => Boolean(liveCanvasMap[k]));
@@ -348,7 +369,7 @@
           visible: l.visible,
           opacity: l.opacity,
           blendMode: l.blendMode,
-          clipToBelow: l.clipToBelow,
+          coat: l.coat, clipToBelow: l.clipToBelow,
           alphaLock: l.alphaLock,
           imageData: ctx.getImageData(0, 0, p.width, p.height)
         };
@@ -368,7 +389,7 @@
         visible: sl.visible,
         opacity: sl.opacity,
         blendMode: sl.blendMode,
-        clipToBelow: sl.clipToBelow,
+        coat: sl.coat, clipToBelow: sl.clipToBelow,
         alphaLock: sl.alphaLock,
         canvas: c
       };
@@ -387,6 +408,7 @@
       if (s) snaps.push(s);
     }
     undoStack.push({
+      order: nextEditOrder(),
       label: label || '编辑',
       snaps,
       options: Object.assign({}, options)
@@ -397,6 +419,7 @@
 
   function pushPreCapturedUndo(snaps, optSnap, label) {
     undoStack.push({
+      order: nextEditOrder(),
       label: label || '编辑',
       snaps,
       options: Object.assign({}, optSnap || options)
@@ -408,12 +431,36 @@
   function canUndo() { return undoStack.length > 0; }
   function canRedo() { return redoStack.length > 0; }
 
+  // Switching projects replaces every part. Keep the old canvases by reference
+  // until the switch is undone instead of baking paint and masks into one PNG.
+  function captureWorkspace() {
+    const paint = undoStack.slice(), future = redoStack.slice();
+    let bytes = 0;
+    for (const p of Object.values(parts)) bytes += 4 * p.width * p.height * (p.layers.length + 1);
+    for (const edit of paint.concat(future)) {
+      for (const s of edit.snaps) for (const layer of s.layers) bytes += layer.imageData.data.byteLength;
+    }
+    return {parts:{...parts}, options:{...options}, paint, future, bytes};
+  }
+
+  function resumeWorkspace(state) {
+    floatingTransform = null;
+    Object.assign(parts,state.parts);
+    options = {...state.options};
+    undoStack.splice(0,undoStack.length,...state.paint);
+    redoStack.splice(0,redoStack.length,...state.future);
+    recompositeAll();
+    emitChange('reset');
+  }
+
   function undo() {
     if (!undoStack.length) return false;
     if (floatingTransform) cancelFloatingTransform();
     const entry = undoStack.pop();
     const currentSnaps = entry.snaps.map((s) => clonePartSnapshot(s.texKey)).filter(Boolean);
     redoStack.push({
+      order: entry.order,
+      beforeCoat:entry.beforeCoat,
       label: entry.label,
       snaps: currentSnaps,
       options: Object.assign({}, options)
@@ -422,7 +469,7 @@
       restorePartSnapshot(entry.snaps[i]);
     }
     if (entry.options) options = Object.assign({}, entry.options);
-    emitChange('undo');
+    emitChange(entry.beforeCoat===false ? 'undoToVector' : 'undo');
     scheduleSave();
     return true;
   }
@@ -433,6 +480,8 @@
     const entry = redoStack.pop();
     const currentSnaps = entry.snaps.map((s) => clonePartSnapshot(s.texKey)).filter(Boolean);
     undoStack.push({
+      order: entry.order,
+      beforeCoat:entry.beforeCoat,
       label: entry.label,
       snaps: currentSnaps,
       options: Object.assign({}, options)
@@ -441,12 +490,36 @@
       restorePartSnapshot(entry.snaps[i]);
     }
     if (entry.options) options = Object.assign({}, entry.options);
-    emitChange('redo');
+    emitChange(entry.beforeCoat===false ? 'redoToCoat' : 'redo');
     scheduleSave();
     return true;
   }
 
   // --- Layer CRUD Operations ---
+  // Commit all body maps as a single reversible paint operation. Existing
+  // layers (including hand-painted work) remain below the new photo layer.
+  function applyPhotoCoat(maps, palette, hadWorkspace) {
+    const keys=Object.keys(maps);
+    if (!keys.length || keys.some(k=>!parts[k] || parts[k].layers.length>=24)) return false;
+    pushUndoEntry(keys, '应用身体花纹');
+    undoStack[undoStack.length-1].beforeCoat = hadWorkspace;
+    for(const k of keys){
+      const p=parts[k], canvas=makeCanvas(p.width,p.height);
+      const ctx=canvas.getContext('2d');
+      ctx.imageSmoothingQuality='high';
+      ctx.drawImage(maps[k],0,0,p.width,p.height);
+      const layer={id:nextLayerId(), name:'照片毛色', visible:true, opacity:1,
+        blendMode:'normal',clipToBelow:false,alphaLock:false,canvas};
+      if(k==='body')layer.coat=palette;
+      p.layers.push(layer);
+      p.activeLayerId=layer.id;
+      recompositePart(k);
+    }
+    emitChange('layers');
+    scheduleSave();
+    return true;
+  }
+
   function addLayer(texKey, name, opts) {
     const p = parts[texKey];
     if (!p) return null;
@@ -674,7 +747,7 @@
       visible: src.visible,
       opacity: src.opacity,
       blendMode: src.blendMode,
-      clipToBelow: src.clipToBelow,
+      coat: src.coat, clipToBelow: src.clipToBelow,
       alphaLock: src.alphaLock,
       canvas: c
     };
@@ -1907,6 +1980,19 @@
     return Promise.resolve();
   }
 
+  // All composite writes pass through recompositePart, which advances rev.
+  // Changing only a photo head must not re-encode twelve unrelated canvases.
+  const encodedComposites=new WeakMap();
+  function encodeComposite(part){
+    const canvas=part.compositeCanvas;
+    if(!canvas)return null;
+    const prior=encodedComposites.get(canvas);
+    if(prior && prior.rev===part.rev)return prior.png;
+    const png=encodeCanvasBase64Png(canvas);
+    encodedComposites.set(canvas,{rev:part.rev,png});
+    return png;
+  }
+
   function encodeCanvasBase64Png(c) {
     if (!c || !isCanvasNonEmpty(c)) return null;
     const url = c.toDataURL('image/png');
@@ -1929,13 +2015,18 @@
           p.layers && p.layers.length === 1 && p.layers[0].name === '默认虹膜') {
         continue;
       }
-      const b64 = encodeCanvasBase64Png(p.compositeCanvas);
+      const b64 = encodeComposite(p);
       if (b64) {
         pt[tk] = b64;
         count++;
       }
     }
     if (count > 0) {
+      const coat = photoPalette();
+      out.palette={...out.palette,...coat};
+      if(coat.body && pt.body && out.decorations) {
+        out.decorations=out.decorations.map(d=>d.photoHead?{...d,photoHead:{...d.photoHead,coat:true}}:d);
+      }
       out.partTextures = pt;
       out.partTextureOptions = {};
       if (options.hideDefaultPupil) out.partTextureOptions.hideDefaultPupil = true;
@@ -2026,7 +2117,7 @@
             visible: l.visible,
             opacity: l.opacity,
             blendMode: l.blendMode,
-            clipToBelow: l.clipToBelow,
+            coat: l.coat, clipToBelow: l.clipToBelow,
             alphaLock: l.alphaLock,
             png: isCanvasNonEmpty(src) ? src.toDataURL('image/png') : null
           };
@@ -2075,7 +2166,7 @@
           visible: sl.visible !== false,
           opacity: typeof sl.opacity === 'number' ? clamp(sl.opacity, 0, 1) : 1,
           blendMode: BLEND_MODES.some((b) => b.id === sl.blendMode) ? sl.blendMode : 'normal',
-          clipToBelow: Boolean(sl.clipToBelow),
+          coat: sl.coat, clipToBelow: Boolean(sl.clipToBelow),
           alphaLock: Boolean(sl.alphaLock),
           canvas: c
         };
@@ -2180,6 +2271,8 @@
   }
 
   global.KuroPixelLayers = {
+    captureWorkspace,
+    resumeWorkspace,
     PART_KEYS,
     PART_SPECS,
     BLEND_MODES,
@@ -2193,6 +2286,7 @@
     recompositeAll,
     attachToResolvedSkin,
     addLayer,
+    applyPhotoCoat,
     deleteLayer,
     clearLayer,
     clearPartAll,
@@ -2223,6 +2317,12 @@
     cancelFloatingTransform,
     canUndo,
     canRedo,
+    nextEditOrder,
+    nextLayerEdit(forward) {
+      const stack = forward ? redoStack : undoStack;
+      return stack.length ? stack[stack.length - 1].order : 0;
+    },
+    discardRedo() { redoStack.length = 0; },
     undo,
     redo,
     pushUndoEntry,

@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include "CoatPatterns.hpp"
+#include "photo-head.h"
 
 struct SkinColor {
   double r = 0, g = 0, b = 0, a = 1;
@@ -70,12 +71,22 @@ struct SkinPartGradient {
   bool set = false;
 };
 
+struct SkinPhotoTuning {
+  float snout = 1, flat = 0;
+  int mask = 0;
+  std::vector<uint8_t> atlas;
+  std::array<float,48> profiles;
+  SkinPhotoTuning() { profiles.fill(1.f); }
+};
+
 struct SkinDecoration {
   std::vector<uint8_t> png;
   int pixelWidth = 0, pixelHeight = 0;
   SkinAnchorPoint anchor = SkinAnchorPoint::HeadTop;
   float offsetX = 0, offsetY = 0, scale = 1, rotation = 0; // rotation in degrees
   bool photoHead = false;
+  bool photoCoat = false;
+  std::shared_ptr<const SkinPhotoTuning> photoTuning;
   SkinPoint photoNose{0.5f, 0.62f};
   std::array<float, 4> photoEyes{-1, -1, -1, -1};
   SkinPendantMode pendantMode = SkinPendantMode::None;
@@ -122,6 +133,9 @@ struct SkinSpec {
   SkinRenderStyle renderStyle = SkinRenderStyle::Standard;
   SkinTypingStyle typingStyle = SkinTypingStyle::Standard;
   bool hasPhotoHead = false;
+  bool hasPhotoCoat() const {
+    return hasPhotoHead && !decorations.empty() && decorations.front().photoCoat && hasPartTexture("body");
+  }
   bool hasFittedPhotoEyes() const { return hasPhotoHead && decorations.front().photoEyes[0] >= 0; }
   bool idleLegsTinted = true;
   std::vector<SkinDecoration> decorations;
@@ -757,6 +771,38 @@ inline bool SkinSpec::parse(const std::string& bytes, SkinSpec& out, std::string
         const Value *v = fit->get("version"), *x = fit->get("noseX"), *y = fit->get("noseY");
         if (finiteNumber(v) && v->n == 1 && finiteNumber(x) && finiteNumber(y)) {
           deco.photoHead = true;
+          const Value* coat = fit->get("coat");
+          deco.photoCoat = coat && coat->type == Value::JBool && coat->b;
+          auto tuning = std::make_shared<SkinPhotoTuning>();
+          const auto unit = [&](const char* key, float fallback) {
+            const Value* n = fit->get(key);
+            return finiteNumber(n) ? float(std::clamp(n->n, 0.0, 1.0)) : fallback;
+          };
+          tuning->snout = unit("snout", 1.f);
+          tuning->flat = unit("flat", 0.f);
+          // Optional, fixed-size RGBA patches. A bad view must not discard the
+          // front portrait, and an unregistered view still works as a swatch.
+          if (const Value* views = fit->get("views")) {
+            const Value* profiles = fit->get("profiles");
+            const char* keys[] = {"left","right","back"};
+            for (int i = 0; i < 3; ++i) {
+              const Value* data = views->get(keys[i]);
+              std::vector<uint8_t> bytes;
+              if (!data || data->type != Value::JString || data->s.size() != CAT_VIEW_BYTES / 3 * 4 ||
+                  !skinjson::base64Decode(data->s, bytes) || bytes.size() != CAT_VIEW_BYTES) continue;
+              if (tuning->atlas.empty()) tuning->atlas.resize(CAT_VIEW_BYTES * 3);
+              std::copy(bytes.begin(), bytes.end(), tuning->atlas.begin() + CAT_VIEW_BYTES*i);
+              tuning->mask |= 1 << i;
+              const Value* curve = profiles ? profiles->get(keys[i]) : nullptr;
+              if (!curve || curve->type != Value::JArray || curve->items.size() != 16 ||
+                  !std::all_of(curve->items.begin(), curve->items.end(), [&](const Value& v) {
+                    return finiteNumber(&v) && v.n >= .72 && v.n <= 1.28;
+                  })) continue;
+              for (int j = 0; j < 16; ++j) tuning->profiles[i*16+j] = float(curve->items[j].n);
+              tuning->mask |= 8 << i;
+            }
+          }
+          deco.photoTuning = std::move(tuning);
           deco.photoNose = {float(std::clamp(x->n, .05, .95)), float(std::clamp(y->n, .05, .95))};
           const Value* eyes = fit->get("eyes");
           if (eyes && eyes->type == Value::JArray && eyes->items.size() == 4 &&

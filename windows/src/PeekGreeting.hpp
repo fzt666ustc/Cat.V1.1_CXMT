@@ -4,6 +4,7 @@
 #include <gdiplus.h>
 #include <algorithm>
 #include <cmath>
+#include "WindowsScreenshotAvoidance.hpp"
 
 class PeekGreeting {
 public:
@@ -92,15 +93,16 @@ public:
     window_ = bubble;
     expiresAt_ = expiresAt;
     dpi_ = dpi;
-    SetWindowDisplayAffinity(window_, excludeFromCapture ? 0x00000011u : 0x00000000u);
+    const bool applied = windows_screenshot::applyWindowCaptureExclusion(window_, excludeFromCapture);
     ShowWindow(window_, SW_SHOWNOACTIVATE);
+    if (!applied) applyCaptureExclusion(excludeFromCapture);
   }
 
   HWND hwnd() const { return window_; }
 
   void applyCaptureExclusion(bool exclude) {
     if (window_ && IsWindow(window_)) {
-      SetWindowDisplayAffinity(window_, exclude ? 0x00000011u : 0x00000000u);
+      windows_screenshot::applyWindowCaptureExclusion(window_, exclude);
     }
   }
 

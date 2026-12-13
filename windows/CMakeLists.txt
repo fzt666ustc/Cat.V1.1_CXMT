@@ -12,4 +12,10 @@ else()
     target_compile_options(Cat PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Oz;-fno-exceptions;-fno-rtti;-ffunction-sections;-fdata-sections>")
     target_link_options(Cat PRIVATE -municode -static -Wl,--gc-sections -s)
 endif()
-target_link_libraries(Cat PRIVATE user32 gdi32 gdiplus shell32 advapi32 wtsapi32 ole32 comctl32 uuid winmm)
+target_link_libraries(Cat PRIVATE user32 gdi32 gdiplus shell32 advapi32 wtsapi32 ole32 comctl32 uuid winmm dwmapi)
+
+add_custom_command(TARGET Cat POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/../cat-v1-cxmt/assets/Interaction.tsv"
+        "$<TARGET_FILE_DIR:Cat>/Interaction.tsv"
+    VERBATIM)

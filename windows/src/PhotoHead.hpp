@@ -4,11 +4,12 @@
 #include <gdiplus.h>
 #include <deque>
 
-// Only the active photograph owns a depth field and up to eight recent yaw frames.
+// Only the active photograph owns a depth field and up to eight recent head poses.
 class PhotoHeadSurface {
   using Bitmap = Gdiplus::Bitmap;
-  struct Frame { int step; std::unique_ptr<Bitmap> bitmap; };
+  struct Frame { int yawStep, pitchStep; std::unique_ptr<Bitmap> bitmap; };
   std::weak_ptr<void> source;
+  std::weak_ptr<const SkinPhotoTuning> tuning;
   int width = 0, height = 0;
   std::vector<unsigned char> rgba;
   std::vector<float> depth;
@@ -50,29 +51,40 @@ class PhotoHeadSurface {
     depth.resize(width * height);
     if (!transfer(scaled, rgba, false)) return false;
     const auto& e = d.photoEyes;
-    cat_photo_depth(rgba.data(), width, height, d.photoNose.x, d.photoNose.y, e[0], e[1], e[2], e[3], depth.data());
+    const auto* t = d.photoTuning.get();
+    cat_photo_depth_fit(rgba.data(), width, height, d.photoNose.x, d.photoNose.y,
+                        e[0], e[1], e[2], e[3], t ? t->snout : 1.f, t ? t->flat : 0.f, depth.data());
+    if (t && (t->mask & 56))
+      cat_photo_relief(rgba.data(), width, height, e[0]<0 ? -1.f : (e[1]+e[3])*.5f,
+                       t->profiles.data(), t->mask, depth.data());
+    tuning = d.photoTuning;
     source = d.nativeImage;
     return true;
   }
 
 public:
-  Bitmap* view(const SkinDecoration& d, Bitmap* original, float yaw, float& widthFactor) {
+  Bitmap* view(const SkinDecoration& d, Bitmap* original, float yaw, float pitch, float& widthFactor) {
     widthFactor = 1;
-    int step = int(std::lround(std::clamp(yaw, -1.f, 1.f) * 64));
-    if (!step || (source.lock() != d.nativeImage && !prepare(d, *original))) return original;
+    const int yawStep = int(std::lround(std::clamp(yaw, -1.f, 1.f) * 64));
+    const int pitchStep = int(std::lround(std::clamp(pitch, -1.f, 1.f) * 48));
+    if ((!yawStep && !pitchStep) ||
+        ((source.lock()!=d.nativeImage || tuning.lock()!=d.photoTuning) && !prepare(d, *original))) return original;
     const int outWidth = width + 2 * ((width + 7) / 8);
     for (const auto& f : frames) {
-      if (f.step == step) { widthFactor = float(outWidth) / width; return f.bitmap.get(); }
+      if (f.yawStep == yawStep && f.pitchStep == pitchStep) { widthFactor = float(outWidth) / width; return f.bitmap.get(); }
     }
-    const float angle = step * .40f / 64;
+    const float angle = yawStep * .40f / 64;
+    const float elevation = pitchStep * .26f / 48;
     const auto& e = d.photoEyes;
     std::vector<unsigned char> pixels(outWidth * height * 4);
-    cat_photo_yaw(rgba.data(), depth.data(), width, height, std::sin(angle), std::cos(angle),
-                  e[0] < 0 ? -1.f : (e[1] + e[3]) * .5f, pixels.data());
+    const auto* t = d.photoTuning.get();
+    cat_photo_yaw_fit(rgba.data(), depth.data(), width, height, std::sin(angle), std::cos(angle),
+                      e[0] < 0 ? -1.f : (e[1] + e[3]) * .5f, std::sin(elevation), std::cos(elevation),
+                      t && !t->atlas.empty() ? t->atlas.data() : nullptr, t ? t->mask : 0, pixels.data());
     auto bitmap = std::make_unique<Bitmap>(outWidth, height, PixelFormat32bppPARGB);
     if (!transfer(*bitmap, pixels, true)) return original;
     if (frames.size() == 8) frames.pop_front();
-    frames.push_back({step, std::move(bitmap)});
+    frames.push_back({yawStep, pitchStep, std::move(bitmap)});
     widthFactor = float(outWidth) / width;
     return frames.back().bitmap.get();
   }

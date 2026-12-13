@@ -9,8 +9,8 @@ namespace settings_appearance {
 
 constexpr int width = 580;
 constexpr int appearanceHeight = 458;
-constexpr int height = 718;          // Tab 1 (Interaction) height
-constexpr int systemHeight = 738;    // Tab 2 (System) height (includes Screenshot Protection + manual picker)
+constexpr int height = 786;          // Tab 1 (Interaction) height
+constexpr int systemHeight = 798;    // Tab 2 (System) height (includes Screenshot Protection + manual picker)
 constexpr int margin = 20;
 constexpr int rowLeft = 36;
 constexpr int rowRight = width - rowLeft;   // 544
@@ -129,14 +129,15 @@ inline void drawPage(Gdiplus::Graphics& g, bool dark, int page, float k) {
     card(104, 270);
     card(280, 474);
     card(484, 700);
+    card(710, 768);
     for (int y : {148, 188, 230, 320, 360, 396, 436, 543, 600, 640}) {
       separator(g, k, y, theme.border);
     }
   } else if (page == 2) {
     card(104, 234);
-    card(246, 564);
-    card(574, 718);
-    for (int y : {148, 190, 290, 332, 374, 416, 458, 517, 616}) {
+    card(246, 624);
+    card(634, 778);
+    for (int y : {148, 190, 290, 332, 374, 416, 458, 518, 577, 676}) {
       separator(g, k, y, theme.border);
     }
   } else {

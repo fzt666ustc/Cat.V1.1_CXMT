@@ -1410,9 +1410,63 @@
 
   function clipTemplateSkull(ctx, skin, head, state, outline = false) {
     if (!skin.hasPhotoHead || (!outline && skin.palette.body.a === 0)) return;
+    if(skin.photoCoat){
+      // Fill behind the moving cheeks on the original silhouette. Only the
+      // top of the texture changes, never the outer torso or limb geometry.
+      ctx.beginPath();
+      for(const [x,y] of [[-400,400],[400,400],[400,42],[60,42]]){
+        const a=headPoint({x,y},true,skin,head,state);
+        if(x===-400)ctx.moveTo(a.x,a.y);else ctx.lineTo(a.x,a.y);
+      }
+      const control=headPoint({x:0,y:-14},true,skin,head,state);
+      const end=headPoint({x:-60,y:42},true,skin,head,state);
+      ctx.quadraticCurveTo(control.x,control.y,end.x,end.y);
+      const e=headPoint({x:-400,y:42},true,skin,head,state);
+      ctx.lineTo(e.x,e.y);ctx.closePath();ctx.clip();
+      return;
+    }
     drawPolyline(ctx,jawSide(false,skin.shape.cheekFullness),true,
       p => headPoint(p,false,skin,head,state));
     ctx.clip();
+  }
+
+  // Separate working memory keeps the projected face cache alive while
+  // drawing the body. Allocate it only for a generated photographic coat.
+  let coatSurface;
+  function drawBoundCoat(ctx,tex,seatX,seatY,rig){
+    if(!tex.premul||tex.w>512||tex.h>512||rig.length!==32)return false;
+    if(!coatSurface){
+      const mod=window.createKuroPhotoHeadKernel(),addr=Number(mod.__heap_base.value);
+      const cv=document.createElement('canvas');
+      coatSurface={mod,cv,context:cv.getContext('2d'),addr,
+        rect:new Int32Array(mod.memory.buffer,addr+128,4),
+        input:new Float32Array(mod.memory.buffer,addr,32)};
+    }
+    const s=coatSurface,{mod,cv,context,addr,rect,input}=s;
+    const source=addr+144, out=source+tex.premul.length;
+    if(s.tex!==tex||!rig.every((v,i)=>Math.fround(v)===input[i])){
+      input.set(rig);
+      if(!mod.cat_coat_bounds(addr,addr+128)){s.tex=null;return false;}
+      const w=rect[2],h=rect[3],bytes=w*h*4;
+      if(s.tex!==tex)new Uint8Array(mod.memory.buffer,source,tex.premul.length).set(tex.premul);
+      if(out+bytes>mod.memory.buffer.byteLength||
+          !mod.cat_photo_coat(source,tex.w,tex.h,addr,out,bytes)){s.tex=null;return false;}
+      if(cv.width!==w||cv.height!==h){
+        cv.width=w;cv.height=h;
+        s.frame=new ImageData(new Uint8ClampedArray(mod.memory.buffer,out,bytes),w,h);
+      }
+      if(!s.frame||s.frame.data.byteOffset!==out){
+        s.frame=new ImageData(new Uint8ClampedArray(mod.memory.buffer,out,bytes),w,h);
+      }
+      const d=s.frame.data;
+      for(let i=0;i<bytes;i+=4){
+        if(!d[i+3]||d[i+3]===255)continue;
+        const f=255/d[i+3];d[i]*=f;d[i+1]*=f;d[i+2]*=f;
+      }
+      context.putImageData(s.frame,0,0);s.tex=tex;
+    }
+    ctx.drawImage(cv,seatX+rect[0],seatY+rect[1],rect[2]/2,rect[3]/2);
+    return true;
   }
 
   function drawUnifiedSilhouette(ctx, seatX, seatY, headCenter, breath, state, skin, outlineOnly) {
@@ -1668,18 +1722,30 @@
           drawPolyline(ctx, bodyJawSide, true, headMap);
           ctx.clip();
         }
-        ctx.translate(seatX, seatY);
-        ctx.rotate(bTilt);
-        ctx.scale(bw * sx, sy);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(
-          bodyTex.drawable,
-          PART_UV.body.x0,
-          PART_UV.body.y0,
-          PART_UV.body.x1 - PART_UV.body.x0,
-          PART_UV.body.y1 - PART_UV.body.y0
-        );
+        let attached=false;
+        if(skin.photoCoat && skin.hasPhotoHead){
+          const rig=[],home=126+bd.headLift-RIG.seatY;
+          const station=(l,r,x,y)=>rig.push(l.x-seatX,l.y-seatY,r.x-seatX,r.y-seatY,x,y);
+          const nw=skin.shape.neckWidth||1,neckX=(cheekHalfW-bd.neckPinchX)*nw;
+          const waist=bd.waistCtrlW*(1+(nw-1)*.32),wy=bd.waistCtrlY+breath*.5;
+          station(lCheek,rCheek,cheekHalfW*hs/bw,home+bd.cheekY*hs);
+          station(H(cheekShift*.4-neckX,bd.neckCtrlY),H(cheekShift*.4+neckX,bd.neckCtrlY),
+            neckX*hs/bw,home+bd.neckCtrlY*hs);
+          station(B(-waist,wy),B(waist,wy),waist,bd.waistCtrlY);
+          station(lHip,rHip,bd.hipHalfW,-14);
+          station(B(-bd.hipHalfW,18),B(bd.hipHalfW,18),bd.hipHalfW,18);
+          rig.push(breath,yaw);
+          attached=drawBoundCoat(ctx,bodyTex,seatX,seatY,rig);
+        }
+        if(!attached){
+          ctx.translate(seatX, seatY);
+          ctx.rotate(bTilt);
+          ctx.scale(bw * sx, sy);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(bodyTex.drawable,PART_UV.body.x0,PART_UV.body.y0,
+            PART_UV.body.x1-PART_UV.body.x0,PART_UV.body.y1-PART_UV.body.y0);
+        }
         ctx.restore();
       }
 
@@ -2519,7 +2585,7 @@
         ctx.fillRect(bottom.x - 16, top.y - 2, 32, bottom.y - top.y + 10);
       }
       if (armTex) {
-        drawIdleArmPartTexture(ctx, armTex, top, bottom, sign);
+        drawIdleArmPartTexture(ctx, armTex, top, bottom, sign,skin.photoCoat && skin.hasPhotoHead);
       }
       ctx.restore();
     } else {
@@ -2591,7 +2657,7 @@
         ctx.quadraticCurveTo(iCtrl.x, iCtrl.y, iTop.x, iTop.y);
         ctx.closePath();
         ctx.clip();
-        drawIdleArmPartTexture(ctx, armTex, top, bottom, sign);
+        drawIdleArmPartTexture(ctx, armTex, top, bottom, sign,skin.photoCoat && skin.hasPhotoHead);
         ctx.restore();
       } else {
         ctx.fillStyle = rgbaToCss(pal.paws);
@@ -2632,9 +2698,12 @@
     const c = Math.cos(state.bodyTilt), s = Math.sin(state.bodyTilt);
     const headBottom = 126 + bd.headLift + lieS * 60.0 + (state.headOffsetY || 0) + (state.headPitch || 0) * 4.8 + breath * 1.1;
     const faceBottom = headBottom + faceClearance;
+    const collarFollow=skin.photoCoat && skin.hasPhotoHead ? .33*(1-lieS):0;
     const shoulder = (x) => ({
-      x: seatX + x * sx * c + shoulderDepth * sy * s,
+      x: seatX + x * sx * c + shoulderDepth * sy * s
+        +collarFollow*(state.headYaw*(RIG.headShiftPerYaw+1.2)-state.bodyTilt*13),
       y: Math.max(seatY + x * sx * s - shoulderDepth * sy * c, faceBottom - Math.max(0, -armRY) * 0.6)
+        +collarFollow*x*Math.sin(state.headTilt-state.bodyTilt)
     });
     const ls = shoulder(-shX);
     const rs = shoulder(shX);
@@ -7911,9 +7980,18 @@
   // --- Decorations (anchored PNG stickers, exact parity with native CatRenderer.drawDecorations) ---
   const decoImageCache = new Map();
 
+  // Use the already decoded portrait immediately on release. Avoid one
+  // headless frame while the browser decodes the exported PNG again.
+  function cachePortrait(png,canvas){
+    if (!canvas || !png) return;
+    decoImageCache.set(png,{canvas});
+    if(decoImageCache.size>64)decoImageCache.delete(decoImageCache.keys().next().value);
+  }
+
   function getDecorationImage(pngB64) {
     if (!pngB64) return null;
     let entry = decoImageCache.get(pngB64);
+    if(entry?.canvas)return entry.canvas;
     if (!entry) {
       const img = new Image();
       entry = { img, loaded: false };
@@ -7953,7 +8031,9 @@
   const HEAD_WARP_Y1 = 58;
 
   const partTexDecodeCache = new Map();
-  const partLiveTexCache = new Map();
+  // A live stage and a proposed coat can have two canvases for the same part.
+  // Do not alternately read back every limb whenever the slider moves.
+  const partLiveTexCache = new WeakMap();
   const headDomeWarpCache = new Map();
   let nextLiveTextureCacheID = 0;
   let stripScratchCanvas = null;
@@ -8014,7 +8094,7 @@
     const live = skin._livePartTextures && skin._livePartTextures[key];
     if (live && live.width > 0 && live.height > 0) {
       const rev = (skin._livePartTextureRev && skin._livePartTextureRev[key]) || 0;
-      let entry = partLiveTexCache.get(key);
+      let entry = partLiveTexCache.get(live);
       if (!entry || entry.drawable !== live || entry.rev !== rev) {
         const premul = buildPremulFromCanvas(live, live.width, live.height);
         entry = {
@@ -8027,7 +8107,7 @@
           // Keep that skin's projected face separate from any previously cached head.
           cacheKey: `live:${++nextLiveTextureCacheID}`
         };
-        partLiveTexCache.set(key, entry);
+        partLiveTexCache.set(live, entry);
       }
       return entry;
     }
@@ -8187,7 +8267,7 @@
     return c;
   }
 
-  function rasterizeQuadTri(dst, dstW, dstH, src, srcW, srcH, p0x, p0y, u0, v0, p1x, p1y, u1, v1, p2x, p2y, u2, v2, tmpOut) {
+  function rasterizeQuadTri(dst, dstW, dstH, src, srcW, srcH, p0x, p0y, u0, v0, p1x, p1y, u1, v1, p2x, p2y, u2, v2, tmpOut, featherRoot) {
     let area = (p1x - p0x) * (p2y - p0y) - (p2x - p0x) * (p1y - p0y);
     if (Math.abs(area) < 1e-4) return;
     if (area < 0) {
@@ -8216,13 +8296,13 @@
           dst[idx] = tmpOut[0];
           dst[idx + 1] = tmpOut[1];
           dst[idx + 2] = tmpOut[2];
-          dst[idx + 3] = tmpOut[3];
+          dst[idx + 3] = featherRoot?tmpOut[3]*smoothstep(.07,.30,u):tmpOut[3];
         }
       }
     }
   }
 
-  function blitStripMesh(ctx, tex, samples, uRange, vertical) {
+  function blitStripMesh(ctx, tex, samples, uRange, vertical, featherRoot=false) {
     if (!tex || !tex.premul || !samples || samples.length < 2) return;
     let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
     for (let i = 0; i < samples.length; i++) {
@@ -8262,11 +8342,11 @@
       const l1x = (s1.left.x - minX) * sx,  l1y = (s1.left.y - minY) * sy;
       const r1x = (s1.right.x - minX) * sx, r1y = (s1.right.y - minY) * sy;
       if (vertical) {
-        rasterizeQuadTri(dst, bmpW, bmpH, tex.premul, tex.w, tex.h, l0x, l0y, 0, u0, r0x, r0y, 1, u0, l1x, l1y, 0, u1, tmpOut);
-        rasterizeQuadTri(dst, bmpW, bmpH, tex.premul, tex.w, tex.h, r0x, r0y, 1, u0, r1x, r1y, 1, u1, l1x, l1y, 0, u1, tmpOut);
+        rasterizeQuadTri(dst, bmpW, bmpH, tex.premul, tex.w, tex.h, l0x, l0y, 0, u0, r0x, r0y, 1, u0, l1x, l1y, 0, u1, tmpOut, featherRoot);
+        rasterizeQuadTri(dst, bmpW, bmpH, tex.premul, tex.w, tex.h, r0x, r0y, 1, u0, r1x, r1y, 1, u1, l1x, l1y, 0, u1, tmpOut, featherRoot);
       } else {
-        rasterizeQuadTri(dst, bmpW, bmpH, tex.premul, tex.w, tex.h, l0x, l0y, u0, 1, r0x, r0y, u0, 0, l1x, l1y, u1, 1, tmpOut);
-        rasterizeQuadTri(dst, bmpW, bmpH, tex.premul, tex.w, tex.h, r0x, r0y, u0, 0, r1x, r1y, u1, 0, l1x, l1y, u1, 1, tmpOut);
+        rasterizeQuadTri(dst, bmpW, bmpH, tex.premul, tex.w, tex.h, l0x, l0y, u0, 1, r0x, r0y, u0, 0, l1x, l1y, u1, 1, tmpOut, featherRoot);
+        rasterizeQuadTri(dst, bmpW, bmpH, tex.premul, tex.w, tex.h, r0x, r0y, u0, 0, r1x, r1y, u1, 0, l1x, l1y, u1, 1, tmpOut, featherRoot);
       }
     }
     stripScratchCtx.putImageData(imgData, 0, 0);
@@ -8310,7 +8390,7 @@
     blitStripMesh(ctx, tex, samples, PART_UV.limb);
   }
 
-  function drawIdleArmPartTexture(ctx, tex, top, bottom, sign) {
+  function drawIdleArmPartTexture(ctx, tex, top, bottom, sign,blendCoat) {
     const dx = bottom.x - top.x, dy = bottom.y - top.y;
     const len = Math.max(1, Math.hypot(dx, dy));
     const ux = dx / len, uy = dy / len;
@@ -8330,7 +8410,7 @@
         xCoord
       });
     }
-    blitStripMesh(ctx, tex, samples, PART_UV.limb);
+    blitStripMesh(ctx, tex, samples, PART_UV.limb,false,blendCoat);
   }
 
   function drawTailPartTexture(ctx, tex, curve, tStart, tEnd, tailThickness) {
@@ -8378,19 +8458,22 @@
     const yawRad = state.headYaw * RIG.yawPerUnit;
     const pitchRad = state.headPitch * RIG.pitchPerUnit;
     const override = decoAnchors && decoAnchors[deco.anchor];
-    const img = getDecorationImage(deco.png);
+    const draft=skin._levelHead;
+    const live=draft && deco.photoHead && draft.png===deco.png;
+    if(live)deco=draft;
+    const img = live?draft.face:getDecorationImage(deco.png);
     const photoHead = img && window.KuroPhotoHead.descriptor(deco,skin,img);
     let at = { x: headCenter.x, y: headCenter.y };
     let rot = 0, kx = 1, ky = 1, alpha = 1, hidden = false;
     let offsetScaleX = 1, offsetScaleY = 1;
 
     if (photoHead && !override) {
-      // The old sticker anchor already projected the face plane forward. The
-      // volume now provides that displacement, so rotate about the throat.
-      at=headPoint({x:deco.offsetX,y:4+deco.offsetY},true,skin,headCenter,state);
-      at.x-=(state.headYaw || 0)*RIG.headShiftPerYaw*.78;
-      at.y+=Math.sin(pitchRad)*9*skin.shape.headScale;
-      rot=state.headTilt; kx=skin.shape.headScale; ky=kx*Math.cos(pitchRad);
+      const jaw = headPoint({x:0,y:34},false,skin,headCenter,state);
+      const pivot = headPoint({x:0,y:34},true,skin,headCenter,state);
+      at = headPoint({x:deco.offsetX,y:4+deco.offsetY},true,skin,headCenter,state);
+      at.x += (jaw.x-pivot.x)*.4;
+      at.y += jaw.y-pivot.y;
+      rot=state.headTilt; kx=ky=skin.shape.headScale;
       offsetScaleX=offsetScaleY=kx;
     } else if (override) {
       hidden = !!override.hidden;
@@ -8463,8 +8546,8 @@
       offsetScaleX = 1;
       offsetScaleY = 1;
     }
-    const w = img ? img.naturalWidth : 64;
-    const h = img ? img.naturalHeight : 64;
+    const w = img ? img.naturalWidth||img.width : 64;
+    const h = img ? img.naturalHeight||img.height : 64;
     const scale = 0.5 * deco.scale; // 2x authored stickers: 1 image px = 0.5 canvas units
     return {
       at,
@@ -8498,7 +8581,8 @@
       ctx.save();
       if (opts.chinUnderlay) {
         const size=skin.shape.headScale;
-        ctx.beginPath();ctx.ellipse(headCenter.x,headCenter.y+34*size,24*size,13*size,0,0,2*Math.PI);ctx.clip();
+        const jaw = headPoint({x:0,y:34},false,skin,headCenter,state);
+        ctx.beginPath();ctx.ellipse(jaw.x,jaw.y,27*size,14*size,0,0,2*Math.PI);ctx.clip();
       }
       if (tf.alpha < 1) ctx.globalAlpha *= tf.alpha;
       ctx.translate(tf.at.x, tf.at.y);
@@ -8520,13 +8604,14 @@
       );
 
       if (tf.photoHead) {
-        const frame=window.KuroPhotoHead.pose(tf.img,tf.photoHead,state.headYaw || 0);
+        const frame=window.KuroPhotoHead.pose(tf.img,tf.photoHead,state.headYaw || 0,state.headPitch || 0);
         const width=tf.w*frame.widthFactor;
         if (opts.chinUnderlay) {
           // Repeat the posed chin fur just behind the shoulder. Opaque body paint
           // covers it; only a small transparent break can reveal these pixels.
-          const reach=(2+4*Math.abs(state.headYaw || 0))*skin.shape.headScale;
-          ctx.translate(0,Math.min(tf.h*.10,reach/tf.sy));
+          const reach=(5+4*Math.abs(state.headYaw || 0)+3*Math.abs(state.headPitch || 0)
+            +8*Math.abs(state.bodyTilt || 0))*skin.shape.headScale;
+          ctx.translate(0,Math.min(tf.h*.16,reach/tf.sy));
         }
         ctx.drawImage(frame.image,-width/2,-tf.h/2,width,tf.h);
       } else if (isHingedCollar) {
@@ -8602,8 +8687,8 @@
       if (alpha <= 0.01) continue;
       const img = getDecorationImage(d.png);
       if (!img) continue;
-      const w = img.naturalWidth || 64;
-      const h = img.naturalHeight || 64;
+      const w = img.naturalWidth || img.width || 64;
+      const h = img.naturalHeight || img.height || 64;
       const rot = spec.rot || 0;
       const kx = spec.kx !== undefined ? spec.kx : 1;
       const ky = spec.ky !== undefined ? spec.ky : 1;
@@ -8803,139 +8888,6 @@
     };
   }
 
-  // Generate a crisp 720x640 (2x of 360x320) transparent artist template PNG
-  // so creators can paint directly over KuroCat's exact head/ears/eyes/torso/keyboard guides.
-  function generateHandDrawTemplateDataUrl(currentSkin) {
-    const off = document.createElement('canvas');
-    off.width = 720;
-    off.height = 640;
-    const ctx = off.getContext('2d');
-    const baseShape = (currentSkin && currentSkin.shape) ? { ...currentSkin.shape } : {
-      build: 'standard', bodyWidth: 1, headScale: 1, cheekFullness: 1, neckWidth: 1,
-      earSize: 1, earBaseWidth: 1, earPointiness: 1, tailLength: 1, tailThickness: 1, pawStagger: 0
-    };
-    const guideSkin = {
-      shape: baseShape,
-      headSurface: 'dome',
-      idleLegsTinted: false,
-      colorpoint: false,
-      regions: [],
-      marks: [],
-      decorations: [],
-      hasPartArt: () => false,
-      palette: {
-        body: { r: 0.99, g: 0.96, b: 0.92, a: 0.52 },
-        bodyShade: null,
-        belly: null,
-        legs: { r: 0.99, g: 0.96, b: 0.92, a: 0.52 },
-        paws: { r: 0.99, g: 0.96, b: 0.92, a: 0.65 },
-        pawPads: null,
-        earOuter: { r: 0.96, g: 0.90, b: 0.84, a: 0.58 },
-        earInner: { r: 0.94, g: 0.78, b: 0.74, a: 0.45 },
-        tail: { r: 0.92, g: 0.86, b: 0.78, a: 0.36 },
-        tailTip: null,
-        outline: { r: 0.64, g: 0.39, b: 0.22, a: 0.85 },
-        crease: { r: 0.64, g: 0.39, b: 0.22, a: 0.45 },
-        whiskers: { r: 0.64, g: 0.39, b: 0.22, a: 0.32 },
-        nose: { r: 0.86, g: 0.52, b: 0.55, a: 0.55 },
-        mouth: { r: 0.64, g: 0.39, b: 0.22, a: 0.45 }
-      }
-    };
-
-    const st = createDefaultState();
-    st.time = 0;
-    st.tailPhase = 0.8;
-    const seatX = SEAT_ANCHOR.x;
-    const seatY = SEAT_ANCHOR.y;
-    const bd = getBuild(guideSkin);
-    const headCenter = { x: seatX, y: 126 + bd.headLift };
-
-    ctx.save();
-    ctx.scale(2, 2);
-
-    // 1. Faint keyboard & mouse desk reference at bottom
-    ctx.save();
-    ctx.globalAlpha = 0.22;
-    drawMouse(ctx, st, 'classicMilk');
-    drawKeyboard(ctx, st, 'classicMilk', 'neonChartreuse');
-    ctx.restore();
-
-    // 2. Faint tail guide
-    ctx.save();
-    drawTail(ctx, seatX, seatY, st, guideSkin);
-    ctx.restore();
-
-    // 3. Ears + unified silhouette outline
-    ctx.save();
-    ctx.translate(headCenter.x, headCenter.y);
-    if (baseShape.headScale !== 1) ctx.scale(baseShape.headScale, baseShape.headScale);
-    drawEar3D(ctx, true, 0, 0, 0, 0, guideSkin);
-    drawEar3D(ctx, false, 0, 0, 0, 0, guideSkin);
-    ctx.restore();
-
-    drawUnifiedSilhouette(ctx, seatX, seatY, headCenter, 0, st, guideSkin);
-    drawFrontPaws(ctx, seatX, seatY, 0, st, guideSkin);
-
-    // 4. Center symmetry axis + eye ovals + nose + neck pivot guide
-    const hs = baseShape.headScale || 1;
-    ctx.save();
-    ctx.setLineDash([3, 3]);
-    ctx.strokeStyle = 'rgba(164, 100, 56, 0.32)';
-    ctx.lineWidth = 0.8;
-    ctx.beginPath();
-    ctx.moveTo(seatX, 58);
-    ctx.lineTo(seatX, 236);
-    ctx.stroke();
-
-    // Neck head/body split line (y = 158)
-    const neckY = headCenter.y + 32 * hs;
-    ctx.strokeStyle = 'rgba(214, 108, 44, 0.55)';
-    ctx.lineWidth = 0.9;
-    ctx.beginPath();
-    ctx.moveTo(seatX - 64, neckY);
-    ctx.lineTo(seatX + 64, neckY);
-    ctx.stroke();
-
-    // Eye position guide ovals
-    ctx.setLineDash([2.5, 2]);
-    ctx.strokeStyle = 'rgba(214, 108, 44, 0.72)';
-    ctx.lineWidth = 1.0;
-    for (const sign of [-1, 1]) {
-      const ex = headCenter.x + sign * 17.2 * hs;
-      const ey = headCenter.y - 2.0 * hs;
-      ctx.beginPath();
-      ctx.ellipse(ex, ey, 8.2 * hs, 8.8 * hs, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // Tiny nose marker
-    ctx.setLineDash([]);
-    ctx.fillStyle = 'rgba(220, 120, 128, 0.65)';
-    ctx.beginPath();
-    ctx.arc(headCenter.x, headCenter.y + 8 * hs, 2.2 * hs, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Clean small guide labels
-    ctx.font = '600 7.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillStyle = 'rgba(130, 82, 48, 0.78)';
-    ctx.textAlign = 'center';
-    const _tr = window.t || ((s) => s);
-    ctx.fillText(_tr('KuroCat 手绘参考底图 (720×640) · 新建图层绘制，导出前隐藏本参考层'), 180, 18);
-
-    ctx.font = '500 6.8px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = 'rgba(164, 100, 56, 0.72)';
-    ctx.fillText(_tr('← 头部/躯干分界'), seatX + 67, neckY + 2.5);
-    ctx.fillText(_tr('动态尾巴区(可留空)'), seatX + 62, seatY - 38);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(120, 110, 102, 0.68)';
-    ctx.fillText(_tr('键盘与打字爪区（猫身画在此线上方）'), 194, 306);
-    ctx.restore();
-
-    ctx.restore();
-    return off.toDataURL('image/png');
-  }
-
   // Render clean 360x320 idle preview PNG (base64 without data: prefix) for embedding in .kurocat
   function renderPreviewBase64(resolvedSkin, kbTheme, eyeTheme) {
     const off = document.createElement('canvas');
@@ -9021,13 +8973,12 @@
     mapPointToCanvas,
     mapCanvasToSpace,
     mapCanvasToTail,
-    preloadDecorations,
+    preloadDecorations, getDecorationImage, cachePortrait,
     preloadPartTextures,
     preloadSpecialAssets,
     getDecorationTransform,
     getDecorationOverlayGeometry,
     renderPreviewBase64,
-    generateHandDrawTemplateDataUrl,
     registerKeyboardTheme,
     getKeyboardThemeColors,
     drawKeyboardCardPreview

@@ -2598,7 +2598,13 @@
     return '<label class="ctx-color-chip"><span>' + label + '</span><input type="color" data-ctx-pal="' + palKey + '" value="' + hex + '" /></label>';
   }
 
-  function sliderRow(label, key, min, max, step, val, unit) {
+  function sliderRow(label, key, unit) {
+    const val = getSkin().shape[key];
+    if (getSkin().hasPhotoHead && key.startsWith('ear')) return '';
+    const [lo, hi] = Spec.SHAPE_RANGES[key];
+    const min = Math.min(lo, val);
+    const max = Math.max(hi, val);
+    const step = unit === 'px' ? 1 : .01;
     const disp = (unit === 'px' ? Math.round(val) : Number(val).toFixed(2)) + unit;
     return '<label class="ctx-slider-row">' +
       '<span class="ctx-label">' + label + '</span>' +
@@ -2642,11 +2648,12 @@
     const shape = skin.shape;
     const pal = skin.palette;
 
-    if (mountedInspectorKey === partId && inspectorEl.childElementCount > 0) {
+    const inspectorKey = partId + (skin.hasPhotoHead ? ':photo' : '');
+    if (mountedInspectorKey === inspectorKey && inspectorEl.childElementCount > 0) {
       syncInspectorValues(skin);
       return;
     }
-    mountedInspectorKey = partId;
+    mountedInspectorKey = inspectorKey;
 
     let colorsHtml = '';
     let slidersHtml = '';
@@ -2656,61 +2663,61 @@
         colorChip('手臂底毛', 'legs', colorToHex(pal.legs, '#1A1A1E')) +
         colorChip('小爪底色', 'paws', colorToHex(pal.paws, '#FFFFFF'));
       slidersHtml =
-        sliderRow('双手间距', 'armSpacing', 0.55, 1.60, 0.02, shape.armSpacing || 1.0, '×') +
-        sliderRow('根部高低', 'armRootY', -18, 18, 1, shape.armRootY || 0, 'px') +
-        sliderRow('手臂长短', 'armLength', 0.65, 1.45, 0.02, shape.armLength || 1.0, '×') +
-        sliderRow('双爪错落', 'pawStagger', 0, 1, 0.05, shape.pawStagger != null ? shape.pawStagger : 1.0, '');
+        sliderRow('双手间距', 'armSpacing', '×') +
+        sliderRow('根部高低', 'armRootY', 'px') +
+        sliderRow('手臂长短', 'armLength', '×') +
+        sliderRow('双爪错落', 'pawStagger', '');
     } else if (partId === 'hindLeg') {
       colorsHtml =
         colorChip('后腿底毛', 'hindLeg', colorToHex(pal.hindLeg || pal.legs, '#1A1A1E')) +
         colorChip('后爪底色', 'hindPaw', colorToHex(pal.hindPaw || pal.paws, '#FFFFFF'));
       slidersHtml =
-        sliderRow('根部左右', 'hindLegRootX', -16, 16, 1, shape.hindLegRootX || 0, 'px') +
-        sliderRow('根部高低', 'hindLegRootY', -14, 14, 1, shape.hindLegRootY || 0, 'px') +
-        sliderRow('后腿粗细', 'hindLegWidth', 0.70, 1.45, 0.02, shape.hindLegWidth || 1.0, '×') +
-        sliderRow('伸出长度', 'hindLegReach', 0.75, 1.35, 0.02, shape.hindLegReach || 1.0, '×');
+        sliderRow('根部左右', 'hindLegRootX', 'px') +
+        sliderRow('根部高低', 'hindLegRootY', 'px') +
+        sliderRow('后腿粗细', 'hindLegWidth', '×') +
+        sliderRow('伸出长度', 'hindLegReach', '×');
     } else if (partId === 'hindPaws') {
       colorsHtml =
         colorChip('坐姿后爪底', 'hindPaw', colorToHex(pal.hindPaw || pal.paws, '#FFFFFF')) +
         colorChip('躯干底毛', 'body', colorToHex(pal.body, '#1A1A1E'));
       slidersHtml =
-        sliderRow('双爪错落', 'pawStagger', 0, 1, 0.05, shape.pawStagger != null ? shape.pawStagger : 1.0, '') +
-        sliderRow('身体胖瘦', 'bodyWidth', 0.85, 1.35, 0.02, shape.bodyWidth || 1.0, '×');
+        sliderRow('双爪错落', 'pawStagger', '') +
+        sliderRow('身体胖瘦', 'bodyWidth', '×');
     } else if (partId === 'head') {
       colorsHtml =
         colorChip('头部底色', 'headBody', colorToHex(pal.headBody || pal.body, '#1A1A1E')) +
         colorChip('胡须', 'whiskers', colorToHex(pal.whiskers, '#DCDCDC'));
       slidersHtml =
-        sliderRow('头部大小', 'headScale', 0.90, 1.15, 0.01, shape.headScale || 1.0, '×') +
-        sliderRow('腮帮圆润', 'cheekFullness', 0.85, 1.25, 0.01, shape.cheekFullness || 1.0, '×');
+        sliderRow('头部大小', 'headScale', '×') +
+        sliderRow('腮帮圆润', 'cheekFullness', '×');
     } else if (partId === 'eyes') {
       colorsHtml =
         colorChip('左眼底色', 'irisLeft', colorToHex(pal.irisLeft || pal.iris, '#D2E83A')) +
         colorChip('右眼底色', 'irisRight', colorToHex(pal.irisRight || pal.iris, '#D2E83A')) +
         colorChip('默认瞳孔', 'pupil', colorToHex(pal.pupil || pal.pupilLeft, '#141416'));
       slidersHtml =
-        sliderRow('头部大小', 'headScale', 0.90, 1.15, 0.01, shape.headScale || 1.0, '×');
+        sliderRow('头部大小', 'headScale', '×');
     } else if (partId === 'ears') {
       colorsHtml =
         colorChip('外耳底色', 'earOuter', colorToHex(pal.earOuter, '#1A1A1E'));
       slidersHtml =
-        sliderRow('耳朵大小', 'earSize', 0.80, 1.25, 0.02, shape.earSize || 1.0, '×') +
-        sliderRow('双耳间距', 'earSpacing', 0.65, 1.35, 0.02, shape.earSpacing || 1.0, '×') +
-        sliderRow('耳根宽度', 'earBaseWidth', 0.65, 1.40, 0.02, shape.earBaseWidth || 1.0, '×') +
-        sliderRow('耳尖锐度', 'earPointiness', 0.50, 1.50, 0.02, shape.earPointiness || 1.0, '×');
+        sliderRow('耳朵大小', 'earSize', '×') +
+        sliderRow('双耳间距', 'earSpacing', '×') +
+        sliderRow('耳根宽度', 'earBaseWidth', '×') +
+        sliderRow('耳尖锐度', 'earPointiness', '×');
     } else if (partId === 'body') {
       colorsHtml =
         colorChip('躯干底色', 'body', colorToHex(pal.body, '#1A1A1E'));
       slidersHtml =
-        sliderRow('身体胖瘦', 'bodyWidth', 0.85, 1.35, 0.02, shape.bodyWidth || 1.0, '×') +
-        sliderRow('脖子粗细', 'neckWidth', 0.65, 1.40, 0.02, shape.neckWidth || 1.0, '×');
+        sliderRow('身体胖瘦', 'bodyWidth', '×') +
+        sliderRow('脖子粗细', 'neckWidth', '×');
     } else if (partId === 'tail') {
       colorsHtml =
         colorChip('尾巴底色', 'tail', colorToHex(pal.tail, '#1A1A1E'));
       slidersHtml =
-        sliderRow('尾巴长度', 'tailLength', 0.70, 1.30, 0.02, shape.tailLength || 1.0, '×') +
-        sliderRow('尾巴粗细', 'tailThickness', 0.70, 1.50, 0.02, shape.tailThickness || 1.0, '×') +
-        sliderRow('尾根高低', 'tailRootY', -14, 14, 1, shape.tailRootY || 0, 'px');
+        sliderRow('尾巴长度', 'tailLength', '×') +
+        sliderRow('尾巴粗细', 'tailThickness', '×') +
+        sliderRow('尾根高低', 'tailRootY', 'px');
     }
 
     const GRAD_PART_KEYS = {
@@ -2886,7 +2893,7 @@
         const unit = this.dataset.unit || '';
         const valSpan = this.parentElement.querySelector('.ctx-val');
         if (valSpan) valSpan.textContent = (unit === 'px' ? Math.round(val) : val.toFixed(2)) + unit;
-        notifyChange(false);
+        notifyChange(false, true);
       });
       sInputs[i].addEventListener('change', () => notifyChange(true));
     }
@@ -4370,7 +4377,7 @@
     if (btnStartPhoto) {
       btnStartPhoto.addEventListener('click', () => {
         enterExplodedMode(false);
-        openDrawer('more', 'photo');
+        openDrawer('photo');
       });
     }
 
@@ -4550,6 +4557,7 @@
     const templatesDrawer = document.getElementById('drawer-templates');
     const decoDrawer = document.getElementById('drawer-accessories');
     const moreDrawer = document.getElementById('drawer-more');
+    document.getElementById('drawer-photo').hidden = name !== 'photo';
     const helpPopover = document.getElementById('help-popover');
     if (helpPopover) helpPopover.hidden = true;
     const creditPopover = document.getElementById('credit-popover');
@@ -4586,7 +4594,8 @@
 
     if (btnTemplates) btnTemplates.addEventListener('click', () => openDrawer(openDrawerName === 'templates' ? null : 'templates'));
     if (btnDeco) btnDeco.addEventListener('click', () => openDrawer(openDrawerName === 'accessories' ? null : 'accessories'));
-    if (btnMore) btnMore.addEventListener('click', () => openDrawer(openDrawerName === 'more' ? null : 'more', 'photo'));
+    document.getElementById('btn-part-photo').addEventListener('click', () => openDrawer('photo'));
+    if (btnMore) btnMore.addEventListener('click', () => openDrawer(openDrawerName === 'more' ? null : 'more', 'palette'));
     if (backdrop) backdrop.addEventListener('click', closeDrawers);
     for (let i = 0; i < closeBtns.length; i++) closeBtns[i].addEventListener('click', closeDrawers);
 

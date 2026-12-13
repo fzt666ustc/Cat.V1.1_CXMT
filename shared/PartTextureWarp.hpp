@@ -199,7 +199,7 @@ inline void rasterizeQuadTri(uint8_t* dst, int dstW, int dstH, int dstStrideByte
               const uint8_t* srcRGBA, int srcW, int srcH,
               Vec2 p0, float u0, float v0,
               Vec2 p1, float u1, float v1,
-              Vec2 p2, float u2, float v2) {
+              Vec2 p2, float u2, float v2, bool featherRoot = false) {
   float area = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
   if (std::fabs(area) < 1e-4f) return;
   if (area < 0.0f) {
@@ -226,6 +226,11 @@ inline void rasterizeQuadTri(uint8_t* dst, int dstW, int dstH, int dstStrideByte
       float v = std::clamp(w0 * v0 + w1 * v1 + w2 * v2, 0.0f, 1.0f);
       float r, g, b, a;
       if (samplePremulRGBA(srcRGBA, srcW, srcH, u, v, r, g, b, a)) {
+        if (featherRoot) {
+          const float t = std::clamp((u-.07f)/.23f,0.f,1.f);
+          const float opacity = t*t*(3.f-2.f*t);
+          r*=opacity; g*=opacity; b*=opacity; a*=opacity;
+        }
         writePixel(row + px * 4, r, g, b, a, bgraOrder);
       }
     }
@@ -242,7 +247,7 @@ inline StripMeshResult rasterizeStripMeshPixels(const uint8_t* srcRGBA, int srcW
                         const StripSample* samples, int sampleCount,
                         UVBox uvBox, float scale2x,
                         std::vector<uint8_t>& dstBuffer, bool bgraOrder,
-                        bool vertical = false) {
+                        bool vertical = false, bool featherRoot = false) {
   StripMeshResult res;
   if (!srcRGBA || srcW <= 0 || srcH <= 0 || !samples || sampleCount < 2) return res;
 
@@ -285,9 +290,9 @@ inline StripMeshResult rasterizeStripMeshPixels(const uint8_t* srcRGBA, int srcW
               r0, 1.0f, t0, r1, 1.0f, t1, l1, 0.0f, t1);
     } else {
       rasterizeQuadTri(dstBuffer.data(), bmpW, bmpH, stride, bgraOrder, srcRGBA, srcW, srcH,
-              l0, t0, 1.0f, r0, t0, 0.0f, l1, t1, 1.0f);
+              l0, t0, 1.0f, r0, t0, 0.0f, l1, t1, 1.0f, featherRoot);
       rasterizeQuadTri(dstBuffer.data(), bmpW, bmpH, stride, bgraOrder, srcRGBA, srcW, srcH,
-              r0, t0, 0.0f, r1, t1, 0.0f, l1, t1, 1.0f);
+              r0, t0, 0.0f, r1, t1, 0.0f, l1, t1, 1.0f, featherRoot);
     }
   }
 

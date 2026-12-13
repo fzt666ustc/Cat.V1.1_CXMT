@@ -10,6 +10,7 @@
 #include "KeyMap.hpp"
 #include "InputEngine.hpp"
 #include "WindowsShortcutLogic.hpp"
+#include "SecretPose.hpp"
 
 enum class CatCoatTheme : int {
   ClassicBlack = 0,
@@ -44,6 +45,8 @@ struct CatSettings {
   static constexpr size_t maxPetNameLength = 16;
   std::wstring petName{defaultPetName};
   KeyboardPrivacy keyboardPrivacy = KeyboardPrivacy::Off;
+  int interactionMode = 0;
+  bool secretMoments = true;
   bool dailyGreetingEnabled = true;
   bool hourlyAnnouncement = true;
   UINT hideHotkeyVirtualKey = VK_OEM_3;
@@ -149,6 +152,9 @@ struct CatSettings {
       return defVal;
     };
     keyboardPrivacy = static_cast<KeyboardPrivacy>(std::clamp((int)readDword(L"KeyboardPrivacy", 0), 0, 2));
+    const DWORD mode = readDword(L"InteractionMode", 0);
+    interactionMode = mode <= 2 ? static_cast<int>(mode) : 0;
+    secretMoments = readDword(L"SecretMoments", 1) != 0;
     dailyGreetingEnabled = readDword(L"DailyGreeting", 1) != 0;
     hourlyAnnouncement = readDword(L"HourlyAnnouncement", 1) != 0;
     hideHotkeyVirtualKey = readDword(L"HideHotkeyKey", VK_OEM_3);
@@ -274,6 +280,8 @@ struct CatSettings {
       if (RegSetValueExW(hKey, name, 0, REG_DWORD, (const BYTE*)&val, sizeof(val)) != ERROR_SUCCESS) ok = false;
     };
     writeDword(L"KeyboardPrivacy", static_cast<DWORD>(keyboardPrivacy));
+    writeDword(L"InteractionMode", static_cast<DWORD>(interactionMode));
+    writeDword(L"SecretMoments", secretMoments ? 1 : 0);
     writeDword(L"DailyGreeting", dailyGreetingEnabled ? 1 : 0);
     writeDword(L"HourlyAnnouncement", hourlyAnnouncement ? 1 : 0);
     writeDword(L"HideHotkeyKey", hideHotkeyVirtualKey);
@@ -442,6 +450,7 @@ struct PurrSparkle {
 
 class CatPhysics {
 public:
+  SecretPose secret{};
   static constexpr float CanvasWidth  = 360.0f;
   static constexpr float CanvasHeight = 320.0f;
   static constexpr Pt SeatAnchor      = { 184.0f, 226.0f };
@@ -546,6 +555,8 @@ public:
   float time = 0.0f;
   float tailPhase = 0.0f;
 
+  double headTravel = 0;
+  double interactionScrollTime() const { return lastScrollTime_; }
   float petHeadIntensity = 0.0f;
   float petBodyIntensity = 0.0f;
   int totalPetSessions = 0;
@@ -607,11 +618,15 @@ public:
   float effectiveEyeClosure() const {
     float petClose = isMeetingOvertime ? 0.0f : std::max(petHeadIntensity, petBodyIntensity * 0.62f);
     float sleepClose = std::max(sleepiness * 0.92f, yawnAmount * 0.96f);
-    return std::min(1.0f, std::max(blinkProgress_, std::max(petClose, sleepClose)));
+    const float natural = std::min(1.0f, std::max(blinkProgress_, std::max(petClose, sleepClose)));
+    return secret.id < 0 ? natural : std::max(natural, secret.closure * secret.gain);
   }
 
   float blinkProgress() const { return blinkProgress_; }
-  float breathingOffset() const { return std::sin(time * 2.1f) * 1.6f; }
+  float breathingOffset() const {
+    const float breath = std::sin(time * 2.1f) * 1.6f;
+    return secret.id < 0 ? breath : breath + secret.breath * secret.gain;
+  }
   bool isHappyClosedEyes() const { return !isMeetingOvertime && petHeadIntensity > 0.45f; }
   bool isBlissfulSquint() const { return !isMeetingOvertime && petBodyIntensity > 0.35f && !isHappyClosedEyes(); }
 
@@ -940,6 +955,7 @@ public:
 
     float energy = std::min(delta / 26.0f, 0.35f);
     if (isHead) {
+      if (settings.interactionMode) headTravel += delta;
       petHeadIntensity = std::min(1.0f, petHeadIntensity + energy + 0.08f);
       petBodyIntensity = std::max(petBodyIntensity, petHeadIntensity * 0.6f);
     } else {

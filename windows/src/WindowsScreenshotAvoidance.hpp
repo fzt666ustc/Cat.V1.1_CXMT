@@ -7,6 +7,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <dwmapi.h>
 #else
 using UINT = unsigned int;
 using DWORD = std::uint32_t;
@@ -154,7 +155,7 @@ public:
 
   static constexpr double kRestoreDelay = 0.08;
   static constexpr double kConfirmKeyDelay = 0.12;
-  static constexpr double kInstantFullScreenDelay = 0.18;
+  static constexpr double kInstantFullScreenDelay = 0.45;
   static constexpr double kMouseUpRestoreDelay = 0.22;
   static constexpr double kRightClickCancelDelay = 0.10;
   static constexpr double kMaxHideWithoutOverlay = 6.0;
@@ -220,36 +221,19 @@ public:
       return reset() ? Action::RestoreNow : Action::None;
     }
 
-    if (avoiding_ && clipSeq != baselineClipSeq_) {
-      scheduleRestore(now + kRestoreDelay);
-      if (hasRestoreAt_ && now >= restoreAt_) {
-        reset();
-        return Action::RestoreNow;
-      }
-      return Action::None;
-    }
-
+    // The snipper can change clipboard contents or lose mouse capture while
+    // its selection is still active. Never reveal the pet during that time.
     if (overlayActive) {
+      const bool hide = !avoiding_;
+      if (hide) triggerFromShortcut(now, clipSeq);
       sawOverlay_ = true;
-      if (!avoiding_) {
-        avoiding_ = true;
-        startedAt_ = now;
-        baselineClipSeq_ = clipSeq;
-        hasRestoreAt_ = false;
-        return Action::HideNow;
-      }
-      if (hasRestoreAt_ && now >= restoreAt_) {
-        reset();
-        return Action::RestoreNow;
-      }
-      return Action::None;
+      hasRestoreAt_ = false;
+      return hide ? Action::HideNow : Action::None;
     }
-
     if (!avoiding_) return Action::None;
-
-    if (sawOverlay_ && !hasRestoreAt_) {
+    if (sawOverlay_ || clipSeq != baselineClipSeq_) {
       scheduleRestore(now + kRestoreDelay);
-    } else if ((now - startedAt_) >= kMaxHideWithoutOverlay) {
+    } else if (now - startedAt_ >= kMaxHideWithoutOverlay) {
       reset();
       return Action::RestoreNow;
     }
@@ -282,11 +266,10 @@ private:
 inline bool applyWindowCaptureExclusion(HWND hwnd, bool exclude) {
   if (!hwnd || !IsWindow(hwnd)) return false;
   const DWORD affinity = exclude ? kWdaExcludeFromCapture : kWdaNone;
-  if (SetWindowDisplayAffinity(hwnd, affinity) != FALSE) return true;
-  if (exclude) {
-    SetWindowDisplayAffinity(hwnd, kWdaNone);
-  }
-  return false;
+  // Do not clear a working exclusion on a transient DWM failure.
+  if (!SetWindowDisplayAffinity(hwnd, affinity)) return false;
+  DWORD current = 0;
+  return GetWindowDisplayAffinity(hwnd, &current) && current == affinity;
 }
 
 inline bool equalsIgnoreCaseW(const wchar_t* a, const wchar_t* b) {
@@ -372,6 +355,10 @@ inline bool isScreenshotOverlayVisible(DWORD selfPid) {
 
     wchar_t cls[128] = {};
     GetClassNameW(hwnd, cls, ARRAYSIZE(cls));
+
+    // A suspended Windows clipping host may still report WS_VISIBLE.
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return TRUE;
 
     if (containsIgnoreCaseW(cls, L"SnapshotWnd") ||
       containsIgnoreCaseW(cls, L"ScreenShot") ||

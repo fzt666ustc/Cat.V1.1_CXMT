@@ -835,59 +835,8 @@
    * - softColorpoint: boolean (use soft gradient mask when colorpoint face detected)
    * - includeNose, includePads, includeIris: boolean
    */
-  function detectDrawingCrop(imgSource) {
-    const w = 96, h = 96;
-    const c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    const ctx = c.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(imgSource, 0, 0, w, h);
-    const pix = ctx.getImageData(0, 0, w, h).data;
-
-    let transCount = 0;
-    for (let i = 3; i < pix.length; i += 4) if (pix[i] < 128) transCount++;
-    const hasAlpha = transCount > w * h * 0.04;
-
-    let bgLab = null;
-    if (!hasAlpha) {
-      const corners = [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]];
-      let sr = 0, sg = 0, sb = 0;
-      for (const [cx, cy] of corners) {
-        const idx = (cy * w + cx) * 4;
-        sr += pix[idx]; sg += pix[idx + 1]; sb += pix[idx + 2];
-      }
-      bgLab = rgbToLab(sr / 4, sg / 4, sb / 4);
-    }
-
-    let minX = w, minY = h, maxX = -1, maxY = -1;
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const i = (y * w + x) * 4;
-        const isFg = hasAlpha
-          ? pix[i + 3] >= 128
-          : labDist(rgbToLab(pix[i], pix[i + 1], pix[i + 2]), bgLab) > 12;
-        if (isFg) {
-          if (x < minX) minX = x;
-          if (y < minY) minY = y;
-          if (x > maxX) maxX = x;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-    if (maxX - minX < 10 || maxY - minY < 10) {
-      return { x: 0.08, y: 0.06, w: 0.84, h: 0.88 };
-    }
-    const padX = (maxX - minX) * 0.10;
-    const padY = (maxY - minY) * 0.08;
-    const x0 = clamp((minX - padX) / w, 0, 0.8);
-    const y0 = clamp((minY - padY) / h, 0, 0.8);
-    const x1 = clamp((maxX + 1 + padX) / w, x0 + 0.18, 1);
-    const y1 = clamp((maxY + 1 + padY) / h, y0 + 0.18, 1);
-    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-  }
-
   function analyzeCatPhoto(imgSource, cropBox, options) {
     const opts = Object.assign({
-      sourceType: 'photo', // 'photo' | 'drawing'
       colorCount: 3,
       smoothness: 1.0,
       tone: 'balanced',
@@ -898,7 +847,6 @@
       includeIris: true,
       name: '照片生成小猫'
     }, options || {});
-    const isDrawing = opts.sourceType === 'drawing';
 
     // 1. Sample raw photo crop into 128x144 (raw) for eye/tabby detection & 72x84 (smoothed) for spatial color blocks
     const rawW = 128, rawH = 144;
@@ -915,7 +863,7 @@
 
     rawCtx.drawImage(imgSource, sx, sy, sw, sh, 0, 0, rawW, rawH);
     const rawPixels = rawCtx.getImageData(0, 0, rawW, rawH).data;
-    const ambientCast = isDrawing ? [0, 0] : estimateAmbientCast(rawPixels, rawW, rawH);
+    const ambientCast = estimateAmbientCast(rawPixels, rawW, rawH);
 
     // Also sample outer margin of the FULL image to know background colors reliably
     const fullThumb = document.createElement('canvas');
@@ -937,16 +885,16 @@
     const bgClusters = bgSamples.length ? kMeansLab(bgSamples, 3, 14) : [];
     const bgLabs = bgClusters.map((c) => c.lab);
 
-    // 2. Downsample & light edge-preserving bilateral smooth (skip blur on hand-drawn art; radius=1 preserves thin stripes/blazes)
+    // 2. Downsample & light edge-preserving bilateral smooth
     const gw = 72, gh = 84;
     const gCanvas = document.createElement('canvas');
     gCanvas.width = gw; gCanvas.height = gh;
     const gCtx = gCanvas.getContext('2d', { willReadFrequently: true });
     gCtx.drawImage(rawCanvas, 0, 0, gw, gh);
     const gRaw = gCtx.getImageData(0, 0, gw, gh).data;
-    const smoothPix = isDrawing ? gRaw : bilateralSmooth(gRaw, gw, gh, 1, 22);
+    const smoothPix = bilateralSmooth(gRaw, gw, gh, 1, 22);
 
-    // Track transparent pixels (e.g. transparent PNG hand-drawn cats)
+    // Track transparent pixels
     const N = gw * gh;
     const isTrans = new Uint8Array(N);
     let transTotal = 0;
@@ -974,7 +922,7 @@
         const nx = (x + 0.5) / gw;
         const idx = y * gw + x, i = idx * 4;
         const rawLab = rgbToLab(smoothPix[i], smoothPix[i + 1], smoothPix[i + 2]);
-        pixelLab[idx] = isDrawing ? rawLab : shiftLabCast(rawLab, ambientCast);
+        pixelLab[idx] = shiftLabCast(rawLab, ambientCast);
         inPrior[idx] = !isTrans[idx] && (insideHead(nx, ny) || insideBody(nx, ny)) ? 1 : 0;
         inFaceCore[idx] = !isTrans[idx] && (((nx - 0.50) / 0.17) ** 2 + ((ny - 0.37) / 0.09) ** 2 <= 1.0) ? 1 : 0;
         inForeheadCore[idx] = !isTrans[idx] && (((nx - 0.50) / 0.16) ** 2 + ((ny - 0.21) / 0.07) ** 2 <= 1.0) ? 1 : 0;
@@ -983,7 +931,7 @@
         onBorder[idx] = (x < 3 || x >= gw - 3 || y < 2 || y >= gh - 2) ? 1 : 0;
       }
     }
-    const useCastRgb = !isDrawing && opts.tone !== 'faithful' && (ambientCast[0] !== 0 || ambientCast[1] !== 0);
+    const useCastRgb = opts.tone !== 'faithful' && (ambientCast[0] !== 0 || ambientCast[1] !== 0);
     const corrRgb = (idx) => {
       if (useCastRgb) return labToRgb(pixelLab[idx]);
       const i = idx * 4;
@@ -1023,11 +971,11 @@
         if (isTrans[idx]) { flooded[idx] = 1; continue; }
         if (hasAlpha) continue;
         const outerTop = y < 2;
-        const sideSeed = !inPrior[idx] && (x < 3 || x >= gw - 3) && y < (isDrawing ? gh * 0.92 : gh * 0.60);
+        const sideSeed = !inPrior[idx] && (x < 3 || x >= gw - 3) && y < gh * 0.60;
         if ((outerTop || sideSeed) && !inCoreCell[idx]) { flooded[idx] = 1; fq[ft++] = idx; }
       }
     }
-    const floodStepTol = isDrawing ? 14 : 10;
+    const floodStepTol = 10;
     while (fh < ft) {
       const c = fq[fh++], cx = c % gw, cy = (c - cx) / gw;
       const nbs = [cx > 0 ? c - 1 : -1, cx + 1 < gw ? c + 1 : -1, cy > 0 ? c - gw : -1, cy + 1 < gh ? c + gw : -1];
@@ -1108,15 +1056,13 @@
 
     // 4. Quantize foreground fur into K distinct perceptual coat colors using over-clustering + agglomerative merge
     const targetK = clamp(Math.round(opts.colorCount || 3), 2, 5);
-    const mergeTol = isDrawing
-      ? (targetK <= 2 ? 15 : 10)
-      : (targetK <= 2 ? 18 : targetK === 3 ? 14 : 11);
-    const distFn = isDrawing ? labDist : coatLabDist;
-    const rawClusters = kMeansLab(furSamples, targetK, mergeTol, !isDrawing, {
+    const mergeTol = (targetK <= 2 ? 18 : targetK === 3 ? 14 : 11);
+    const distFn = coatLabDist;
+    const rawClusters = kMeansLab(furSamples, targetK, mergeTol, true, {
       targetCount: targetK,
       overClusterK: Math.min(9, targetK + 4)
     });
-    let coatClusters = rawClusters.filter((c) => c.ratio >= (isDrawing ? 0.025 : 0.022));
+    let coatClusters = rawClusters.filter((c) => c.ratio >= 0.022);
     if (coatClusters.length > 1 && !hasAlpha) {
       // Drop peripheral background leak or 1px AA silhouette-rim clusters absent from core & forehead
       const coreHits = new Float64Array(coatClusters.length), faceHits = new Float64Array(coatClusters.length), rimHits = new Float64Array(coatClusters.length), allHits = new Float64Array(coatClusters.length);
@@ -1170,8 +1116,8 @@
     }
 
     // Representative colour of a coat cluster = upper-middle [45%..88%] luminance band for real photos
-    // (removes shadow darkening without picking blown-out specular highlights; skip dark achromatic coats & drawings)
-    if (!isDrawing) {
+    // (removes shadow darkening without picking blown-out specular highlights; skip dark achromatic coats)
+    {
       for (let c = 0; c < coatClusters.length; c++) {
         if (coatClusters[c].chroma <= 14 && coatClusters[c].lab[0] < 48) continue;
         const ls = [];
@@ -1233,7 +1179,7 @@
     for (let c = 1; c < countsAll.length; c++) if (countsAll[c] > countsAll[baseIdx]) baseIdx = c;
 
     // 6. Inspect Anatomical Zones (ears, muzzle, chest, arms, paws, tabby texture, eyes, nose)
-    const activeCast = isDrawing ? [0, 0] : ambientCast;
+    const activeCast = ambientCast;
     const leftEarInfo = sampleEarZone(rawPixels, rawW, rawH, 0.19, 0.05, 0.39, 0.21, bgLabsAll, activeCast);
     const rightEarInfo = sampleEarZone(rawPixels, rawW, rawH, 0.61, 0.05, 0.81, 0.21, bgLabsAll, activeCast);
     const muzzleInfo = avgBoxRgb(rawPixels, rawW, rawH, 0.39, 0.36, 0.61, 0.49, bgLabsAll, pixelFg, gw, gh, activeCast);
@@ -1279,7 +1225,7 @@
 
     // Check if this photo is a true colorpoint (Siamese): light creamy body & forehead + dark muzzle & ears
     // (Requires bright base & forehead so black tuxedo cats with a white chest NEVER trigger colorpoint!)
-    const isColorpoint = !isDrawing && opts.softColorpoint &&
+    const isColorpoint = opts.softColorpoint &&
       (baseCl.lab[0] > 54 || flankLight > 55) &&
       (foreheadInfo.lab[0] > 50 || flankLight > 55) &&
       (chestInfo.lab[0] - muzzleInfo.lab[0]) > 18 &&
@@ -1469,12 +1415,12 @@
     }
 
     // 8. Optional Tabby Stripes (band-pass forehead oscillation check; works on tabby-and-white too)
-    const tabbyCheck = (isDrawing || isColorpoint)
+    const tabbyCheck = isColorpoint
       ? { isTabby: false, stripeRgb: null, meanLum: 50, oscRatio: 0 }
       : detectForeheadTabby(rawPixels, rawW, rawH, bgLabsAll, pixelFg, gw, gh, activeCast);
     const baseColObj = global.KuroSpec.parseHexColor(palette.body);
     const baseLuminance = baseColObj ? global.KuroSpec.luminance(baseColObj) : 0.5;
-    const autoTabby = !isDrawing && !isColorpoint && tabbyCheck.isTabby;
+    const autoTabby = !isColorpoint && tabbyCheck.isTabby;
     const shouldAddTabby = opts.addTabby === 'on' || (opts.addTabby === 'auto' && autoTabby);
 
     if (shouldAddTabby) {
@@ -1564,7 +1510,7 @@
     const rawSpec = {
       formatVersion: 1,
       name: opts.name || '照片生成小猫',
-      author: 'KuroCat 皮肤工坊',
+      author: 'Cat',
       palette,
       shape,
       headSurface: 'dome',
@@ -1574,8 +1520,6 @@
 
     const modeLabel = isColorpoint
       ? '柔焦重点色提取'
-      : isDrawing
-        ? `手绘色块提取 (${adjustedClusters.length} 色 · ${regions.length} 分区)`
         : `真实色块拟合 (${adjustedClusters.length} 色 · ${regions.length} 分区)`;
 
     const swatches = adjustedClusters.map((c, idx) => ({
@@ -1589,8 +1533,6 @@
       modeLabel,
       reason: isColorpoint
         ? '检测到奶白身躯与深色重点面罩，已采用柔焦渐变面罩（取消勾选「重点色柔焦」可切换纯色块拟合）'
-        : isDrawing
-          ? `已按手绘/板绘模式保留原图清晰色块，提取 ${adjustedClusters.length} 种颜色并生成 ${regions.length} 个可编辑贝塞尔分区`
           : `从照片中直接提取了 ${adjustedClusters.length} 种毛色，并按实际像素位置拟合出 ${regions.length} 个可二次拖动编辑的贝塞尔色块分区${shouldAddTabby ? ' + 虎斑条纹' : ''}`,
       swatches,
       segDataUrl: segCanvas.toDataURL('image/png'),
@@ -1613,375 +1555,6 @@
           base: Math.round(baseCl.lab[0]), earDiff: Math.round(labDist(leftEarInfo.lab, rightEarInfo.lab))
         }
       }
-    };
-  }
-
-  // Edge flood-fill solid/paper background remover for opaque hand-drawn illustrations
-  function stripDrawingPaperBackground(imgData, tol) {
-    const { data, width, height } = imgData;
-    const totalBorder = (width + height) * 2;
-    let opaqueBorder = 0;
-    const borderSamples = [];
-    const samplePx = (x, y) => {
-      const idx = (y * width + x) * 4;
-      if (data[idx + 3] > 240) {
-        opaqueBorder++;
-        borderSamples.push([data[idx], data[idx + 1], data[idx + 2]]);
-      }
-    };
-    for (let x = 0; x < width; x++) { samplePx(x, 0); samplePx(x, height - 1); }
-    for (let y = 1; y < height - 1; y++) { samplePx(0, y); samplePx(width - 1, y); }
-    // Already transparent PNG -> preserve artist's original alpha!
-    if (opaqueBorder < totalBorder * 0.80 || borderSamples.length === 0) return false;
-
-    borderSamples.sort((a, b) => (a[0] + a[1] + a[2]) - (b[0] + b[1] + b[2]));
-    const bg = borderSamples[Math.floor(borderSamples.length * 0.5)];
-    const t = tol || 38;
-    const t2 = t * t * 3;
-    const soft2 = (t + 18) * (t + 18) * 3;
-    const visited = new Uint8Array(width * height);
-    const queue = new Int32Array(width * height);
-    let head = 0, tail = 0;
-
-    const tryPush = (x, y) => {
-      const p = y * width + x;
-      if (visited[p]) return;
-      const i = p * 4;
-      const dr = data[i] - bg[0], dg = data[i + 1] - bg[1], db = data[i + 2] - bg[2];
-      if (data[i + 3] < 20 || (dr * dr + dg * dg + db * db) <= t2) {
-        visited[p] = 1;
-        queue[tail++] = p;
-      }
-    };
-    for (let x = 0; x < width; x++) { tryPush(x, 0); tryPush(x, height - 1); }
-    for (let y = 1; y < height - 1; y++) { tryPush(0, y); tryPush(width - 1, y); }
-
-    while (head < tail) {
-      const p = queue[head++];
-      data[p * 4 + 3] = 0;
-      const x = p % width;
-      const y = (p - x) / width;
-      if (x > 0) tryPush(x - 1, y);
-      if (x + 1 < width) tryPush(x + 1, y);
-      if (y > 0) tryPush(x, y - 1);
-      if (y + 1 < height) tryPush(x, y + 1);
-    }
-
-    // Soft 1px anti-alias feather on pixels directly touching removed background
-    for (let y = 1; y < height - 1; y++) {
-      for (let x = 1; x < width - 1; x++) {
-        const p = y * width + x;
-        if (visited[p]) continue;
-        if (visited[p - 1] || visited[p + 1] || visited[p - width] || visited[p + width]) {
-          const i = p * 4;
-          const dr = data[i] - bg[0], dg = data[i + 1] - bg[1], db = data[i + 2] - bg[2];
-          const d2 = dr * dr + dg * dg + db * db;
-          if (d2 < soft2) {
-            const k = clamp((Math.sqrt(d2 / 3) - t * 0.65) / 26, 0, 1);
-            data[i + 3] = Math.round(data[i + 3] * k);
-          }
-        }
-      }
-    }
-    return true;
-  }
-
-  function trimCanvasRegion(srcCanvas, yStart, yEnd, featherTop, featherBottom) {
-    const w = srcCanvas.width;
-    const h = Math.max(1, yEnd - yStart);
-    const slice = document.createElement('canvas');
-    slice.width = w;
-    slice.height = h;
-    const sctx = slice.getContext('2d', { willReadFrequently: true });
-    sctx.drawImage(srcCanvas, 0, yStart, w, h, 0, 0, w, h);
-    const id = sctx.getImageData(0, 0, w, h);
-    const d = id.data;
-
-    if (featherTop > 0) {
-      for (let y = 0; y < Math.min(featherTop, h); y++) {
-        const k = (y + 0.5) / featherTop;
-        for (let x = 0; x < w; x++) {
-          const idx = (y * w + x) * 4 + 3;
-          d[idx] = Math.round(d[idx] * k);
-        }
-      }
-    }
-    if (featherBottom > 0) {
-      for (let y = Math.max(0, h - featherBottom); y < h; y++) {
-        const k = (h - y - 0.5) / featherBottom;
-        for (let x = 0; x < w; x++) {
-          const idx = (y * w + x) * 4 + 3;
-          d[idx] = Math.round(d[idx] * k);
-        }
-      }
-    }
-    sctx.putImageData(id, 0, 0);
-
-    let minX = w, minY = h, maxX = -1, maxY = -1;
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        if (d[(y * w + x) * 4 + 3] > 10) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-    if (maxX < minX || maxY < minY) return null;
-
-    const pad = 2;
-    const x0 = Math.max(0, minX - pad);
-    const y0 = Math.max(0, minY - pad);
-    const cw = Math.min(w - x0, maxX - minX + 1 + pad * 2);
-    const ch = Math.min(h - y0, maxY - minY + 1 + pad * 2);
-    const out = document.createElement('canvas');
-    out.width = cw;
-    out.height = ch;
-    out.getContext('2d').drawImage(slice, x0, y0, cw, ch, 0, 0, cw, ch);
-    const png = out.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
-    return {
-      png,
-      width: cw,
-      height: ch,
-      canvasCenterX: (x0 + cw * 0.5) * 0.5,
-      canvasCenterY: (yStart + y0 + ch * 0.5) * 0.5
-    };
-  }
-
-  /**
-   * Build a 100% .kurocat v1 skin directly preserving the artist's ORIGINAL hand-drawn PNG artwork
-   * sliced cleanly into 2x anchored `face` (2.5D head) and `neck` (body) PNG layers, with matched
-   * animated paws and optional live wagging tail & dynamic blinking eye cutouts.
-   */
-  function buildOriginalDrawingSkin(imgSource, cropBox, options) {
-    const opts = Object.assign({
-      removeBg: true,
-      eyeMode: 'keep',      // 'keep' | 'live'
-      hideBase: true,
-      name: '手绘原画小猫'
-    }, options || {});
-
-    const natW = imgSource.naturalWidth || imgSource.width || 720;
-    const natH = imgSource.naturalHeight || imgSource.height || 640;
-
-    // 1. Render source image & optionally strip solid/paper background
-    const maxSrc = 1024;
-    const srcScale = Math.min(1, maxSrc / Math.max(natW, natH));
-    const sw = Math.max(16, Math.round(natW * srcScale));
-    const sh = Math.max(16, Math.round(natH * srcScale));
-    const srcCanvas = document.createElement('canvas');
-    srcCanvas.width = sw;
-    srcCanvas.height = sh;
-    const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
-    srcCtx.drawImage(imgSource, 0, 0, sw, sh);
-
-    let bgStripped = false;
-    if (opts.removeBg) {
-      const id = srcCtx.getImageData(0, 0, sw, sh);
-      bgStripped = stripDrawingPaperBackground(id, 38);
-      if (bgStripped) srcCtx.putImageData(id, 0, 0);
-    }
-
-    // 2. Detect whether the artwork was painted on our 720x640 (9:8) template
-    const isTemplateRatio = Math.abs((natW / natH) - (360 / 320)) < 0.03;
-    const work = document.createElement('canvas');
-    work.width = 720;
-    work.height = 640;
-    const wctx = work.getContext('2d', { willReadFrequently: true });
-    wctx.imageSmoothingEnabled = true;
-    wctx.imageSmoothingQuality = 'high';
-
-    let alignedToTemplate = false;
-    const srcData = srcCtx.getImageData(0, 0, sw, sh).data;
-    let minX = sw, minY = sh, maxX = -1, maxY = -1;
-    for (let y = 0; y < sh; y++) {
-      for (let x = 0; x < sw; x++) {
-        if (srcData[(y * sw + x) * 4 + 3] > 20) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-
-    if (isTemplateRatio && !opts.useCustomCrop && maxX > minX && maxY > minY) {
-      // Check if content sits inside template's cat area (not tightly cropped to 0..1 edges)
-      const relMinY = minY / sh;
-      const relMaxY = maxY / sh;
-      const relMinX = minX / sw;
-      const relMaxX = maxX / sw;
-      if (relMinY > 0.08 && relMaxY < 0.94 && relMinX > 0.08 && relMaxX < 0.94) {
-        alignedToTemplate = true;
-        wctx.drawImage(srcCanvas, 0, 0, sw, sh, 0, 0, 720, 640);
-      }
-    }
-
-    if (!alignedToTemplate) {
-      // Fit cropped cat cleanly onto KuroCat's 2x sitting silhouette box (centered x=368, y=144..468)
-      let cx0 = minX, cy0 = minY, cw = Math.max(1, maxX - minX + 1), ch = Math.max(1, maxY - minY + 1);
-      if (cropBox && opts.useCustomCrop) {
-        const isNorm = cropBox.w <= 1.01 && cropBox.h <= 1.01;
-        cx0 = Math.max(0, Math.round(isNorm ? cropBox.x * sw : cropBox.x * srcScale));
-        cy0 = Math.max(0, Math.round(isNorm ? cropBox.y * sh : cropBox.y * srcScale));
-        cw = Math.max(16, Math.round(isNorm ? cropBox.w * sw : cropBox.w * srcScale));
-        ch = Math.max(16, Math.round(isNorm ? cropBox.h * sh : cropBox.h * srcScale));
-      } else if (maxX < minX) {
-        cx0 = 0; cy0 = 0; cw = sw; ch = sh;
-      }
-      const targetMaxW = 308;
-      const targetMaxH = 330;
-      const fitScale = Math.min(targetMaxW / cw, targetMaxH / ch);
-      const dw = cw * fitScale;
-      const dh = ch * fitScale;
-      const dx = 368 - dw * 0.5;
-      const dy = 468 - dh; // bottom rests cleanly right above keyboard edge (y=234)
-      wctx.drawImage(srcCanvas, cx0, cy0, cw, ch, dx, dy, dw, dh);
-    }
-
-    // 3. Sample dominant artwork fur colors (for matching animated paws & wagging tail) + detect hand-drawn tail
-    const wData = wctx.getImageData(0, 0, 720, 640).data;
-    const furBuckets = new Map();
-    let lowerR = 0, lowerG = 0, lowerB = 0, lowerN = 0;
-    let tailDrawnPx = 0;
-    for (let y = 130; y < 500; y += 3) {
-      for (let x = 140; x < 630; x += 3) {
-        const idx = (y * 720 + x) * 4;
-        const a = wData[idx + 3];
-        if (a < 180) continue;
-        const r = wData[idx], g = wData[idx + 1], b = wData[idx + 2];
-        if (x > 468 && y > 330 && y < 485) tailDrawnPx++;
-        // Skip very dark ink outlines when sampling base coat color
-        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        if (lum > 38) {
-          const qr = (r >> 4) << 4, qg = (g >> 4) << 4, qb = (b >> 4) << 4;
-          const k = (qr << 16) | (qg << 8) | qb;
-          const bkt = furBuckets.get(k) || { r: 0, g: 0, b: 0, n: 0 };
-          bkt.r += r; bkt.g += g; bkt.b += b; bkt.n++;
-          furBuckets.set(k, bkt);
-        }
-        if (y > 380 && y < 475 && x > 280 && x < 456) {
-          lowerR += r; lowerG += g; lowerB += b; lowerN++;
-        }
-      }
-    }
-    let bestBkt = null;
-    for (const bkt of furBuckets.values()) {
-      if (!bestBkt || bkt.n > bestBkt.n) bestBkt = bkt;
-    }
-    const baseHex = bestBkt
-      ? rgbToHex(bestBkt.r / bestBkt.n, bestBkt.g / bestBkt.n, bestBkt.b / bestBkt.n)
-      : '#F5EFE6';
-    const pawHex = lowerN > 10
-      ? rgbToHex(lowerR / lowerN, lowerG / lowerN, lowerB / lowerN)
-      : baseHex;
-    const hasDrawnTail = tailDrawnPx > 45;
-
-    // 4. Optional feathered eye-window cutout so KuroCat's live blinking & gaze-tracking eyes shine through
-    if (opts.eyeMode === 'live') {
-      wctx.save();
-      wctx.globalCompositeOperation = 'destination-out';
-      for (const sign of [-1, 1]) {
-        const ex = 368 + sign * 34.4;
-        const ey = 248;
-        const rx = 17.5, ry = 18.5;
-        wctx.save();
-        wctx.translate(ex, ey);
-        wctx.scale(rx, ry);
-        const grad = wctx.createRadialGradient(0, 0, 0.65, 0, 0, 1.0);
-        grad.addColorStop(0, 'rgba(0,0,0,1)');
-        grad.addColorStop(1, 'rgba(0,0,0,0)');
-        wctx.fillStyle = grad;
-        wctx.beginPath();
-        wctx.arc(0, 0, 1.05, 0, Math.PI * 2);
-        wctx.fill();
-        wctx.restore();
-      }
-      wctx.restore();
-    }
-
-    // 5. Slice into crisp 2x `face` (head + ears) and `neck` (body) decorations
-    const splitY = 316; // y = 158 in 360x320 canvas
-    const headSlice = trimCanvasRegion(work, 0, splitY + 8, 0, 8);
-    const bodySlice = trimCanvasRegion(work, splitY - 4, 515, 4, 0);
-
-    const decorations = [];
-    if (bodySlice) {
-      decorations.push({
-        _label: '手绘躯干原图',
-        png: bodySlice.png,
-        anchor: 'neck',
-        offsetX: round2(clamp(bodySlice.canvasCenterX - 184, -120, 120)),
-        offsetY: round2(clamp(bodySlice.canvasCenterY - 162, -120, 120)),
-        scale: 1.0,
-        rotation: 0
-      });
-    }
-    if (headSlice) {
-      decorations.push({
-        _label: '手绘头部原图',
-        png: headSlice.png,
-        anchor: 'face',
-        offsetX: round2(clamp(headSlice.canvasCenterX - 184, -120, 120)),
-        offsetY: round2(clamp(headSlice.canvasCenterY - 130, -120, 120)),
-        scale: 1.0,
-        rotation: 0
-      });
-    }
-
-    const palette = {
-      body: opts.hideBase ? `${baseHex}00` : baseHex,
-      earOuter: opts.hideBase ? `${baseHex}00` : baseHex,
-      legs: baseHex,
-      paws: pawHex,
-      tail: hasDrawnTail ? `${baseHex}00` : baseHex,
-      whiskers: '#00000000',
-      crease: '#5A4A3E44'
-    };
-
-    const rawSpec = {
-      formatVersion: 1,
-      name: opts.name || '手绘原画小猫',
-      author: 'KuroCat 皮肤工坊',
-      palette,
-      partTextureOptions: opts.eyeMode === 'keep' ? { irisOpacity: 0, pupilOpacity: 0 } : undefined,
-      shape: {
-        build: 'standard',
-        bodyWidth: 1.0,
-        headScale: 1.0,
-        cheekFullness: 1.0,
-        earSize: 1.0,
-        earPointiness: 1.0,
-        tailLength: 1.0,
-        tailThickness: 1.0,
-        pawStagger: 0
-      },
-      headSurface: 'dome',
-      regions: [],
-      marks: [],
-      decorations
-    };
-
-    // Thumbnail preview for summary bar
-    const thumb = document.createElement('canvas');
-    thumb.width = 96;
-    thumb.height = 86;
-    thumb.getContext('2d').drawImage(work, 80, 70, 560, 480, 0, 0, 96, 86);
-
-    const swatches = [
-      { label: '打字爪色', hex: pawHex },
-      { label: hasDrawnTail ? '原画尾巴' : '动态尾巴', hex: baseHex }
-    ];
-
-    return {
-      spec: rawSpec,
-      modeLabel: alignedToTemplate ? '原图直用 · 模板精准对齐' : '原图直用 · 保留原画笔触',
-      reason: `已直接保留你的手绘原图（分为「头部 2.5D 跟随」与「躯干呼吸」两层高清 2× PNG），${opts.eyeMode === 'live' ? '已自动挖空眼部启用动态眨眼，' : '完整保留你画的五官与画风，'}${hasDrawnTail ? '检测到原画已自带尾巴（已隐藏默认尾巴）。' : '已自动匹配毛色生成动态摇摆尾巴与打字手。'}导出 .kurocat 即可直接拖进桌面端使用！`,
-      swatches,
-      segDataUrl: thumb.toDataURL('image/png'),
-      alignedToTemplate,
-      bgStripped
     };
   }
 
@@ -2102,7 +1675,18 @@
   }
 
   function analyzeFittedPhoto(image, guides, fullBody, options) {
-    const parts = global.KuroPhotoFit.makePhotoParts(image, guides, fullBody);
+    const portrait = options.photoRenderMode === 'photoFace';
+    const parts = global.KuroPhotoFit.makePhotoParts(image, guides, !portrait && fullBody, portrait ? options.levelAngle || 0 : 0);
+    if (portrait) {
+      return {
+        spec: {decorations:[parts.faceDeco]},
+        segDataUrl:'data:image/png;base64,'+parts.faceDeco.png,
+        project:parts.project,face:parts.face,
+        swatches:[{label:'脸部毛色',hex:parts.fur}],
+        modeLabel:'照片原貌',
+        reason:'已贴合当前身体。可以按双眼校正水平，再拖动滑块微调。'
+      };
+    }
     // The legacy vectorizer expects anatomy in canonical positions. Feed only the aligned cat.
     const result = analyzeCatPhoto(parts.vector, {x:0,y:0,w:1,h:1}, options);
     const spec = result.spec;
@@ -2121,29 +1705,7 @@
       spec.regions=spec.regions.filter(r=>!['body','leftArm','rightArm','hindLeg','tail'].includes(r.space));
       spec.marks=spec.marks.filter(r=>!['body','leftArm','rightArm','hindLeg','tail'].includes(r.space));
     }
-    if(options.photoRenderMode === 'photoFace') {
-      spec.formatVersion = 2;
-      // Follow the desktop face anchor. Preserve actual ear tips, cheeks and asymmetry in a single transparent image.
-      spec.decorations = [parts.faceDeco];
-      spec.partTextures = parts.thumbs;
-      spec.partTextureOptions = {irisOpacity:0,pupilOpacity:0,hideDefaultNose:true,hideDefaultMouth:true};
-      spec.palette = {body:'#00000000',headBody:'#00000000',earOuter:'#00000000',earInner:'#00000000',
-        whiskers:'#00000000',crease:'#00000000',legs:parts.torso,paws:parts.torso,tail:parts.torso,hindLeg:parts.torso,hindPaw:parts.torso};
-      const bodyRgb=[1,3,5].map(i=>parseInt(parts.torso.slice(i,i+2),16));
-      spec.palette.crease=rgbToHex(...shadeRgb(bodyRgb,.56))+'64';
-      if (!parts.texturedBody) {
-        const shoulder=rgbToHex(...mixRgb(bodyRgb,[20,18,17],.10));
-        const paw=rgbToHex(...mixRgb(bodyRgb,[255,250,244],.12));
-        spec.palette.paws=paw;
-        spec.partGradients={leftArm:{from:shoulder,to:paw,stop:.88},rightArm:{from:shoulder,to:paw,stop:.88}};
-      }
-      spec.regions=[];spec.marks=[];spec.shape.headScale=1;
-      result.segDataUrl=parts.face.toDataURL('image/png');
-      result.modeLabel='照片原貌';
-      result.swatches=[{label:'脸部毛色',hex:parts.fur}];
-      if(parts.texturedBody) result.swatches.push({label:'胸口毛色',hex:parts.torso},
-        {label:'左前爪',hex:parts.armColors.leftArm[3]}, {label:'右前爪',hex:parts.armColors.rightArm[3]});
-    } else if (parts.texturedBody) {
+    if (parts.texturedBody) {
       // Keep the two forelegs distinct even if the torso's dominant color is the same on both sides.
       for (const [space, colors] of Object.entries(parts.armColors)) {
         spec.regions=spec.regions.filter(r=>r.space!==space);
@@ -2154,7 +1716,7 @@
         }
       }
     }
-    if(options.photoRenderMode !== 'photoFace') fittedCoat(image,guides,options,spec,result);
+    fittedCoat(image,guides,options,spec,result);
     spec.regions = spec.regions.slice(0,64);
     result.reason = parts.texturedBody ? '已从照片分别提取头部、胸口和左右前爪。' : '已保留头部和双耳，身体按可见毛色补全。全身照可标记两肩和前爪，也可从模板库选身体。';
     return result;
@@ -2162,8 +1724,6 @@
 
   global.KuroPhotoAnalyzer = {
     analyzeCatPhoto,
-    detectDrawingCrop,
-    buildOriginalDrawingSkin,
     analyzeFittedPhoto
   };
 })(window);

@@ -88,6 +88,9 @@
     ctx.drawImage(image,0,0,w,h);
     const pix=ctx.getImageData(0,0,w,h).data, gray=new Uint8Array(w*h);
     for(let i=0;i<gray.length;i++) gray[i]=Math.round(.299*pix[4*i]+.587*pix[4*i+1]+.114*pix[4*i+2]);
+    // Empty corners from perspective correction are outside the photograph.
+    // Black padding would otherwise look like a pupil or a sharp ear edge.
+    if(global.KuroPhotoAlign?.isCorrected(image))for(let i=0;i<gray.length;i++)if(pix[4*i+3]<180)gray[i]=153;
     const sample=(x,y)=>gray[clamp(y|0,0,h-1)*w+clamp(x|0,0,w-1)];
     const dirs=Array.from({length:16},(_,i)=>[Math.cos(i*Math.PI/8),Math.sin(i*Math.PI/8)]);
     const rect=box||{x:0,y:0,w:1,h:1};
@@ -158,13 +161,17 @@
     const iw=image.naturalWidth||image.width,ih=image.naturalHeight||image.height;
     const c=canvas(iw*240/Math.max(iw,ih),ih*240/Math.max(iw,ih)),ctx=c.getContext('2d',{willReadFrequently:true});
     ctx.drawImage(image,0,0,c.width,c.height);const pix=ctx.getImageData(0,0,c.width,c.height).data;
-    const at=(x,y)=>{const i=4*(clamp(Math.round(y),0,c.height-1)*c.width+clamp(Math.round(x),0,c.width-1));return (.30*pix[i]+.59*pix[i+1]+.11*pix[i+2]);};
+    const aligned=global.KuroPhotoAlign?.isCorrected(image);
+    const at=(x,y)=>{const i=4*(clamp(Math.round(y),0,c.height-1)*c.width+clamp(Math.round(x),0,c.width-1));
+      if(aligned && pix[i+3]<192)return NaN;
+      return (.30*pix[i]+.59*pix[i+1]+.11*pix[i+2]);};
     const span=(frame.eyeR.x-frame.eyeL.x)*c.width;
     for(const side of [-1,1]){
       const key=side<0?'tipL':'tipR', guess=frame[key], ex=guess.x*c.width,ey=guess.y*c.height;
       let best=0,tip=null;
       for(let y=Math.max(1,ey-span*.30);y<Math.min(c.height-1,ey+span*.25);y+=1.5)
         for(let x=Math.max(1,ex-span*.41);x<Math.min(c.width-1,ex+span*.41);x+=1.5){
+          if(aligned && !Number.isFinite(at(x,y-span*.045)))continue;
           // Trace both edges of an asymmetric pinna. A dark stripe through
           // the pinna only matches one boundary and cannot define its tip.
           for(const tilt of [.18,.53,.90])for(const spread of [.40,.64]){
@@ -292,6 +299,7 @@
     const ctx=c.getContext('2d',{willReadFrequently:true});
     ctx.drawImage(image,0,0,c.width,c.height);
     const data=ctx.getImageData(0,0,c.width,c.height).data;
+    const aligned=global.KuroPhotoAlign?.isCorrected(image);
     const sample=(x,y)=>(clamp(Math.round(y*k),0,c.height-1)*c.width+clamp(Math.round(x*k),0,c.width-1))*4;
     const radius=Math.max(1,Math.min(7,Math.round(width*k*.045))), states=radius*2+1, path=[];
     for(let i=0;i<contour.length;i++){
@@ -306,7 +314,7 @@
         for(let s=0;s<states;s++){
           const off=s-radius,x=a[0]+dx*t+nx*off,y=a[1]+dy*t+ny*off;
           const i1=sample(x+nx*1.3,y+ny*1.3),i2=sample(x-nx*1.3,y-ny*1.3);
-          const edge=Math.min(100,(Math.abs(data[i1]-data[i2])+Math.abs(data[i1+1]-data[i2+1])+Math.abs(data[i1+2]-data[i2+2]))/3);
+          const edge=aligned&&(data[i1+3]<180||data[i2+3]<180)?0:Math.min(100,(Math.abs(data[i1]-data[i2])+Math.abs(data[i1+1]-data[i2+1])+Math.abs(data[i1+2]-data[i2+2]))/3);
           let best=Infinity,previous=s;
           for(let p=Math.max(0,s-2);p<=Math.min(states-1,s+2);p++){
             const v=cost[p]+7*Math.abs(s-p);
@@ -326,7 +334,9 @@
     return path.length>2?path:contour;
   }
 
-  function makePhotoParts(image,points,body) {
+  // Keep the traced fur contour in source pixels. Dragging only changes the
+  // projection, never repeats detection, coat generation or PNG encoding.
+  function portraitProjector(image,points) {
     const iw=image.naturalWidth||image.width,ih=image.naturalHeight||image.height;
     const px=k=>[points[k].x*iw,points[k].y*ih];
     const vertices=headKeys.map(px);
@@ -338,19 +348,43 @@
       const a=p.map((v,k)=>v*.70+prev[k]*.30),b=p.map((v,k)=>v*.70+next[k]*.30);
       for(let j=0;j<=5;j++){const t=j/5;shape.push(p.map((v,k)=>(1-t)**2*a[k]+2*t*(1-t)*v+t*t*b[k]));}
     }
-    const xs=shape.map(p=>p[0]), ys=shape.map(p=>p[1]);
-    const x=Math.min(...xs),y=Math.min(...ys),width=Math.max(2,Math.max(...xs)-x),height=Math.max(2,Math.max(...ys)-y);
-    const scale=Math.min(320/width,320/height);
-    const face=canvas(width*scale,height*scale),ctx=face.getContext('2d');
-    ctx.save();ctx.scale(face.width/width,face.height/height);ctx.translate(-x,-y);
-    outline(ctx,furBoundary(image,shape,width));ctx.clip();ctx.drawImage(image,0,0,iw,ih);ctx.restore();
+    const outlinePoints=furBoundary(image,shape,Math.max(...shape.map(p=>p[0]))-Math.min(...shape.map(p=>p[0])));
+    return (angleDegrees,size=320)=>{
+      // Work in original pixels so levelling also works on portrait and landscape photos.
+      const angle=angleDegrees*Math.PI/180;
+      const cs=Math.cos(angle), sn=Math.sin(angle);
+      const turn=([u,v])=>[u*cs-v*sn,u*sn+v*cs];
+      const rotated=outlinePoints.map(turn);
+      const xs=rotated.map(p=>p[0]),ys=rotated.map(p=>p[1]);
+      const x=Math.min(...xs),y=Math.min(...ys),width=Math.max(2,Math.max(...xs)-x),height=Math.max(2,Math.max(...ys)-y);
+      const scale=Math.min(size/width,size/height);
+      const face=canvas(width*scale,height*scale),ctx=face.getContext('2d');
+      ctx.save();
+      ctx.scale(face.width/width,face.height/height);
+      ctx.translate(-x,-y);
+      ctx.rotate(angle);
+      outline(ctx,outlinePoints);
+      ctx.clip();
+      ctx.drawImage(image,0,0,iw,ih);
+      ctx.restore();
+      const visualScale=Math.min(94/width,106/height);
+      const location=key=>{
+        const [u,v]=turn(px(key));
+        return [clamp((u-x)/width,0,1),clamp((v-y)/height,0,1)];
+      };
+      const [noseX,noseY]=location('nose');
+      const photoHead={version:1,noseX,noseY,snout:.35,flat:.30,eyes:['eyeL','eyeR'].flatMap(location)};
+      return {face,photoHead,width,height,offsetY:36-height*visualScale/2,scale:2*width*visualScale/face.width};
+    };
+  }
+
+  function makePhotoParts(image,points,body,angleDegrees=0) {
+    const iw=image.naturalWidth||image.width,ih=image.naturalHeight||image.height;
+    const px=k=>[points[k].x*iw,points[k].y*ih];
+    const project=portraitProjector(image,points);
+    const {face,photoHead,width,height,offsetY,scale}=project(angleDegrees);
     const encoded=c=>c.toDataURL('image/png').split(',')[1];
-    // A face-anchored transparent PNG keeps long cheeks, folded ears and the actual eye spacing intact.
-    const visualScale=Math.min(94/width,106/height);
-    const photoHead={version:1,noseX:clamp((points.nose.x*iw-x)/width,.05,.95),noseY:clamp((points.nose.y*ih-y)/height,.05,.95)};
-    photoHead.eyes=['eyeL','eyeR'].flatMap(k=>[clamp((points[k].x*iw-x)/width,0,1),clamp((points[k].y*ih-y)/height,0,1)]);
-    const faceDeco={photoHead,_label:'照片头部与双耳',anchor:'face',png:encoded(face),rotation:0,
-      offsetX:0,offsetY:36-height*visualScale/2,scale:2*width*visualScale/face.width};
+    const faceDeco={photoHead,_label:'照片头部与双耳',anchor:'face',png:encoded(face),rotation:0,offsetX:0,offsetY,scale};
 
     const swatch=(c,u,v)=>{
       const s=9,a=canvas(s,s),ctx=a.getContext('2d',{willReadFrequently:true});
@@ -447,7 +481,7 @@
       thumbs[key]=encoded(atlas);
       armColors[key]=[.18,.49,.82,.95].map(t=>swatch(leg,.5,t)||torso);
     }
-    return {vector,faceDeco,thumbs,torso,fur,face,texturedBody,armColors,neckFur};
+    return {vector,faceDeco,thumbs,torso,fur,face,texturedBody,armColors,neckFur,project};
   }
   function refineManual(image,frame) {
     const box={x:Math.min(frame.cheekL.x,frame.cheekR.x),y:Math.min(frame.tipL.y,frame.tipR.y),w:Math.abs(frame.cheekL.x-frame.cheekR.x),h:frame.chin.y-Math.min(frame.tipL.y,frame.tipR.y)};

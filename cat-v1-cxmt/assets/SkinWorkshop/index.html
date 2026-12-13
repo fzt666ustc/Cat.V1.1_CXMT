@@ -4,12 +4,12 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="kurocat-workshop-version" content="20261212e" />
+  <meta name="kurocat-workshop-version" content="20261212l" />
   <meta name="description" content="在浏览器中编辑、预览桌宠皮肤，并导出 .kurocat 文件。" />
   <meta name="author" content="chanke17" />
   <title>Cat 离线皮肤工坊</title>
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20261212e" />
+  <link rel="stylesheet" href="./styles.css?v=20261212l" />
 </head>
 <body>
   <div class="studio-shell sidebar-collapsed">
@@ -34,6 +34,10 @@
             <label class="inline-field">
               <span>皮肤名</span>
               <input id="skin-name" type="text" maxlength="40" value="我的桌面小猫" placeholder="例如：家里的橘猫" />
+            </label>
+            <label class="inline-field inline-field-author">
+              <span>皮肤作者</span>
+              <input id="skin-author" type="text" maxlength="40" value="Cat" placeholder="Cat" />
             </label>
             <div class="credit-anchor">
               <button type="button" class="credit-pill" id="btn-open-credit" aria-expanded="false" title="查看版权与 MIT 开源许可说明">
@@ -63,13 +67,13 @@
             </button>
           </div>
           <button type="button" class="btn btn-secondary" id="btn-open-templates" title="打开内置皮肤与猫咪预设模板库">模板库</button>
-          <button type="button" class="btn btn-ghost" id="btn-open-more-drawer" title="传猫照生成 / 全局毛色 / 高级设置">更多</button>
+          <button type="button" class="btn btn-ghost" id="btn-open-more-drawer" title="全局毛色 / 体型 / 原稿">更多</button>
           <div class="help-anchor">
             <button type="button" class="icon-btn help-btn" id="btn-open-help" title="快速上手帮助" aria-label="快速上手帮助">?</button>
             <div class="help-popover" id="help-popover" hidden>
               <div class="help-pop-title">3 步画出你的桌面小猫</div>
               <ol class="help-pop-steps">
-                <li><strong>自由编辑或一键套模板</strong>：点「开始编辑」拆件手绘，或点顶栏「模板库」选模板、从「更多」传猫照，也可点击「戴名牌 / 定制名牌」定制长鑫工牌与项圈。</li>
+                <li><strong>自由编辑或一键套模板</strong>：点「开始编辑」拆件手绘，或点顶栏「模板库」选模板、从「拆件」传猫照，也可点击「戴名牌 / 定制名牌」定制长鑫工牌与项圈。</li>
                 <li><strong>左侧悬浮桌宠实时预览</strong>：可随时拖动小猫位置、拖拽右下角缩放大小，或悬停点「调骨架」「转头检查」。</li>
                 <li><strong>导出 .kurocat</strong>，直接拖进 Cat 桌宠或右键「导入皮肤」即可生效。也可另存分层原稿，方便回工坊继续修改。</li>
               </ol>
@@ -96,6 +100,7 @@
             <div class="exploded-head" id="exploded-head">
               <div class="exploded-head-left">
                 <button type="button" class="mini-btn exploded-back-btn" id="btn-exploded-back" hidden>← 拆件</button>
+                <button type="button" class="mini-btn" id="btn-part-photo" aria-controls="drawer-photo">传猫照生成</button>
                 <div class="exploded-part-pills" id="exploded-part-pills" role="tablist" aria-label="身体组件">
                   <button type="button" class="part-pill" data-exploded-part="ears">耳朵</button>
                   <button type="button" class="part-pill" data-exploded-part="head">头部</button>
@@ -487,72 +492,60 @@ SOFTWARE.</pre>
       </aside>
 
       <!-- Progressive Disclosure Drawer 1: More Tools (Photo-to-Skin / Global Colors / Shape / Advanced Bezier & JSON) -->
-      <aside class="studio-drawer" id="drawer-more" aria-label="更多工具" hidden>
+      <aside class="studio-drawer" id="drawer-photo" aria-label="传猫照生成" hidden>
         <div class="studio-drawer-head">
-          <h3>更多创作工具</h3>
-          <button type="button" class="icon-btn" data-close-drawer aria-label="关闭">
-            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 5l10 10M15 5 5 15"/></svg>
-          </button>
+          <h3>传猫照生成</h3>
+          <button type="button" class="icon-btn" data-close-drawer aria-label="关闭">×</button>
         </div>
-        <div class="panel-column drawer-panel-inner">
-          <nav class="tab-bar" role="tablist">
-            <button type="button" class="tab-btn active" data-tab="photo" role="tab">传猫照生成</button>
-            <button type="button" class="tab-btn" data-tab="palette" role="tab">全局毛色</button>
-            <button type="button" class="tab-btn" data-tab="shape" role="tab">全部体型</button>
-            <button type="button" class="tab-btn" data-tab="project" role="tab">多层原稿与源码</button>
-          </nav>
-
-          <div class="tab-panels">
-            <!-- TAB 1: Photo / Hand-Drawn Cat Generator -->
+        <div class="drawer-scroll-body">
             <section class="tab-panel active" id="tab-photo">
-              <div class="source-mode-bar">
-                <span class="source-mode-label">图片类型</span>
-                <div class="pill-grid" id="photo-source-pills" role="group" aria-label="上传图片类型">
-                  <button type="button" class="pill active" data-source="photo">真实猫照片</button>
-                  <button type="button" class="pill" data-source="drawing">手绘 / 板绘猫图</button>
-                </div>
+              <div class="pill-grid" id="photo-render-pills" role="group" aria-label="照片生成方式">
+                <button type="button" class="pill active" data-pmode="photoCat">整只生成</button>
+                <button type="button" class="pill" data-pmode="photoFace">只换猫头</button>
+                <button type="button" class="pill" data-pmode="vector">毛色插画</button>
               </div>
+              <p id="photo-scope" class="muted-note">自动判断照片范围。只有头像时保留原身体，能看到身体时可预览新毛色。</p>
 
-              <div class="source-mode-bar" id="photo-render-mode-bar" style="margin-top:-2px;">
-                <span class="source-mode-label">生成方式</span>
-                <div class="pill-grid" id="photo-render-pills" role="group" aria-label="照片生成方式">
-                  <button type="button" class="pill" data-pmode="vector">毛色插画（动态猫眼）</button>
-                  <button type="button" class="pill active" data-pmode="photoFace">照片原貌（真脸与双耳）</button>
+              <section id="photo-body-card" hidden>
+                <canvas id="photo-body-preview" width="540" height="480" aria-label="整只猫的预览"></canvas>
+                <div>
+                  <strong id="photo-body-title"></strong>
+                  <p id="photo-body-note" role="status"></p>
+                  <button type="button" class="btn btn-primary btn-sm" id="photo-apply-body">应用身体花纹</button>
                 </div>
-              </div>
-
-              <div class="drawing-mode-panel" id="drawing-mode-panel" hidden>
-                <div class="drawing-template-card">
-                  <div class="drawing-template-copy">
-                    <strong>下载原版手绘底图素材 (720×640 PNG)</strong>
-                    <span>导入 Procreate / PS / CSP 垫底上色，导出前隐藏参考层，拖回即可精准对齐</span>
+              </section>
+              <details id="head-fit" hidden>
+                <summary><span>猫头细调与补图</span><small id="head-count"></small></summary>
+                <div class="head-inside">
+                  <canvas id="head-preview" width="900" height="290" aria-label="左右转头与正脸预览"></canvas>
+                  <div class="head-captions"><span>向左转</span><span>正脸</span><span>向右转</span></div>
+                  <label><span>嘴部凸起</span><input id="head-snout" type="range" min="0" max="100"><output for="head-snout"></output></label>
+                  <label><span>脸部平坦度</span><input id="head-flat" type="range" min="0" max="100"><output for="head-flat"></output></label>
+                  <div class="head-row"><small>平坦度越高，脸越平</small><button type="button" id="head-reset" class="mini-btn">恢复推荐值</button></div>
+                  <div class="head-row"><strong>多角度合成</strong><small>首张正脸为基准</small></div>
+                  <small>按鼻尖方向添加同一只猫的侧照，可再补一张背面。推荐左右各转约 30–55°，双眼和脸颊清晰。</small>
+                  <button type="button" class="btn btn-sm btn-primary" id="head-pair">同时选择两张侧照 · 自动分左右</button>
+                  <input type="file" id="head-pair-file" multiple accept="image/jpeg,image/png,image/webp" hidden>
+                  <div id="head-pair-review" hidden>
+                    <small id="head-pair-status" role="status"></small>
+                    <div class="head-row"><button type="button" id="head-pair-cancel" class="mini-btn">取消</button><button type="button" id="head-pair-apply" class="mini-btn">应用两侧</button></div>
                   </div>
-                  <button type="button" class="mini-btn active" id="btn-download-template">下载底图</button>
-                </div>
-
-                <div class="drawing-mode-row">
-                  <span class="source-mode-label">导入方式</span>
-                  <div class="pill-grid" id="drawing-render-pills">
-                    <button type="button" class="pill active" data-dmode="vector">色块向量化</button>
-                    <button type="button" class="pill" data-dmode="original">原图直用（保留原画）</button>
-                  </div>
-                </div>
-
-                <div class="drawing-original-opts" id="drawing-original-opts" hidden>
-                  <div class="drawing-mode-row">
-                    <span class="source-mode-label">五官显示</span>
-                    <div class="pill-grid" id="drawing-eye-pills">
-                      <button type="button" class="pill active" data-deye="keep">保留原画五官</button>
-                      <button type="button" class="pill" data-deye="live">挖空启用动态眨眼</button>
+                  <div id="head-slots"></div>
+                  <input type="file" id="head-file" accept="image/png,image/jpeg,image/webp" hidden>
+                  <section id="head-editor" hidden>
+                    <div class="head-row"><strong id="head-edit-title"></strong><button type="button" class="mini-btn" id="head-method">手动框选</button></div>
+                    <p id="head-tip"></p>
+                    <canvas id="head-crop" width="720" height="456" tabindex="0" aria-label="拖动选框，拉动四角调整范围"></canvas>
+                    <small id="head-guide">拖动选框移动，拉四角调整范围</small>
+                    <div class="head-proof">
+                      <canvas id="head-sample" width="64" height="96" aria-label="选中的毛色"></canvas>
+                      <canvas id="head-turn" width="600" height="290" aria-label="补图转头预览"></canvas>
                     </div>
-                  </div>
-                  <div class="checkbox-row drawing-checks">
-                    <label><input type="checkbox" id="drawing-opt-remove-bg" checked /> 自动去白底 / 纯色背景</label>
-                    <label><input type="checkbox" id="drawing-opt-hide-base" checked /> 隐藏默认轮廓（纯显原画）</label>
-                  </div>
+                    <div class="head-row"><button id="head-cancel" type="button" class="mini-btn">取消</button><button id="head-apply" type="button" class="btn btn-sm btn-primary">应用补图</button></div>
+                  </section>
+                  <small>按首张脸型对齐毛纹，侧照同时修正脸颊深度。只保存采样和轮廓参数，不保存补图原片。</small>
                 </div>
-              </div>
-
+              </details>
               <div class="photo-dropzone" id="photo-dropzone">
                 <input id="photo-file-input" type="file" accept="image/*" hidden />
                 <div class="dropzone-empty" id="dropzone-empty">
@@ -564,19 +557,41 @@ SOFTWARE.</pre>
                     </svg>
                   </div>
                   <p class="drop-title" id="photo-drop-title">拖入真实猫咪照片，或点击上传</p>
-                  <p class="drop-sub" id="photo-drop-sub">推荐正面清晰拍到花色与毛色 · 纯本地识别，不上传服务器</p>
+                  <p class="drop-sub" id="photo-drop-sub">先校正整张照片，再选猫头。照片只在本机处理。</p>
                   <button type="button" class="btn btn-primary btn-sm" id="btn-choose-photo">选择真实猫照片</button>
                 </div>
 
                 <div class="photo-workspace" id="photo-workspace" hidden>
+                  <div class="photo-step">
+                    <strong>选取正脸猫头</strong>
+                    <button type="button" class="mini-btn" id="photo-realign">重新校正原照</button>
+                  </div>
+                  <div id="photo-coverage-panel" hidden>
+                    <label for="photo-coverage">照片范围</label>
+                    <select id="photo-coverage">
+                      <option value="head">只有头像</option>
+                      <option value="chest">露出胸口</option>
+                      <option value="full">包含双前爪</option>
+                    </select>
+                    <button type="button" class="mini-btn" id="photo-auto">重新识别</button>
+                  </div>
                   <div class="photo-canvas-wrap">
                     <canvas id="photo-canvas" width="420" height="320"></canvas>
-                    <div class="photo-overlay-tip" id="photo-overlay-tip">橙色圈对准猫脸 · 拖动平移 · 滚轮缩放</div>
+                    <div class="photo-overlay-tip" id="photo-overlay-tip">选择照片后可调整轮廓</div>
                   </div>
                   <div id="photo-fit-tools" class="photo-fit-tools" hidden>
                     <label><input type="checkbox" id="photo-full-body" /> 照片里能看见胸口和两只前爪</label>
                     <label><input type="checkbox" id="photo-focus" checked /> 放大选中的猫</label>
                     <span id="photo-fit-help">拖动橙色点，让轮廓贴住两只耳朵、脸颊和下巴。</span>
+                  </div>
+                  <div id="photo-level" hidden>
+                    <div class="level-row">
+                      <label for="photo-angle">猫头角度微调</label>
+                      <output id="photo-angle-value" for="photo-angle">0°</output>
+                      <button type="button" class="mini-btn" id="photo-level-auto">按双眼校正</button>
+                      <button type="button" class="mini-btn" id="photo-level-reset">复位</button>
+                    </div>
+                    <input id="photo-angle" type="range" min="-90" max="90" step="0.5" value="0" />
                   </div>
                   <div class="photo-toolbar">
                     <button type="button" class="mini-btn" id="btn-recenter-frame">重选猫咪轮廓</button>
@@ -595,7 +610,7 @@ SOFTWARE.</pre>
                 </div>
 
                 <div id="photo-summary-box" class="analysis-placeholder">
-                  上传真实猫咪照片或自己手绘的小猫图后，会直接按像素位置提取色块轮廓并拟合为可编辑的贝塞尔曲线分区，支持在「手绘花纹」中拖动锚点二次微调。
+                  选择照片后可以拖动耳尖、眼睛、鼻尖和下巴的定位点。
                 </div>
 
                 <div id="photo-controls" hidden>
@@ -608,7 +623,7 @@ SOFTWARE.</pre>
                     <div class="control-label" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
                       <span>默认眼睛与黑色瞳孔透明度</span>
                       <div style="display:flex;gap:6px;">
-                        <button type="button" class="mini-btn" id="btn-photo-eyes-clear" title="将眼睛和黑色瞳孔都调成 100% 透明，保留照片/原画眼睛">一键全透明</button>
+                        <button type="button" class="mini-btn" id="btn-photo-eyes-clear" title="将眼睛和黑色瞳孔都调成 100% 透明，保留照片里的眼睛">一键全透明</button>
                         <button type="button" class="mini-btn" id="btn-photo-eyes-reset" title="恢复默认不透明眼睛和瞳孔">恢复默认</button>
                       </div>
                     </div>
@@ -679,8 +694,26 @@ SOFTWARE.</pre>
               </div>
             </section>
 
+        </div>
+      </aside>
+
+      <aside class="studio-drawer" id="drawer-more" aria-label="更多工具" hidden>
+        <div class="studio-drawer-head">
+          <h3>更多创作工具</h3>
+          <button type="button" class="icon-btn" data-close-drawer aria-label="关闭">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 5l10 10M15 5 5 15"/></svg>
+          </button>
+        </div>
+        <div class="panel-column drawer-panel-inner">
+          <nav class="tab-bar" role="tablist">
+            <button type="button" class="tab-btn active" data-tab="palette" role="tab">全局毛色</button>
+            <button type="button" class="tab-btn" data-tab="shape" role="tab">全部体型</button>
+            <button type="button" class="tab-btn" data-tab="project" role="tab">多层原稿与源码</button>
+          </nav>
+
+          <div class="tab-panels">
             <!-- TAB 2: Palette -->
-            <section class="tab-panel" id="tab-palette">
+            <section class="tab-panel active" id="tab-palette">
               <div class="card-section">
                 <div class="section-head">
                   <h2>毛色与五官调色板</h2>
@@ -699,18 +732,18 @@ SOFTWARE.</pre>
                 </div>
 
                 <div class="control-block">
-                  <div class="control-label">基础骨架 (shape.build)</div>
+                  <div class="control-label">基础骨架</div>
                   <div class="segmented" id="build-segmented">
-                    <button type="button" class="seg-btn active" data-build="standard">圆润标准 (standard)</button>
-                    <button type="button" class="seg-btn" data-build="sleek">修长纤细 (sleek)</button>
+                    <button type="button" class="seg-btn active" data-build="standard">圆润标准</button>
+                    <button type="button" class="seg-btn" data-build="sleek">修长纤细</button>
                   </div>
                 </div>
 
                 <div class="control-block">
-                  <div class="control-label">头部花纹曲面 (headSurface)</div>
+                  <div class="control-label">头部花纹曲面</div>
                   <div class="segmented" id="surface-segmented">
-                    <button type="button" class="seg-btn active" data-surface="dome">3D 球面跟随 (dome)</button>
-                    <button type="button" class="seg-btn" data-surface="plane">平面贴图 (plane)</button>
+                    <button type="button" class="seg-btn active" data-surface="dome">3D 球面跟随</button>
+                    <button type="button" class="seg-btn" data-surface="plane">平面贴图</button>
                   </div>
                 </div>
 
@@ -981,18 +1014,62 @@ SOFTWARE.</pre>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="./i18n.js?v=20261212e"></script>
-  <script src="./spec.js?v=20261212e"></script>
-  <script src="./assets/photo-head-kernel.js?v=20261212e"></script>
-  <script src="./photo-head.js?v=20261212e"></script>
-  <script src="./renderer.js?v=20261212e"></script>
-  <script src="./pixel-layers.js?v=20261212e"></script>
-  <script src="./decorations.js?v=20261212e"></script>
-  <script src="./assets/cat-face-cascade.js?v=20261212e"></script>
-  <script src="./photo-fit.js?v=20261212e"></script>
-  <script src="./photo-analyzer.js?v=20261212e"></script>
-  <script src="./templates.js?v=20261212e"></script>
-  <script src="./app.js?v=20261212e"></script>
-  <script src="./exploded-studio.js?v=20261212e"></script>
+  <dialog id="photo-align" aria-labelledby="align-title" aria-describedby="align-intro">
+    <div class="align-top">
+      <button type="button" id="align-cancel">取消</button>
+      <h2 id="align-title">校正原照</h2>
+      <button type="button" id="align-next">下一步 · 选猫头</button>
+    </div>
+    <p id="align-intro">像拍证件照一样，让双眼水平、鼻梁竖直，露出耳尖和下巴。</p>
+    <div id="align-stage">
+      <canvas id="align-photo" aria-label="整张照片校正预览"></canvas>
+      <div id="align-frame" tabindex="0" role="group" aria-label="拖动十字线或按方向键，对齐眼睛和鼻梁">
+        <div id="align-lines"><i></i><i></i><b></b></div>
+      </div>
+    </div>
+    <div class="align-tools">
+      <button type="button" id="align-turn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3 3 7l4 4M3 7h10a7 7 0 0 1 7 7v4"/><rect x="4" y="14" width="11" height="7" rx="1"/></svg><span>左转 90°</span></button>
+      <button type="button" id="align-grid" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18m6-18v18M3 9h18M3 15h18"/></svg><span>参考线</span></button>
+      <button type="button" id="align-reset">全部还原</button>
+    </div>
+    <div class="align-modes" role="group" aria-label="校正方式">
+      <button type="button" data-correction="roll" aria-pressed="true">
+        <span><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M3 14h22M7 9a8.5 8.5 0 0 1 14 0m0 10a8.5 8.5 0 0 1-14 0M14 3v4m0 14v4"/></svg></span>
+        <strong>旋转</strong><output>0°</output>
+      </button>
+      <button type="button" data-correction="vertical" aria-pressed="false">
+        <span><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M9 6h10l5 16H4L9 6ZM14 3v22"/></svg></span>
+        <strong>垂直透视</strong><output>0</output>
+      </button>
+      <button type="button" data-correction="horizontal" aria-pressed="false">
+        <span><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M6 9 22 4v20L6 19V9ZM3 14h22"/></svg></span>
+        <strong>水平透视</strong><output>0</output>
+      </button>
+    </div>
+    <div class="align-adjust">
+      <button type="button" id="align-minus" aria-label="减少">−</button>
+      <div class="align-ruler"><input type="range" id="align-range" min="-45" max="45" step="0.1" value="0" autofocus aria-label="旋转" aria-describedby="align-tip"></div>
+      <button type="button" id="align-plus" aria-label="增加">+</button>
+    </div>
+    <p id="align-tip" role="status"></p>
+  </dialog>
+
+  <script src="./i18n.js?v=20261212l"></script>
+  <script src="./spec.js?v=20261212l"></script>
+  <script src="./assets/photo-head-kernel.js?v=20261212l"></script>
+  <script src="./photo-head.js?v=20261212l"></script>
+  <script src="./renderer.js?v=20261212l"></script>
+  <script src="./pixel-layers.js?v=20261212l"></script>
+  <script src="./decorations.js?v=20261212l"></script>
+  <script src="./assets/cat-face-cascade.js?v=20261212l"></script>
+  <script src="./photo-align.js?v=20261212l"></script>
+  <script src="./photo-fit.js?v=20261212l"></script>
+  <script src="./photo-body.js?v=20261212l"></script>
+  <script src="./photo-multiview.js?v=20261212l"></script>
+  <script src="./photo-views.js?v=20261212l"></script>
+  <script src="./photo-analyzer.js?v=20261212l"></script>
+  <script src="./templates.js?v=20261212l"></script>
+  <script src="./app.js?v=20261212l"></script>
+  <script src="./exploded-studio.js?v=20261212l"></script>
 </body>
 </html>

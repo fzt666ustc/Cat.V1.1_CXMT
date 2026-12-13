@@ -117,10 +117,12 @@ public:
       }
 
       const bool wasDown = activeKeys.count(key) > 0;
-      setKeyState(key, !isBreak);
+      // Hide before animations, sound and stats for this keystroke.
       if (!isBreak && !wasDown && onRawVKeyDown) {
         onRawVKeyDown(normalizedVk, currentModifierMask());
-      } else if (isBreak && onRawVKeyUp) {
+      }
+      setKeyState(key, !isBreak);
+      if (isBreak && onRawVKeyUp) {
         onRawVKeyUp(normalizedVk, currentModifierMask());
       }
     } else if (raw->header.dwType == RIM_TYPEMOUSE) {
