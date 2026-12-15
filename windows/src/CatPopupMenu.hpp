@@ -1,4 +1,5 @@
 #pragma once
+#include "PawPanelInk.hpp"
 
 #include <windows.h>
 #include <gdiplus.h>
@@ -35,7 +36,7 @@ public:
     if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(highContrast), &highContrast, 0)
       && (highContrast.dwFlags & HCF_HIGHCONTRASTON)) return;
 
-    const wchar_t* face = english ? L"Segoe UI" : L"Microsoft YaHei UI";
+    const wchar_t* face = english ? L"Segoe UI" : paw::paper::cjkFace();
     font_ = createFont(14.0f, FW_NORMAL, face);
     headerFont_ = createFont(12.0f, FW_NORMAL, face);
     smallFont_ = createFont(11.5f, FW_NORMAL, face);

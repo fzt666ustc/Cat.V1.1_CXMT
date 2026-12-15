@@ -1,0 +1,415 @@
+#pragma once
+#include "PawInk.hpp"
+#include "WindowsScreenshotAvoidance.hpp"
+#include <functional>
+
+namespace paw {
+// An owned alpha surface keeps the 360 x 320 pet's hit-test, joints and saved
+// window position intact. Only painted paper takes input. All centres are
+// stored in the pet's upright coordinate system, even on a mirrored skin.
+class Wall {
+    using P=Gdiplus::PointF;
+    using R=Gdiplus::RectF;
+    struct Card {
+        Id id=0;
+        P pt{};
+        float angle=0, scale=1;
+        int color=0;
+        std::wstring title, time;
+        bool overdue=false,pinned=false;
+        bool contains(P at) const {
+            float a=-angle*.017453293f, x=at.X-pt.X, y=at.Y-pt.Y;
+            return std::abs(x*cosf(a)-y*sinf(a))<=44*scale && std::abs(x*sinf(a)+y*cosf(a))<=24*scale;
+        }
+    };
+    enum Kind {None,Box,Plus,Paper,Lift,Undo};
+    struct Hit {Kind kind=None;Id id=0;};
+    Book* b=nullptr;
+    HWND h=nullptr,pet=nullptr;
+    bool en=false,protect=false,visible=false,dirty=true,masked=false,concealed=false,mousePass=false;
+    bool undo=false,feedback=false,drag=false,consumed=false;
+    uint64_t rev=~uint64_t{}, minute=0;
+    int count=0,style=0;
+    int bindRetries=0;
+    double nextBind=0;
+    double press=0,stampAt=0,liftAt=0,failUntil=0,nextDraw=0;
+    double duration=0;
+    P origin{},grip{},pointer{},tray{318,262};
+    float sx=1,sy=1;
+    Hit down;
+    RECT frame{},surface{};
+    std::vector<Card> cards;
+    Card lifted,stamped;
+    Alert alert;
+    static float ramp(float t,float a,float e){float v=std::clamp((t-a)/(e-a),0.f,1.f);return v*v*(3-2*v);}
+    static P mix(P a,P c,float t){return P(a.X+t*(c.X-a.X),a.Y+t*(c.Y-a.Y));}
+    static double now(){return double(GetTickCount64())/1000.;}
+    P cursor() const {POINT q{};GetCursorPos(&q);return P((q.x-frame.left)/sx,(q.y-frame.top)/sy);}
+    bool overTray(P v) const {return std::abs(v.X-tray.X)<=25&&std::abs(v.Y-tray.Y)<=22;}
+    bool overPlus(P v)const {return hypotf(v.X-tray.X-13,v.Y-tray.Y-6)<9.25f;}
+    float minx=-156,maxx=516,miny=-176,maxy=432;
+    static float fit(float x,float a,float z){return a>z?(a+z)*.5f:std::clamp(x,a,z);}
+    void constrain(Card& c)const {
+        float a=std::abs(c.angle)*.017453293f, dx=(44*cosf(a)+24*sinf(a))*c.scale+4,dy=(24*cosf(a)+44*sinf(a))*c.scale+8;
+        c.pt.X=fit(c.pt.X,minx+dx,maxx-dx);
+        c.pt.Y=fit(c.pt.Y,miny+dy,maxy-dy);
+    }
+    P trayBounds(P p)const {
+        p.X=fit(p.X,std::max(0.f,minx)+25,std::min(360.f,maxx)-25);
+        p.Y=fit(p.Y,std::max(0.f,miny)+22,std::min(320.f,maxy)-22);
+        return p;
+    }
+    void layout(){
+        cards.clear();
+        style=b->prefs.style;count=0;
+        for(auto& n:b->notes)if(!n.completed)++count;
+        if(masked)count=0;
+        tray=trayBounds(b->trayMoved?P(b->trayX,b->trayY):P(318,262));
+        if(concealed)return;
+        const auto& pref=b->prefs;
+        float z=pref.percent*.01f;
+        float a=std::max(abs(pref.left),abs(pref.right))*.017453293f;
+        float w=(88*cosf(a)+48*sinf(a))*z,ht=(48*cosf(a)+88*sinf(a))*z;
+        float step=std::max(74.f,ht+12),x=std::min({60.f,119-w*.5f,168-(w+88*z)*.5f});
+        float top=std::max(miny+ht*.5f+9,std::min(42.f,230-ht*.5f-2*step));
+        // The top of a monitor can force row one down. Reserve the original
+        // tray entrance for row three even then. Use only available bounds and
+        // stationery size, never a neighbour's presence, position or z-order.
+        const float floor=std::min(230.f,maxy-8.f);
+        // At the most crowded corner permit the paper edges to touch. Keep
+        // enough distance for the title, including the next card's tape.
+        step=std::min(step,std::max(47*z,(floor-ht*.5f-top)*.5f));
+        const float gap=w*.5f+44*z+5;
+        const float mid=fit(180.f,minx+4+w*.5f+gap,maxx-4-w*.5f-gap);
+        const float left=std::min(x,mid-gap), right=std::max(360-x,mid+gap);
+        for(auto& n:b->wall()){
+            int s=std::clamp(n.seat,0,6);
+            Card c;
+            c.id=n.id;c.scale=z;c.angle=s==6?0.f:float(s%2?pref.right:pref.left);
+            c.pt=n.moved?P(n.x,n.y):s==6?P(mid,std::min(top,60-24*z)):P(s%2?right:left,top+step*(s/2));
+            c.color=n.color;c.title=masked?(en?L"Reminder":L"待办事项"):shortTitle(n);
+            c.time=masked?L"":shortLabel(n,en);
+            c.overdue=!masked&&n.date>0&&n.date<=std::time(nullptr);c.pinned=!masked&&n.pinned;
+            constrain(c);
+            cards.push_back(c);
+        }
+    }
+    Card* card(Id id){for(auto& c:cards)if(c.id==id)return &c;return nullptr;}
+    Hit hit(P q)const {
+        if(undo && std::abs(q.X-180)<59 && std::abs(q.Y-24)<14)return {Undo};
+        if(alert.kind && lifted.contains(q))return {Lift,lifted.id};
+        // The tray may be moved anywhere over the wall. Keep its entry point
+        // accessible without relocating the papers underneath it.
+        if(overTray(q))return {overPlus(q)?Plus:Box};
+        for(auto i=cards.rbegin();i!=cards.rend();++i)if(i->contains(q))return {Paper,i->id};
+        return {};
+    }
+    void release(){
+        down={};drag=false;consumed=false;dirty=true;
+        if(GetCapture()==h)ReleaseCapture();
+    }
+    void saved(bool ok){
+        if(!ok){failUntil=now()+4;feedback=true;}
+        rev=~uint64_t{};dirty=true;
+        if(changed)changed();
+    }
+    void endLift(){alert={};lifted={};dirty=true;}
+    void finishHold(double tick){
+        if(consumed||drag||tick-press<.55||(down.kind!=Paper&&down.kind!=Lift))return;
+        consumed=true;
+        if(masked || (down.kind==Lift && alert.kind==1 && !down.id))return;
+        auto c=down.kind==Lift?&lifted:card(down.id);
+        if(!c)return;
+        stamped=*c;
+        bool success=true;
+        if(c->id) success=b->complete(c->id);
+        else if(alert.kind==2||alert.kind==4)success=b->drank();
+        if(success)stampAt=tick;
+        if(down.kind==Lift||lifted.id==down.id)endLift();
+        saved(success);
+    }
+    LRESULT message(UINT m,WPARAM wp,LPARAM lp){
+        if(m==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
+        if(m==WM_NCHITTEST)return !mousePass&&hit(cursor()).kind!=None?HTCLIENT:HTTRANSPARENT;
+        if(m==WM_SETCURSOR){SetCursor(LoadCursor(nullptr,IDC_HAND));return TRUE;}
+        if(m==WM_ERASEBKGND)return 1;
+        if(m==WM_PRINTCLIENT||m==WM_PRINT)return 0;
+        if(m==WM_LBUTTONDOWN) {
+            pointer=origin=cursor();down=hit(origin);
+            if(!down.kind)return 0;
+            press=now();drag=consumed=false;grip=tray;
+            if(down.kind==Paper) {
+                if(auto* c=card(down.id)){
+                    grip=c->pt;
+                    auto it=cards.begin()+(c-cards.data());std::rotate(it,it+1,cards.end());
+                }
+            }
+            SetCapture(h);dirty=true;return 0;
+        }
+        if(m==WM_MOUSEMOVE&&down.kind&&!consumed) {
+            pointer=cursor();
+            if(!drag&&hypotf(pointer.X-origin.X,pointer.Y-origin.Y)<3.5f)return 0;
+            if(down.kind!=Paper&&down.kind!=Box){consumed=true;return 0;}
+            drag=true;
+            P q(grip.X+pointer.X-origin.X,grip.Y+pointer.Y-origin.Y);
+            if(down.kind==Box)tray=trayBounds(q);
+            else if(auto* c=card(down.id)){c->pt=q;constrain(*c);}
+            dirty=true;return 0;
+        }
+        if(m==WM_LBUTTONUP&&down.kind) {
+            finishHold(now());
+            Hit src=down;
+            bool moved=drag,ignore=consumed;
+            P dest=cursor(),box=tray;
+            Card* c=card(src.id);P point=c?c->pt:P{};
+            release();
+            if(ignore)return 0;
+            if(moved){
+                if(src.kind==Box)saved(b->tray(box.X,box.Y));
+                else if(c)saved(overTray(dest)?b->store(src.id,true):b->move(src.id,point.X,point.Y));
+                return 0;
+            }
+            if(src.kind==Undo){if(feedback){feedback=false;failUntil=0;}else saved(b->undo());return 0;}
+            if(alert.kind==1 && (src.kind==Lift||src.kind==Box||
+                  (alert.ids.size()==1&&src.id==alert.ids.front()))){
+                saved(b->presented(alert.ids));
+                endLift();
+            }else if(src.kind==Lift){bool care=alert.kind>1;endLift();if(care)return 0;}
+            if(open)open(src.kind==Box||(src.kind==Lift&&!src.id),src.id);
+            return 0;
+        }
+        if(m==WM_CAPTURECHANGED||m==WM_CANCELMODE){
+            if(down.kind){down={};drag=consumed=false;rev=~uint64_t{};dirty=true;}
+            if(m==WM_CANCELMODE&&GetCapture()==h)ReleaseCapture();
+            return 0;
+        }
+        return DefWindowProcW(h,m,wp,lp);
+    }
+    static LRESULT CALLBACK proc(HWND win,UINT m,WPARAM wp,LPARAM lp){
+        auto self=reinterpret_cast<Wall*>(GetWindowLongPtrW(win,GWLP_USERDATA));
+        if(m==WM_NCCREATE){
+            self=static_cast<Wall*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+            self->h=win;SetWindowLongPtrW(win,GWLP_USERDATA,(LONG_PTR)self);
+        }
+        return self?self->message(m,wp,lp):DefWindowProcW(win,m,wp,lp);
+    }
+    void create(){
+        WNDCLASSW wc{};
+        wc.lpfnWndProc=proc;wc.hInstance=GetModuleHandle(nullptr);wc.lpszClassName=L"CatPawPaper";
+        wc.hCursor=LoadCursor(nullptr,IDC_HAND);RegisterClassW(&wc);
+        CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_LAYERED|WS_EX_NOACTIVATE,wc.lpszClassName,L"",WS_POPUP,
+            0,0,1,1,pet,nullptr,wc.hInstance,this);
+    }
+    static void sheet(Gdiplus::Graphics& g,const Card& c,int k,bool en) {
+        auto s=g.Save();g.TranslateTransform(c.pt.X,c.pt.Y);g.RotateTransform(c.angle);g.ScaleTransform(c.scale,c.scale);
+        ink::paper(g,c.title,c.time.empty()?(en?L"Note":L"便签"):c.time,c.color,k,c.overdue,c.pinned);
+        g.Restore(s);
+    }
+    void paint(Gdiplus::Graphics& g,double t){
+        using namespace ink;
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        const Id moving=drag&&down.kind==Paper?down.id:0;
+        for(auto& c:cards)if(c.id!=moving)sheet(g,c,style,en);
+        auto st=g.Save();g.TranslateTransform(tray.X,tray.Y);
+        ink::tray(g,count,moving&&overTray(pointer));g.Restore(st);
+        if(moving)if(auto* c=card(moving))sheet(g,*c,style,en);
+        if(alert.kind)sheet(g,lifted,style,en);
+        if(stampAt) {
+            float u=float(t-stampAt),k=ramp(u,0,.17f),fall=ramp(u,.84f,1.38f);
+            Card copy=stamped;
+            copy.pt=mix(mix(stamped.pt,{stamped.pt.X<180?117.f:251.f,178},k),tray,fall);
+            copy.scale*=1-.96f*fall;copy.angle*=1-k;
+            sheet(g,copy,style,en);
+            if(u>.22f){
+                auto q=g.Save();g.TranslateTransform(copy.pt.X,copy.pt.Y);g.RotateTransform(-12);float z=copy.scale*(1+.23f*sinf(ramp(u,.22f,.38f)*3.14159f));
+                g.ScaleTransform(z,z);Gdiplus::Pen pen(tint(0xaf3f31,228),1.85f);
+                g.DrawEllipse(&pen,-15.f,-15.f,30.f,30.f);pawprint(g,0,0,2,tint(0xaf3f31,232));g.Restore(q);
+            }
+        }
+        if(down.kind==Paper&&!drag&&!consumed&&!masked) {
+            if(auto* c=card(down.id)){
+                Gdiplus::Pen pen(tint(0xa4522c),2.6f);
+                g.DrawArc(&pen,c->pt.X-12,c->pt.Y-12,24.f,24.f,-90.f,float(std::clamp((t-press)/.55,0.,1.)*360));
+            }
+        }
+        if(undo){
+            rect(g,{121,10,118,28},14,tint(0x553a26,248));
+            text(g,feedback?(en?L"Save failed":L"保存失败"):(en?L"Done · Undo":L"已完成 · 撤销"),{121,10,118,28},12,tint(0xffffff));
+        }
+    }
+    bool render(double tick) {
+        int width=surface.right-surface.left,height=surface.bottom-surface.top;
+        if(width<1||height<1||width>4096||height>4096)return false;
+        BITMAPINFO bi{};auto& head=bi.bmiHeader;
+        head.biSize=sizeof(head);head.biWidth=width;head.biHeight=-height;
+        head.biPlanes=1;head.biBitCount=32;head.biCompression=BI_RGB;
+        HDC screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);void* mem=nullptr;
+        HBITMAP dib=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&mem,nullptr,0);
+        BOOL ok=FALSE;
+        if(dib&&mem&&dc) {
+            HGDIOBJ before=SelectObject(dc,dib);
+            {
+                Gdiplus::Bitmap image(width,height,width*4,PixelFormat32bppPARGB,(BYTE*)mem);
+                Gdiplus::Graphics g(&image);
+                g.Clear(Gdiplus::Color(0,0,0,0));
+                g.TranslateTransform(float(frame.left-surface.left),float(frame.top-surface.top));
+                g.ScaleTransform(sx,sy);
+                paint(g,tick);
+            }
+            POINT to{surface.left,surface.top},src{};SIZE size{width,height};
+            BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+            ok=UpdateLayeredWindow(h,screen,&to,&size,dc,&src,0,&blend,ULW_ALPHA);
+            SelectObject(dc,before);
+        }
+        if(dib)DeleteObject(dib);
+        if(dc)DeleteDC(dc);
+        ReleaseDC(nullptr,screen);
+        return ok;
+    }
+public:
+    std::function<void(bool,Id)> open;
+    std::function<void()> changed;
+    void bind(HWND owner,Book& book){pet=owner;b=&book;}
+    HWND window() const{return h;}
+    bool pressing() const{return down.kind!=None;}
+    bool animating() const{return alert.kind||stampAt>0;}
+    int status(Id id) const {
+        if(!b)return 0;
+        for(const auto& n:b->wall())if(n.id==id)return n.moved?2:1;
+        return 0;
+    }
+    void hide(){
+        if(visible&&IsWindow(h))ShowWindow(h,SW_HIDE);
+        if(pressing())release();
+        endLift();stampAt=0;visible=false;rev=~uint64_t{};
+    }
+    void dispose(){
+        hide();if(IsWindow(h))DestroyWindow(h);h=nullptr;
+    }
+    void exclude(bool value){
+        protect=value;
+        bindRetries=h&&!windows_screenshot::applyWindowCaptureExclusion(h,value)?3:0;
+        nextBind=now()+.5;
+    }
+    void interrupt(){
+        stampAt=0;endLift();if(pressing())release();
+        rev=~uint64_t{};
+    }
+    void offer(const Alert& a,bool redacted,bool english){
+        if(!a.kind)return;
+        alert=a;liftAt=now();lifted={};
+        duration=12.;
+        if(a.kind==1){
+            if(!redacted&&a.ids.size()==1){
+                if(auto* n=b->get(a.ids[0])) {
+                    lifted.id=n->id;lifted.color=n->color;lifted.title=shortTitle(*n);lifted.time=shortLabel(*n,english);
+                }
+            }
+            if(!lifted.id) {
+                lifted.title=english?L"Check notes":L"查看便签";
+                lifted.time=english?L"Due now":L"到点啦";
+            }
+        } else {
+            duration=a.kind==2?10:11.15;
+            lifted.color=a.kind==2?1:3;
+            lifted.time=english?L"Break":L"休息一下";
+            lifted.title=a.kind==2?(english?L"Drink water":L"喝口水吧"):a.kind==3?(english?L"Stretch":L"起来走走"):(english?L"Stretch & sip":L"起来接杯水");
+        }
+        dirty=true;
+    }
+    // Drive the existing wrist solver. Paper travels to the paw, even from
+    // beyond the original pet canvas. Never stretch a limb to the cursor.
+    bool pose(SecretPose& pose,bool flip,float rotation){
+        constexpr int id=SecretPose::notePose;
+        if(!animating()||!visible){
+            if(pose.id==id){pose={};return true;}
+            return false;
+        }
+        const double t=now();
+        SecretPose p;p.id=id;p.gain=1;
+        const bool stamp=stampAt>0;
+        const float a=float(t-(stamp?stampAt:liftAt)),s=stamp&&stamped.pt.X<180?-1.f:1.f;
+        float reach=stamp?ramp(a,0,.16f)*(1-ramp(a,.48f,.83f)):
+            ramp(a,.1f,1.06f)*(1-ramp(a,float(duration)-1,float(duration)));
+        float nod=stamp?ramp(a,.16f,.27f)*(1-ramp(a,.3f,.67f)):0;
+        float y=stamp?156+22*nod:150+2*sinf(a*2);
+        Pt wrist=CatRenderer::canvasPointToCatSpace(Pt{184+s*67,y},flip,rotation);
+        if(wrist.x<184){p.pawL=reach;p.targetL={wrist.x,wrist.y};}
+        else{p.pawR=reach;p.targetR={wrist.x,wrist.y};}
+        p.turn=reach*.5f;p.yaw=s*(flip?-1:1)*.24f;p.pitch=nod*.15f;
+        p.gaze=reach;p.gazeX=s*.45f;p.gazeY=.18f;p.tilt=-s*reach*.07f;
+        p.closure=nod*.85f;p.tailY=-reach*9;p.smile=true;p.elapsed=a;
+        pose=p;return true;
+    }
+    void update(bool show,bool english,bool redact,bool hiddenText,bool pass,bool excludeShot,bool noToast){
+        const double tick=now();
+        if(!show||!b->prefs.enabled||!IsWindowVisible(pet)){if(visible||animating())hide();return;}
+        if(!h)create();
+        if(!h)return;
+        if(mousePass!=pass){
+            mousePass=pass;
+            auto styleBits=GetWindowLongPtrW(h,GWL_EXSTYLE);
+            SetWindowLongPtrW(h,GWL_EXSTYLE,pass?styleBits|WS_EX_TRANSPARENT:styleBits&~LONG_PTR(WS_EX_TRANSPARENT));
+            if(pass&&pressing()){release();rev=~uint64_t{};}
+        }
+        if(!visible||protect!=excludeShot)exclude(excludeShot);
+        else if(bindRetries && tick>=nextBind){
+            --bindRetries;nextBind=tick+1;
+            if(windows_screenshot::applyWindowCaptureExclusion(h,protect))bindRetries=0;
+        }
+        RECT wr{};
+        if(!GetWindowRect(pet,&wr)||IsRectEmpty(&wr)){hide();return;}
+        const bool moved=!EqualRect(&frame,&wr);
+        bool resized=wr.right-wr.left!=frame.right-frame.left||wr.bottom-wr.top!=frame.bottom-frame.top;
+        if(moved||!visible){
+            frame=wr;
+            sx=float(wr.right-wr.left)/360;sy=float(wr.bottom-wr.top)/320;
+            surface={wr.left-LONG(std::round(156*sx)),wr.top-LONG(std::round(176*sy)),wr.right+LONG(std::round(156*sx)),wr.bottom+LONG(std::round(112*sy))};
+            MONITORINFO mi{};mi.cbSize=sizeof(mi);
+            if(GetMonitorInfoW(MonitorFromRect(&wr,MONITOR_DEFAULTTONEAREST),&mi)){
+                auto& a=mi.rcWork;
+                float l=std::max(-156.f,(a.left-wr.left)/sx),r=std::min(516.f,(a.right-wr.left)/sx);
+                float u=std::max(-176.f,(a.top-wr.top)/sy),d=std::min(432.f,(a.bottom-wr.top)/sy);
+                if(l!=minx||r!=maxx||u!=miny||d!=maxy)resized=true;
+                minx=l;maxx=r;miny=u;maxy=d;
+            }
+            if(visible&&!resized)SetWindowPos(h,nullptr,surface.left,surface.top,0,0,SWP_NOACTIVATE|SWP_NOSIZE|SWP_NOZORDER);
+        }
+        if(masked!=redact||concealed!=hiddenText||en!=english){
+            interrupt();masked=redact;concealed=hiddenText;en=english;
+        }
+        auto m=uint64_t(std::time(nullptr)/60);
+        if((rev!=b->revision||m!=minute||resized)&&(!pressing()||consumed)){
+            layout();rev=b->revision;minute=m;dirty=true;
+        }
+        if(pressing())finishHold(tick);
+        if(stampAt&&tick-stampAt>=1.38){stampAt=0;dirty=true;}
+        if(alert.kind) {
+            float u=float(tick-liftAt);
+            if(u>=duration) {
+                if(alert.kind==1)b->presented(alert.ids);
+                endLift();
+            } else {
+                float k=ramp(u,0,1.06f)*(1-ramp(u,float(duration)-1.f,float(duration)));
+                lifted.pt=mix(tray,{296,144+2*sinf(u*2)},k);
+                lifted.scale=.22f+1.06f*k;
+                lifted.angle=-4*k;
+                constrain(lifted);
+            }
+        }
+        feedback=tick<failUntil;
+        bool next=!masked&&!concealed&&!noToast&&!animating()&&(feedback||b->canUndo());
+        if(undo!=next){undo=next;dirty=true;}
+        if((animating()||(pressing()&&!consumed))&&tick>=nextDraw){dirty=true;nextDraw=tick+.016;}
+        if(!dirty&&visible)return;
+        if(!render(tick)){hide();return;}
+        if(!visible){
+            ShowWindow(h,SW_SHOWNOACTIVATE);
+            if(bindRetries)exclude(protect);
+            visible=true;
+        }
+        dirty=false;
+    }
+};
+}

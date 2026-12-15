@@ -9,7 +9,7 @@ namespace settings_appearance {
 
 constexpr int width = 580;
 constexpr int appearanceHeight = 458;
-constexpr int height = 786;          // Tab 1 (Interaction) height
+constexpr int height = 846;          // Tab 1 (Interaction) height
 constexpr int systemHeight = 798;    // Tab 2 (System) height (includes Screenshot Protection + manual picker)
 constexpr int margin = 20;
 constexpr int rowLeft = 36;
@@ -118,8 +118,6 @@ inline void separator(Gdiplus::Graphics& g, float scale, int y, COLORREF color) 
 inline void drawPage(Gdiplus::Graphics& g, bool dark, int page, float k) {
   const Colors theme = colors(dark);
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  rounded(g, margin * k + 0.5f, tabTop * k + 0.5f, (width - 2 * margin) * k - 1.0f,
-      tabHeight * k - 1.0f, 10 * k, theme.group, theme.border, 1.0f);
 
   const auto card = [&](int top, int bottom) {
     rounded(g, margin * k + 0.5f, top * k + 0.5f, (width - 2 * margin) * k - 1.0f,
@@ -129,8 +127,8 @@ inline void drawPage(Gdiplus::Graphics& g, bool dark, int page, float k) {
     card(104, 270);
     card(280, 474);
     card(484, 700);
-    card(710, 768);
-    for (int y : {148, 188, 230, 320, 360, 396, 436, 543, 600, 640}) {
+    card(710, 828);
+    for (int y : {148, 188, 230, 320, 360, 396, 436, 543, 600, 640, 765}) {
       separator(g, k, y, theme.border);
     }
   } else if (page == 2) {

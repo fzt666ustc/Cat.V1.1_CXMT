@@ -18,7 +18,7 @@ static inline int ct_scene(int id) {
     return -1;
 }
 static inline int ct_chance(int mode,int scene) {
-    static const uint8_t odds[2][8]={{12,15,25,22,35,20,10,15},{32,40,55,55,70,50,25,40}};
+    static const uint8_t odds[2][8]={{22,26,35,36,50,32,18,25},{48,56,65,72,85,68,42,60}};
     return mode>=1 && mode<=2 && scene>=0 && scene<CT_SCENES ? odds[mode-1][scene] : 0;
 }
 // Persist only line numbers, topic numbers and coarse display times.
@@ -39,14 +39,14 @@ static inline int ct_allowed(const CTMemory *m,int mode,int scene,uint32_t now) 
     for(int i=0;i<24 && m->shown[i];i++) {
         uint32_t at=m->shown[i], age=at<=now?now-at:0;
         if(at>now && at-now>86400)continue;
-        if(age<(chatty?420u:1200u))return 0;
+        if(age<(chatty?240u:720u))return 0;
         int previous=ct_scene(m->recent[i]);
-        if(previous==scene && age<(scene==CT_BREAK?(chatty?5400u:7200u):(chatty?1500u:3600u)))return 0;
+        if(previous==scene && age<(scene==CT_BREAK?(chatty?5400u:7200u):(chatty?720u:2100u)))return 0;
         if(age<3600)++hour;
         if(age<28800) { ++shift; if(previous==CT_BREAK)++breaks; }
         if(age<86400)++day;
     }
-    return hour<(chatty?5:2) && shift<(chatty?16:7) && day<(chatty?24:10)
+    return hour<(chatty?8:3) && shift<(chatty?22:11) && day<(chatty?24:16)
         && (scene!=CT_BREAK || breaks<(chatty?3:2));
 }
 static inline void ct_record(CTMemory *m,int id,int topic,uint32_t now) {

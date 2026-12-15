@@ -16,9 +16,9 @@ namespace windows_release {
 
 // Independent CXMT Windows package release version (separate from upstream KuroCat 1.7.1 skin engine version).
 // Pre-1.9 builds (V1.3–V1.8) do not handle WM_QUERY_CXMT_VERSION and return 0 from DefWindowProcW.
-constexpr uint32_t kCxmtReleaseCode = 11100u; // Windows V1.11, screenshot timing and workshop authors
-constexpr const wchar_t* kCxmtReleaseLabel = L"Cat.V1.11_CXMT";
-constexpr const wchar_t* kOfflineWorkshopVersion = L"20261213c";
+constexpr uint32_t kCxmtReleaseCode = 11300u; // Windows V1.13, paw notes and local workspace
+constexpr const wchar_t* kCxmtReleaseLabel = L"Cat.V1.13_CXMT";
+constexpr const wchar_t* kOfflineWorkshopVersion = L"20261216a";
 
 #ifdef _WIN32
 constexpr UINT kMsgQueryCxmtVersion = WM_APP + 6;
@@ -315,9 +315,11 @@ inline WorkshopCheckResult inspectLocalWorkshop(const std::wstring& exePath,
   }
 
   static constexpr const wchar_t* kRequiredAssets[] = {
-    L"styles.css",
+    L"styles.css", L"plants.js", L"desk-accessories.js", L"windows-desk.js", L"desk-holiday.js",
+    L"assets/desk-ink.js",
     L"spec.js",
     L"templates.js",
+    L"kitten-presets.js",
     L"renderer.js",
     L"decorations.js",
     L"pixel-layers.js",

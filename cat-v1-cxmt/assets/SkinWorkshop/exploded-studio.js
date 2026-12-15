@@ -2199,8 +2199,10 @@
   // -------------------------------------------------------------------------
   // Animation & Rendering Loop
   // -------------------------------------------------------------------------
+  window.addEventListener('cat:resume-editor', () => requestRedraw());
   function drawFrame(now) {
     rafId = 0;
+    if (global.CatStudio?.paused) return;
     const skin = getSkin();
     if (!canvas || !ctx || !skin) return;
 

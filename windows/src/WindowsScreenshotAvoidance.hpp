@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <vector>
 #include <cstdint>
 #include <cwctype>
 #include <string>
@@ -169,9 +170,22 @@ public:
   static constexpr double kMouseUpRestoreDelay = 0.22;
   static constexpr double kRightClickCancelDelay = 0.10;
   static constexpr double kMaxHideWithoutOverlay = 6.0;
+  static constexpr double kRegionStartGrace = 30.0; // Ctrl+Shift+A with no detectable host
+  static constexpr double kOverlayCloseDelay = 0.26; // cover a switch to the editor
 
   bool isAvoiding() const { return avoiding_; }
   bool prepared() const { return prepared_; }
+  bool dragging() const { return sawPointerDown_; }
+  bool waitingForMainKey() const { return prepared_ && !hasRestoreAt_; }
+
+  // A release can be lost when a snipper switches mouse capture. Only
+  // reconcile a drag we actually observed, after a stable up interval.
+  void checkPointer(double now, bool down, bool overlayActive) {
+    if (!sawPointerDown_) return;
+    if (down) pointerUpSince_ = 0;
+    else if (!pointerUpSince_) pointerUpSince_ = now;
+    else if (now - pointerUpSince_ >= 0.35) handleMouseButton(0, false, now, overlayActive);
+  }
 
   // A snipper can freeze the desktop before WM_INPUT for the main key
   // reaches us. Pre-hide on the exact Ctrl+Shift prefix, without claiming
@@ -203,8 +217,8 @@ public:
 
   bool reset() {
     const bool was = avoiding_;
-    avoiding_ = prepared_ = false;
-    startedAt_ = 0.0;
+    avoiding_ = prepared_ = waitForRegion_ = false;
+    startedAt_ = pointerUpSince_ = 0.0;
     baselineClipSeq_ = 0;
     sawOverlay_ = false;
     sawPointerDown_ = false;
@@ -213,14 +227,17 @@ public:
     return was;
   }
 
-  bool triggerFromShortcut(double now, DWORD clipSeq, bool isInstantFullScreen = false) {
+  bool triggerFromShortcut(double now, DWORD clipSeq, bool isInstantFullScreen = false,
+                           bool waitForRegion = false) {
     const bool newlyHidden = !avoiding_;
     avoiding_ = true;
     prepared_ = false;
     startedAt_ = now;
+    pointerUpSince_ = 0.0;
     baselineClipSeq_ = clipSeq;
     sawOverlay_ = false;
     sawPointerDown_ = false;
+    waitForRegion_ = waitForRegion;
     hasRestoreAt_ = isInstantFullScreen;
     restoreAt_ = isInstantFullScreen ? (now + kInstantFullScreenDelay) : 0.0;
     return newlyHidden;
@@ -228,20 +245,25 @@ public:
 
   bool handleEscapeKey(double now) {
     if (!avoiding_) return false;
+    sawPointerDown_ = false;
     scheduleRestore(now + kRestoreDelay);
     return true;
   }
 
   bool handleConfirmKey(double now) {
     if (!avoiding_) return false;
+    sawPointerDown_ = false;
     scheduleRestore(now + kConfirmKeyDelay);
     return true;
   }
 
   bool handleMouseButton(int button, bool isDown, double now, bool overlayActive) {
     if (!avoiding_) return false;
+    if (prepared_) return false; // Ctrl+Shift by itself is not a selection
     if (button == 0) {
       if (isDown) {
+        hasRestoreAt_ = false;
+        pointerUpSince_ = 0.0;
         sawPointerDown_ = true;
         return false;
       }
@@ -252,6 +274,7 @@ public:
         return true;
       }
     } else if (button == 1 && !isDown && !overlayActive) {
+      sawPointerDown_ = false;
       scheduleRestore(now + kRightClickCancelDelay);
       return true;
     }
@@ -274,10 +297,18 @@ public:
       return hide ? Action::HideNow : Action::None;
     }
     if (!avoiding_) return Action::None;
-    if (sawOverlay_ || (!prepared_ && clipSeq != baselineClipSeq_)) {
-      scheduleRestore(now + kRestoreDelay);
-    } else if (!hasRestoreAt_ && now - startedAt_ >= kMaxHideWithoutOverlay &&
-               (!sawPointerDown_ || now - startedAt_ >= 60.0)) {
+    // A press is stronger evidence than a lost window, elapsed time or a
+    // clipboard notification. Some tools replace the overlay mid-gesture.
+    if (sawPointerDown_) return Action::None;
+    if (sawOverlay_) {
+      scheduleRestore(now + kOverlayCloseDelay);
+    } else if (!prepared_ && clipSeq != baselineClipSeq_) {
+      baselineClipSeq_ = clipSeq;
+      // Give a newly arriving host or mouse down a chance to supersede
+      // a clipboard sequence change. Never read clipboard data.
+      scheduleRestore(now + (waitForRegion_ ? 0.45 : kMouseUpRestoreDelay));
+    } else if (!hasRestoreAt_ && now - startedAt_ >=
+               (waitForRegion_ ? kRegionStartGrace : kMaxHideWithoutOverlay)) {
       reset();
       return Action::RestoreNow;
     }
@@ -297,8 +328,8 @@ private:
     }
   }
 
-  bool avoiding_ = false, prepared_ = false;
-  double startedAt_ = 0.0;
+  bool avoiding_ = false, prepared_ = false, waitForRegion_ = false;
+  double startedAt_ = 0.0, pointerUpSince_ = 0.0;
   DWORD baselineClipSeq_ = 0;
   bool sawOverlay_ = false;
   bool sawPointerDown_ = false;
@@ -354,11 +385,31 @@ inline bool queryWindowProcessBaseName(DWORD pid, wchar_t* outBuf, DWORD outCap)
   return outBuf[0] != 0;
 }
 
-inline bool isScreenshotOverlayVisible(DWORD selfPid) {
+// Track only handles of pre-existing full-screen popups. An unknown tool
+// can keep an active selection hidden, but cannot start a session on its own.
+struct OverlayBaseline {
+  std::vector<HWND> existing;
+  bool ready = false;
+  HWND candidate = nullptr;
+  double acceptUntil = 0;
+
+  void begin(double now) { candidate = nullptr; acceptUntil = now + 2.0; }
+  void cancel() { candidate = nullptr; acceptUntil = 0; }
+};
+
+inline bool isScreenshotOverlayVisible(DWORD selfPid, OverlayBaseline& baseline,
+                                       bool tracking, double now) {
+  if (!tracking) {
+    baseline.existing.clear();
+    baseline.cancel();
+  }
   struct ProbeCtx {
     DWORD selfPid;
     bool found;
-  } ctx{ selfPid, false };
+    OverlayBaseline& baseline;
+    bool tracking;
+    double now;
+  } ctx{ selfPid, false, baseline, tracking, now };
 
   EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
     auto* p = reinterpret_cast<ProbeCtx*>(lp);
@@ -411,6 +462,29 @@ inline bool isScreenshotOverlayVisible(DWORD selfPid) {
       return FALSE;
     }
 
+    // The selection host may have an arbitrary class and process name.
+    // Restrict this fallback to a new borderless surface covering a monitor,
+    // including a single virtual-desktop overlay on multiple displays.
+    if (coversNearlyFull && (isTopmost || hwnd == GetForegroundWindow() ||
+                             (exStyle & (WS_EX_LAYERED | WS_EX_TOOLWINDOW)))) {
+      RECT overlap{};
+      const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+      if ((style & WS_CAPTION) == 0 && (style & WS_POPUP) &&
+          IntersectRect(&overlap, &mi.rcMonitor, &rc) &&
+          overlap.right - overlap.left >= monW * 95 / 100 &&
+          overlap.bottom - overlap.top >= monH * 95 / 100) {
+        auto& prior = p->baseline.existing;
+        if (!p->tracking) prior.push_back(hwnd);
+        else if (p->baseline.ready && (hwnd == p->baseline.candidate ||
+                 (p->now < p->baseline.acceptUntil &&
+                  std::find(prior.begin(), prior.end(), hwnd) == prior.end()))) {
+          p->baseline.candidate = hwnd;
+          p->found = true;
+          return FALSE;
+        }
+      }
+    }
+
     const bool isCoreWindow = equalsIgnoreCaseW(cls, L"Windows.UI.Core.CoreWindow");
     if (!isTopmost && !isCoreWindow) return TRUE;
 
@@ -448,6 +522,7 @@ inline bool isScreenshotOverlayVisible(DWORD selfPid) {
     return TRUE;
   }, reinterpret_cast<LPARAM>(&ctx));
 
+  if (!tracking) baseline.ready = true;
   return ctx.found;
 }
 #endif

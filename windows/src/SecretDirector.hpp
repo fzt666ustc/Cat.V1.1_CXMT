@@ -2,6 +2,8 @@
 
 #include "../../shared/CatSecrets.h"
 #include <string>
+#include <algorithm>
+#include <cmath>
 
 // The monotonic render clock drives idle windows and poses. Only an actual
 // draw opportunity consults the separate, persistent wall-clock history.
@@ -12,9 +14,11 @@ class SecretDirector {
   double started = 0, releasing = -1;
   bool awakeTried = false, sleepTried = false;
   CsRound round{};
+  bool dreamedThisNap=false;
 
   void stop() {
     id = -1;
+    visibility=1; clock=0;
     releasing = -1;
     skinId.clear();
   }
@@ -23,6 +27,8 @@ public:
   int id = -1;
   float elapsed = 0, gain = 1, side = 1;
 
+  float clock=0,visibility=1;
+  bool dreaming() const {return running()&&cs_sleep(id);}
   bool running() const { return id >= 0; }
 
   void pause() {
@@ -32,7 +38,9 @@ public:
 
   template<class Roll, class Draw>
   void tick(double now, const std::string& skin, bool busy, bool pointing,
-            bool sleeping, bool awake, float watching, Roll roll, Draw draw) {
+            bool sleeping, bool awake, float watching, Roll roll, Draw draw, bool announcement=false) {
+    if(!sleeping) dreamedThisNap=false;
+    float dt=static_cast<float>(std::clamp(now-lastTick,0.0,0.85));
     if ((lastTick >= 0 && (now < lastTick || now - lastTick > 0.85)) ||
         (running() && skinId != skin)) pause();
     lastTick = now;
@@ -44,7 +52,7 @@ public:
     }
 
     if (running()) {
-      if (releasing < 0 && (busy || pointing)) {
+      if (releasing < 0 && (busy || pointing || (dreaming() && !sleeping))) {
         if (!busy && id == caught && now - started >= 2.84) {
           // When spotted mid-peek, skip the hold and finish the retreat.
           if (now - started < 3.87) started = now - 3.87;
@@ -57,6 +65,12 @@ public:
         const double t = (now - releasing) / (cs_sleep(id) ? 0.34 : 0.285);
         if (t >= 1) stop();
         else gain = static_cast<float>(1 - t*t*(3 - 2*t));
+      } else if (dreaming()) {
+        const double age=now-started, length=cs_duration(id);
+        double t=std::min(age,length)+.48*std::max(0.,age-length);
+        clock=static_cast<float>(t);
+        elapsed=static_cast<float>(std::fmod(t,length));
+        visibility=std::clamp(visibility+dt*(announcement?-8.f:4.f),0.f,1.f);
       } else if (now - started >= cs_duration(id)) {
         stop();
       } else {
@@ -68,7 +82,7 @@ public:
       return;
     }
 
-    if (busy || pointing || (awakeTried && sleepTried)) return;
+    if (announcement || dreamedThisNap || busy || pointing || (awakeTried && sleepTried)) return;
     if (wait == 0) wait = 20 + roll() * 13;
     const double idle = now - lastBusy;
     if (idle < wait) return;
@@ -79,6 +93,8 @@ public:
     id = draw(sleeping, round);
     if (round.baselineStarted || sleeping) awakeTried = sleepTried = true;
     if (!running()) return;
+    if(dreaming()) dreamedThisNap=true;
+    visibility=1; clock=0;
     started = now;
     skinId = skin;
     elapsed = 0;

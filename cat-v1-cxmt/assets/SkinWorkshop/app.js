@@ -6,6 +6,7 @@
   const Renderer = window.KuroRenderer;
   const Analyzer = window.KuroPhotoAnalyzer;
   const DecoLib = window.KuroDecorations;
+  const DeskProps = window.CatDeskProps;
   const PixelLayers = window.KuroPixelLayers || null;
   const CAT_VERSION = '1.7.1';
   let usesPixelLayers = false;
@@ -468,8 +469,20 @@
       if (skinAuthorInput) skinAuthorInput.value = rawSkin.author;
     }
     if (!rawSkin.decorations) rawSkin.decorations = [];
+    rawSkin.decorations.forEach(DecoLib.restoreCountdown);
     if (selectedDecoIdx >= rawSkin.decorations.length) selectedDecoIdx = -1;
     resolvedSkin = Spec.resolveSkin(rawSkin);
+    // The renderer draws the real photo face as layer zero. A skin made
+    // in another editor may have put it elsewhere. Align the editable
+    // layer indices before hit tests so dragging a prop never moves a face.
+    if (resolvedSkin.hasPhotoHead) {
+      const photo = rawSkin.decorations.indexOf(Spec.photoLayer(rawSkin));
+      if (photo > 0) {
+        rawSkin.decorations.unshift(...rawSkin.decorations.splice(photo, 1));
+        if (selectedDecoIdx === photo) selectedDecoIdx = 0;
+        else if (selectedDecoIdx >= 0 && selectedDecoIdx < photo) selectedDecoIdx++;
+      }
+    }
     refitWornNameTagToShape();
     if (PixelLayers && usesPixelLayers) PixelLayers.attachToResolvedSkin(resolvedSkin);
     document.getElementById('photo-template-options').hidden=!resolvedSkin.hasPhotoHead;
@@ -492,7 +505,7 @@
           } else if (Spec.compareVersions(req.version, CAT_VERSION) > 0) {
             validationPill.className = 'validation-pill warn';
             validationPill.textContent = `⚠ 需 KuroCat ${req.version}+ · ${kb} KB`;
-            validationPill.title = `此皮肤使用了透明纸贴图或新版图层选项，需 KuroCat ${req.version}+（Mac 三狗 1.7.1 可直接导入；Windows V1.3 基于 ${CAT_VERSION} 暂不支持）。`;
+            validationPill.title = `此皮肤使用了透明纸贴图或新版图层选项，需 KuroCat ${req.version}+（当前 Cat 支持至 ${CAT_VERSION}）。`;
           } else {
             validationPill.className = 'validation-pill ok';
             validationPill.textContent = `✓ 桌宠 ${req.version}+ 可用 · ${kb} KB`;
@@ -1267,11 +1280,13 @@
         const ldy = sdx * s + sdy * c;
         const osx = Math.max(0.2, draggingDeco.offsetScaleX || 1);
         const osy = Math.max(0.2, draggingDeco.offsetScaleY || 1);
-        rawD.offsetX = Spec.round2(Spec.clamp(draggingDeco.origOffsetX + ldx / osx, -120, 120));
-        rawD.offsetY = Spec.round2(Spec.clamp(draggingDeco.origOffsetY + ldy / osy, -120, 120));
+        const bounds = Spec.decorationBounds(rawD.anchor);
+        rawD.offsetX = Spec.round2(Spec.clamp(draggingDeco.origOffsetX + ldx / osx, bounds.minX, bounds.maxX));
+        rawD.offsetY = Spec.round2(Spec.clamp(draggingDeco.origOffsetY + ldy / osy, bounds.minY, bounds.maxY));
       } else if (draggingDeco.mode === 'scale') {
         const curDist = Math.max(4, Math.hypot(pos.x - draggingDeco.center.x, pos.y - draggingDeco.center.y));
-        rawD.scale = Spec.round2(Spec.clamp(draggingDeco.origScale * (curDist / draggingDeco.startDist), 0.15, 3.0));
+        const desk = rawD.anchor === 'desk';
+        rawD.scale = Spec.round2(Spec.clamp(draggingDeco.origScale * (curDist / draggingDeco.startDist), desk ? 0.05 : 0.15, desk ? 4 : 3));
       } else if (draggingDeco.mode === 'rotate') {
         const ang = Math.atan2(pos.y - draggingDeco.center.y, pos.x - draggingDeco.center.x);
         let deg = draggingDeco.origRot + ((ang - draggingDeco.startAngle) * 180) / Math.PI;
@@ -1384,6 +1399,7 @@
     if (draggingDeco) {
       draggingDeco = null;
       syncSkin(true);
+      commitHistoryNow();
     }
     if (live.draggingCat) {
       finishCatDrag();
@@ -1391,6 +1407,18 @@
   });
 
   catCanvas.addEventListener('pointercancel', () => {
+    if (draggingDeco) {
+      const d = rawSkin.decorations[selectedDecoIdx];
+      if (d) {
+        if (draggingDeco.mode === 'move') {
+          d.offsetX = draggingDeco.origOffsetX;
+          d.offsetY = draggingDeco.origOffsetY;
+        } else if (draggingDeco.mode === 'rotate') d.rotation = draggingDeco.origRot;
+        else if (draggingDeco.mode === 'scale') d.scale = draggingDeco.origScale;
+      }
+      draggingDeco = null;
+      syncSkin(true);
+    }
     if (live.draggingCat) {
       live.draggingCat = null;
     }
@@ -1495,6 +1523,18 @@
       if (!partSelection) {
         e.preventDefault();
         removeDecoration(selectedDecoIdx);
+        return;
+      }
+    }
+    if (document.activeElement === catCanvas && rawSkin.decorations?.[selectedDecoIdx]?.anchor === 'desk') {
+      const delta = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}[e.key];
+      if (delta && !e.defaultPrevented) {
+        e.preventDefault();
+        const d = rawSkin.decorations[selectedDecoIdx], bounds = Spec.decorationBounds('desk');
+        const step = e.shiftKey ? 8 : 1;
+        d.offsetX = Spec.clamp((d.offsetX || 0) + delta[0]*step, bounds.minX, bounds.maxX);
+        d.offsetY = Spec.clamp((d.offsetY || 0) + delta[1]*step, bounds.minY, bounds.maxY);
+        syncSkin(true);
         return;
       }
     }
@@ -2120,6 +2160,9 @@
     officialGrid.innerHTML = '';
     presetGrid.innerHTML = '';
 
+    const kittens = document.getElementById('kitten-template-grid');
+    kittens.replaceChildren(...window.KuroKittenPresets.build().map(
+      ({spec,tag,papers}) => createTemplateCard(spec, tag, papers)));
     const templates = window.KuroOfflineTemplates || {};
     for (const tpl of Spec.OFFICIAL_TEMPLATES) {
       const specObj = templates[tpl.file] || tpl.fallback;
@@ -2134,7 +2177,7 @@
     if (demo) presetGrid.appendChild(createTemplateCard(demo, '官方曲线示例'));
   }
 
-  function createTemplateCard(specObj, tag) {
+  function createTemplateCard(specObj, tag, papers) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'tpl-card';
@@ -2142,12 +2185,19 @@
     const thumbWrap = document.createElement('div');
     thumbWrap.className = 'tpl-thumb';
     const c = document.createElement('canvas');
-    c.width = 108;
-    c.height = 96;
+    c.width = papers ? 450 : 108;
+    c.height = papers ? 400 : 96;
     const ctx = c.getContext('2d');
     const st = Renderer.createDefaultState();
     st.time = 0.4;
-    Renderer.drawScene(ctx, Spec.resolveSkin(specObj), st, { kbTheme: 'classicMilk' });
+    const preview=Spec.resolveSkin(specObj);
+    if(papers) {
+      preview._livePartTextures=papers;
+      ctx.translate(c.width/2,c.height/2);
+      ctx.scale(1.27,1.27);
+      ctx.translate(-c.width/2,-c.height*.54);
+    }
+    Renderer.drawScene(ctx, preview, st, { kbTheme: 'classicMilk' });
     thumbWrap.appendChild(c);
 
     const info = document.createElement('div');
@@ -2163,6 +2213,9 @@
     btn.appendChild(info);
     btn.addEventListener('click', () => {
       const nextSpec = { ...deepClone(specObj), author:rawSkin.author };
+      // Encode only the chosen template; thumbnails use the live part canvases.
+      if (papers) nextSpec.partTextures=Object.fromEntries(Object.entries(papers)
+        .map(([key,canvas])=>[key,canvas.toDataURL('image/png').split(',')[1]]));
       const keep=document.getElementById('keep-photo-head').checked;
       if (!applyPhotoToBody(nextSpec,rawSkin,keep) && (!nextSpec.decorations || !nextSpec.decorations.length) && rawSkin.decorations && rawSkin.decorations.length) {
         nextSpec.decorations = deepClone(rawSkin.decorations);
@@ -2736,7 +2789,17 @@
     const geometry = Renderer.getDecorationOverlayGeometry(deco, resolvedSkin, T.seatX, T.seatY, T.headCenter, animState, T.decoAnchors);
     decoRemoveButton.hidden = geometry.hidden;
     if (geometry.hidden) return;
-    const topRight = geometry.corners[1];
+    let topRight = geometry.corners[1];
+    if (deco.anchor === 'desk') {
+      // Keep delete accessible without stealing clicks on the centre or the scale handle.
+      const margin = 12 * 360 / Math.max(1, catCanvas.clientWidth);
+      const { x, y } = geometry.center;
+      const corners = geometry.corners;
+      topRight = [corners[1],corners[0],corners[3]].find(pt =>
+        pt.x >= margin && pt.x <= 360 - margin && pt.y >= margin && pt.y <= 320 - margin &&
+        Math.hypot(pt.x-x, pt.y-y) >= margin * 1.35) ||
+        {x: x + (x < 180 ? 1 : -1) * margin * 1.6, y: y + (y < 160 ? 1 : -1) * margin * 1.6};
+    }
     decoRemoveButton.style.setProperty('--deco-remove-x', `${topRight.x / 360 * 100}%`);
     decoRemoveButton.style.setProperty('--deco-remove-y', `${topRight.y / 320 * 100}%`);
   }
@@ -2761,11 +2824,21 @@
     const oy = Math.round(d.offsetY || 0);
     const sc = typeof d.scale === 'number' ? d.scale : 1;
     const rot = Math.round(d.rotation || 0);
+    const bounds = Spec.decorationBounds(d.anchor);
+    for (const axis of ['X', 'Y']) {
+      const slider = document.getElementById('deco-offset-' + axis.toLowerCase());
+      slider.min = bounds['min'+axis];
+      slider.max = bounds['max'+axis];
+    }
     document.getElementById('deco-offset-x').value = ox;
     document.getElementById('deco-offset-x-val').textContent = ox;
     document.getElementById('deco-offset-y').value = oy;
     document.getElementById('deco-offset-y-val').textContent = oy;
-    document.getElementById('deco-scale').value = sc;
+    const scaleControl = document.getElementById('deco-scale');
+    scaleControl.min = d.anchor === 'desk' ? '0.05' : '0.15';
+    scaleControl.max = d.anchor === 'desk' ? '4' : '3';
+    scaleControl.step = d.anchor === 'desk' ? '0.01' : '0.02';
+    scaleControl.value = sc;
     document.getElementById('deco-scale-val').textContent = sc.toFixed(2);
     document.getElementById('deco-rotation').value = rot;
     document.getElementById('deco-rotation-val').textContent = `${rot}°`;
@@ -2889,13 +2962,90 @@
     updateDeskSignPreview();
   }
 
-  function syncDeskSignApplyButton() {
-    const btn = document.getElementById('btn-apply-desksign');
-    if (!btn) return;
-    const decos = rawSkin.decorations || [];
-    const worn = decos.find((d) => d._customDeskSign);
-    btn.textContent = worn ? '更新工位牌' : '摆放工位牌';
+  const clockEditors = [...document.querySelectorAll('.desk-clock-editor')];
+  for (const box of clockEditors) {
+    box.innerHTML = `
+      <div class="shift-choice">
+        <label>下班时间 <input type="time" step="60" aria-label="下班时间" required></label>
+        <button class="mini-btn" type="button" data-shift="17:30">17:30</button>
+        <button class="mini-btn" type="button" data-shift="20:30">20:30</button>
+      </div>
+      <span class="clock-hint" data-no-i18n></span>`;
+    const input = box.querySelector('input');
+    function setShift(value) {
+      const d = rawSkin.decorations[selectedDecoIdx];
+      if (d?.countdown !== 'offwork') return;
+      if (!value || DecoLib.offworkTime(value) !== value || d.offworkTime === value) {
+        input.value = d.offworkTime;
+        return;
+      }
+      commitHistoryNow();
+      d.offworkTime = value;
+      d.png = DecoLib.currentCard(d.countdown, value).png;
+      syncSkin(true);
+      commitHistoryNow();
+    }
+    input.addEventListener('change', () => setShift(input.value));
+    input.addEventListener('blur', () => { if (!input.value) syncClockEditor(); });
+    for (const b of box.querySelectorAll('[data-shift]')) b.onclick = () => setShift(b.dataset.shift);
   }
+  function syncClockEditor(tick = false) {
+    const d = rawSkin.decorations?.[selectedDecoIdx];
+    const shift = d?.countdown === 'offwork', holiday = d?.countdown === 'holiday';
+    const en = window.KuroI18n.lang === 'en';
+    for (const box of clockEditors) {
+      box.hidden = !shift && !holiday;
+      if (box.hidden) continue;
+      box.querySelector('.shift-choice').hidden = !shift;
+      const hint = box.querySelector('.clock-hint');
+      if (shift) {
+        const target = DecoLib.offworkTime(d.offworkTime);
+        const input = box.querySelector('input');
+        if (!tick || input !== document.activeElement) input.value = target;
+        for (const b of box.querySelectorAll('[data-shift]'))
+          b.setAttribute('aria-pressed', String(b.dataset.shift === target));
+        hint.textContent = en ? 'Local time · saved with this skin' : '按本机时间，每天重算，随皮肤保存';
+      } else {
+        const info = window.DeskHoliday.next();
+        const names = {'元旦':"New Year",'春节':'Spring Festival','清明':'Qingming','五一':'Labour Day','端午':'Dragon Boat','中秋':'Mid-Autumn','国庆':'National Day','双节':'Mid-Autumn & National Day'};
+        const range = info.start.slice(5).replace('-', '/') + (info.end===info.start?'':' – '+info.end.slice(5).replace('-', '/'));
+        hint.textContent = en
+          ? (info.estimated ? 'Estimated · ' : '') + names[info.name] + '  ' + range + ' · Counts to the first day off in China'
+          : (info.estimated ? '预计' : '') + info.name + '假期  ' + range + '  ·  从连休第一天算起，补班日除外';
+      }
+    }
+  }
+  window.addEventListener('kurocat:langchange', () => syncClockEditor());
+
+  // Snapshot images stay in the edit history. Refresh only visible faces, never
+  // rebuild the gallery, change focus or mark a draft as edited when time passes.
+  let cardDay = DecoLib.chinaDay(), cardMinute = DecoLib.clockMinute(), cardTimer;
+  function refreshClocks() {
+    clearTimeout(cardTimer);
+    const day = DecoLib.chinaDay(), minute = DecoLib.clockMinute();
+    if (cardDay !== day || minute !== cardMinute) {
+      cardDay = day; cardMinute = minute;
+      for (const d of resolvedSkin.decorations || []) {
+        const card = DecoLib.currentCard(d.countdown, d.offworkTime);
+        if (card) d.png = card.png;
+      }
+      Renderer.preloadDecorations(resolvedSkin.decorations);
+      for (const img of document.querySelectorAll('img[data-countdown]')) {
+        const kind = img.dataset.countdown;
+        const d = img.dataset.clockIndex == null
+          ? rawSkin.decorations.find(item => item.countdown === kind)
+          : rawSkin.decorations[img.dataset.clockIndex];
+        const card = DecoLib.currentCard(kind, d?.offworkTime);
+        if (card && img.src !== card.dataUrl) img.src = card.dataUrl;
+      }
+      syncClockEditor(true);
+    }
+    if (!document.hidden) cardTimer = setTimeout(refreshClocks, 60050 - Date.now()%60000);
+  }
+  document.addEventListener('visibilitychange', refreshClocks);
+  window.addEventListener('pageshow', refreshClocks);
+  window.addEventListener('focus', refreshClocks);
+  refreshClocks();
 
   function renderDecorationsUI() {
     const decos = rawSkin.decorations || (rawSkin.decorations = []);
@@ -2906,6 +3056,7 @@
     const decoDrawerBtn = document.getElementById('btn-open-deco-drawer');
     if (decoDrawerBtn) decoDrawerBtn.classList.toggle('active', decos.length > 0);
 
+    const firstAccessory = resolvedSkin.hasPhotoHead ? 1 : 0;
     const activeList = document.getElementById('decos-active-list');
     if (activeList) {
       activeList.innerHTML = '';
@@ -2921,7 +3072,12 @@
           const thumb = document.createElement('div');
           thumb.className = 'deco-item-thumb';
           const img = document.createElement('img');
-          img.src = d.png.startsWith('data:') ? d.png : `data:image/png;base64,${d.png}`;
+          const png = DecoLib.currentCard(d.countdown, d.offworkTime)?.png || d.png;
+          img.src = png.startsWith('data:') ? png : `data:image/png;base64,${png}`;
+          if (d.countdown) {
+            img.dataset.countdown = d.countdown;
+            img.dataset.clockIndex = String(idx);
+          }
           img.alt = d._label || '配饰';
           thumb.appendChild(img);
 
@@ -2941,7 +3097,7 @@
           const acts = document.createElement('div');
           acts.className = 'layer-actions';
 
-          if (idx > 0) {
+          if (idx > firstAccessory) {
             const upBtn = document.createElement('button');
             upBtn.type = 'button';
             upBtn.className = 'mini-btn';
@@ -2958,7 +3114,7 @@
             acts.appendChild(upBtn);
           }
 
-          if (idx < decos.length - 1) {
+          if (idx >= firstAccessory && idx < decos.length - 1) {
             const downBtn = document.createElement('button');
             downBtn.type = 'button';
             downBtn.className = 'mini-btn';
@@ -2981,8 +3137,9 @@
             customEditBtn.className = 'mini-btn';
             customEditBtn.textContent = '编辑';
             customEditBtn.addEventListener('click', () => {
-              const targetCard = document.getElementById(d._customDeskSign ? 'desksign-maker-card' : 'nametag-maker-card');
-              const targetInput = document.getElementById(d._customDeskSign ? 'desksign-text' : 'nametag-text');
+              if (d._customDeskSign) { selectDecoration(idx); DeskProps.openSign(); return; }
+              const targetCard = document.getElementById('nametag-maker-card');
+              const targetInput = document.getElementById('nametag-text');
               if (targetCard) targetCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
               if (targetInput) setTimeout(() => { targetInput.focus(); targetInput.select(); }, 80);
             });
@@ -2999,7 +3156,7 @@
           const delBtn = document.createElement('button');
           delBtn.type = 'button';
           delBtn.className = 'mini-btn danger';
-          delBtn.textContent = '摘下';
+          delBtn.textContent = d.anchor === 'desk' ? '移除' : '摘下';
           delBtn.addEventListener('click', () => removeDecoration(idx));
           acts.appendChild(delBtn);
 
@@ -3011,11 +3168,12 @@
     }
 
     updateDecoInspectorValues();
+    syncClockEditor();
 
     // Built-in Wardrobe Gallery
     const gallery = document.getElementById('deco-gallery');
     if (gallery && DecoLib) {
-      const builtins = DecoLib.getBuiltins();
+      const builtins = DeskProps.catalog();
       const filtered = decoFilterCat === 'all'
         ? builtins
         : (decoFilterCat === 'cxmt'
@@ -3058,71 +3216,59 @@
         gallery.appendChild(ntCard);
       }
 
-      if ((decoFilterCat === 'all' || decoFilterCat === 'desk' || decoFilterCat === 'cxmt') && typeof DecoLib.renderDeskSignDecoration === 'function') {
-        const wornSign = decos.find((d) => d._customDeskSign);
-        const signPreviewData = wornSign
-          ? (wornSign.png.startsWith('data:') ? wornSign.png : `data:image/png;base64,${wornSign.png}`)
-          : DecoLib.renderDeskSignDecoration(deskSignState).dataUrl;
-        const dsCard = document.createElement('button');
-        dsCard.type = 'button';
-        dsCard.className = 'deco-card deco-card-custom' + (wornSign ? ' worn' : '');
-        const dsThumb = document.createElement('div');
-        dsThumb.className = 'deco-card-thumb';
-        const dsImg = document.createElement('img');
-        dsImg.src = signPreviewData;
-        dsImg.alt = '定制长鑫工位牌';
-        dsThumb.appendChild(dsImg);
-        const dsName = document.createElement('span');
-        dsName.className = 'deco-card-name';
-        dsName.textContent = wornSign ? (wornSign._label || '长鑫工位牌') : '定制长鑫工位牌';
-        const dsTag = document.createElement('span');
-        dsTag.className = 'deco-card-tag';
-        dsTag.textContent = wornSign ? '✓ 编辑工位牌' : '自定义文字';
-        dsCard.appendChild(dsThumb);
-        dsCard.appendChild(dsName);
-        dsCard.appendChild(dsTag);
-        dsCard.addEventListener('click', () => {
-          if (!decos.some((d) => d._customDeskSign)) {
-            applyDeskSignDecoration(false);
-          } else {
-            const idx = decos.findIndex((d) => d._customDeskSign);
-            if (idx >= 0) selectDecoration(idx);
-          }
-          if (window.KuroExplodedStudio && typeof window.KuroExplodedStudio.openDrawer === 'function') {
-            window.KuroExplodedStudio.openDrawer('accessories');
-          }
-          const cardEl = document.getElementById('desksign-maker-card');
-          if (cardEl) setTimeout(() => cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 30);
-          const inp = document.getElementById('desksign-text');
-          if (inp) setTimeout(() => { inp.focus(); inp.select(); }, 90);
-        });
-        gallery.appendChild(dsCard);
+      if (['all','desk','cxmt'].includes(decoFilterCat)) {
+        const sign = decos.find(d => d._customDeskSign);
+        gallery.appendChild(DeskProps.customCard('custom-sign', '定制长鑫工位牌',
+          sign ? '✓ 编辑工位牌' : '自定义文字', sign?.png || DecoLib.renderDeskSignDecoration(deskSignState).png,
+          !!sign, () => {
+            if (sign) selectDecoration(decos.indexOf(sign));
+            DeskProps.openSign();
+          }));
       }
-
+      if (decoFilterCat === 'desk') {
+        gallery.appendChild(DeskProps.customCard('upload', '自定义摆件', '选择图片', null, false, () => {
+          document.getElementById('deco-upload-anchor').value = 'desk';
+          document.getElementById('deco-file-input').click();
+        }));
+      }
       for (const b of filtered) {
-        const wornIdx = decos.findIndex((d) => d._builtinId === b.id);
+        const wornIdx = DeskProps.find(decos, b);
+        const desk = b.anchor === 'desk';
+        const adjustable = b.countdown === 'offwork' || b.countdown === 'holiday';
         const card = document.createElement('button');
         card.type = 'button';
         card.className = 'deco-card' + (wornIdx >= 0 ? ' worn' : '');
         const aLabel = (DecoLib.ANCHOR_META[b.anchor] && DecoLib.ANCHOR_META[b.anchor].short) || b.anchor;
+        if (desk) card.dataset.prop = b.id;
+        const dataUrl = b.countdown ? DecoLib.currentCard(b.countdown, decos[wornIdx]?.offworkTime).dataUrl : b.dataUrl;
+        const badge = wornIdx < 0 ? aLabel : !desk ? '✓ 已佩戴' : adjustable ? '✓ 微调' : '✓ 已摆放';
+        card.title = b.name;
         card.innerHTML = `
-          <div class="deco-card-thumb"><img src="${b.dataUrl}" alt="${b.name}" /></div>
+          <div class="deco-card-thumb"><img src="${dataUrl}" alt="" /></div>
           <span class="deco-card-name">${b.name}</span>
-          <span class="deco-card-tag">${wornIdx >= 0 ? '✓ 已佩戴' : aLabel}</span>
+          <span class="deco-card-tag">${badge}</span>
         `;
+        if (b.countdown) card.querySelector('img').dataset.countdown = b.countdown;
         card.addEventListener('click', () => {
           if (wornIdx >= 0) {
+            if (adjustable) {
+              selectDecoration(wornIdx);
+              catCanvas.focus({preventScroll:true});
+              return;
+            }
             removeDecoration(wornIdx);
-            showToast(`已摘下「${b.name}」`);
+            showToast(desk ? `已移除「${b.name}」` : `已摘下「${b.name}」`);
             return;
           }
           if (decos.length >= 8) {
             showToast('最多同时佩戴 8 件配饰，请先摘下一件');
             return;
           }
-          decos.push({
+          commitHistoryNow();
+          decos.push(DeskProps.place({
             _label: b.name,
             _builtinId: b.id,
+            countdown: b.countdown,
             _defaultPos: { anchor: b.anchor, offsetX: b.offsetX, offsetY: b.offsetY, scale: b.scale, rotation: b.rotation },
             pendant: b.pendant ? Object.assign({}, b.pendant) : undefined,
             png: b.png,
@@ -3131,19 +3277,22 @@
             offsetY: b.offsetY,
             scale: b.scale,
             rotation: b.rotation
-          });
+          }, decos));
           selectedDecoIdx = decos.length - 1;
           editingRegionIdx = -1;
           editModeBanner.hidden = true;
           if (pen) exitPen();
           syncSkin(true);
-          showToast(`已佩戴「${b.name}」，可直接在小猫身上拖动微调`);
+          commitHistoryNow();
+          if (desk) catCanvas.focus({preventScroll:true});
+          showToast(desk ? `已摆放「${b.name}」，可直接拖动微调` : `已佩戴「${b.name}」，可直接在小猫身上拖动微调`);
         });
         gallery.appendChild(card);
       }
     }
     syncNameTagApplyButton();
-    syncDeskSignApplyButton();
+    document.getElementById('btn-apply-desksign').textContent =
+      decos.some(d => d._customDeskSign) ? '更新工位牌' : '摆放工位牌';
   }
 
   // Decoration inspector controls
@@ -3168,7 +3317,7 @@
       document.getElementById(valId).textContent = (isFloat ? v.toFixed(2) : v) + (suffix || '');
       resolvedSkin = Spec.resolveSkin(rawSkin);
     });
-    el.addEventListener('change', () => syncSkin(true));
+    el.addEventListener('change', () => { syncSkin(true); commitHistoryNow(); });
   }
   bindDecoSlider('deco-offset-x', 'offsetX', 'deco-offset-x-val', '', false);
   bindDecoSlider('deco-offset-y', 'offsetY', 'deco-offset-y-val', '', false);
@@ -3195,19 +3344,27 @@
   });
 
   document.getElementById('btn-clear-decos').addEventListener('click', () => {
-    if (!rawSkin.decorations || rawSkin.decorations.length === 0) return;
-    rawSkin.decorations = [];
+    const face = Spec.photoLayer(rawSkin);
+    const keep = d => d === face || d.anchor === 'desk';
+    if (!rawSkin.decorations?.some(d => !keep(d))) return;
+    commitHistoryNow();
+    rawSkin.decorations = rawSkin.decorations.filter(keep);
     selectedDecoIdx = -1;
     decoBanner.hidden = true;
     syncSkin(true);
-    showToast('已摘下全部配饰');
+    commitHistoryNow();
+    showToast('已摘下穿戴配饰');
   });
 
   document.querySelectorAll('#deco-category-pills .pill').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#deco-category-pills .pill').forEach((b) => b.classList.toggle('active', b === btn));
       decoFilterCat = btn.dataset.cat;
+      const upload = document.getElementById('deco-upload-anchor');
+      if (decoFilterCat === 'desk') upload.value = 'desk';
+      else if (upload.value === 'desk') upload.value = 'headTop';
       renderDecorationsUI();
+      document.getElementById('deco-gallery').scrollLeft = 0;
     });
   });
 
@@ -3226,13 +3383,16 @@
     try {
       const deco = await DecoLib.processUploadedFile(file, { anchor, removeBg });
       deco._defaultPos = { anchor: deco.anchor, offsetX: deco.offsetX, offsetY: deco.offsetY, scale: deco.scale, rotation: deco.rotation };
-      rawSkin.decorations.push(deco);
+      if (rawSkin.decorations.length >= 8) return showToast('最多同时佩戴 8 件配饰，请先摘下一件');
+      commitHistoryNow();
+      rawSkin.decorations.push(DeskProps.place(deco, rawSkin.decorations));
       selectedDecoIdx = rawSkin.decorations.length - 1;
       editingRegionIdx = -1;
       editModeBanner.hidden = true;
       if (pen) exitPen();
       syncSkin(true);
-      showToast(`已上传并佩戴「${deco._label}」，拖动可调位置与大小`);
+      commitHistoryNow();
+      showToast(anchor === 'desk' ? `已摆放「${deco._label}」，拖动可调位置与大小` : `已上传并佩戴「${deco._label}」，拖动可调位置与大小`);
     } catch (err) {
       showToast(err.message || '上传配饰失败');
     }
@@ -3469,61 +3629,32 @@
 
   // --- Custom CXMT Desk Sign Maker (摆件 · 桌面固定) ---
   function updateDeskSignPreview() {
-    const img = document.getElementById('desksign-preview-img');
-    if (!img || !DecoLib || typeof DecoLib.renderDeskSignDecoration !== 'function') return;
-    const built = DecoLib.renderDeskSignDecoration(deskSignState);
-    img.src = built.dataUrl;
+    const design = DecoLib.renderDeskSignDecoration(deskSignState);
+    document.getElementById('desksign-preview-img').src = design.dataUrl;
+    return design;
   }
 
-  function applyDeskSignDecoration(silentToast) {
-    if (!DecoLib || typeof DecoLib.renderDeskSignDecoration !== 'function') return;
-    rawSkin.decorations = rawSkin.decorations || [];
-    const decos = rawSkin.decorations;
-    const built = DecoLib.renderDeskSignDecoration(deskSignState);
-    const defaultPos = {
-      anchor: built.anchor,
-      offsetX: built.offsetX,
-      offsetY: built.offsetY,
-      scale: built.scale,
-      rotation: built.rotation
-    };
-    const existingIdx = decos.findIndex((d) => d._customDeskSign);
-    if (existingIdx >= 0) {
-      const prev = decos[existingIdx];
-      prev._label = built._label;
-      prev._deskSignConfig = built._deskSignConfig;
-      prev._defaultPos = defaultPos;
-      prev.png = built.png;
-      selectedDecoIdx = existingIdx;
-      editingRegionIdx = -1;
-      editModeBanner.hidden = true;
-      if (pen) exitPen();
-      syncSkin(true);
-      if (!silentToast) showToast(`已更新「${built._label}」`);
-      return;
-    }
-    if (decos.length >= 8) {
-      showToast('最多同时佩戴 8 件配饰，请先摘下一件');
-      return;
-    }
-    decos.push({
-      _label: built._label,
-      _customDeskSign: true,
-      _deskSignConfig: built._deskSignConfig,
-      _defaultPos: defaultPos,
-      png: built.png,
-      anchor: built.anchor,
-      offsetX: built.offsetX,
-      offsetY: built.offsetY,
-      scale: built.scale,
-      rotation: built.rotation
-    });
-    selectedDecoIdx = decos.length - 1;
+  function applyDeskSignDecoration(live = false) {
+    const design = updateDeskSignPreview();
+    const items = rawSkin.decorations;
+    const index = items.findIndex(d => d._customDeskSign);
+    if (index < 0 && live) return;
+    if (index < 0 && items.length >= 8) return showToast('最多同时佩戴 8 件配饰，请先摘下一件');
+    const {anchor,offsetX,offsetY,scale,rotation,png,_label,_deskSignConfig} = design;
+    const defaults = {anchor,offsetX,offsetY,scale,rotation};
+    const fields = {_customDeskSign:true, _deskSignConfig, _label, _defaultPos:defaults, png};
+    if (!live) commitHistoryNow();
+    if (index < 0) items.push(DeskProps.place({...defaults, ...fields}, items));
+    else Object.assign(items[index], fields);
+    selectedDecoIdx = index < 0 ? items.length - 1 : index;
     editingRegionIdx = -1;
     editModeBanner.hidden = true;
     if (pen) exitPen();
     syncSkin(true);
-    if (!silentToast) showToast(`已摆放「${built._label}」，支持自由修改文案与字体`);
+    if (!live) {
+      commitHistoryNow();
+      showToast(index < 0 ? `已摆放「${_label}」` : `已更新「${_label}」`);
+    }
   }
 
   (function initDeskSignMaker() {
@@ -3535,15 +3666,16 @@
     const fontPills = document.querySelectorAll('#desksign-font-pills .pill');
     const themeWrap = document.getElementById('desksign-theme-dots');
     const dotPills = document.querySelectorAll('#desksign-dot-pills .pill');
-    const applyBtn = document.getElementById('btn-apply-desksign');
-
-    const liveRefresh = () => {
-      updateDeskSignPreview();
-      if ((rawSkin.decorations || []).some((d) => d._customDeskSign)) {
-        applyDeskSignDecoration(true);
-      }
-    };
-
+    const liveRefresh = () => applyDeskSignDecoration(true);
+    for (const input of [textInput, headerInput]) {
+      input.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        applyDeskSignDecoration();
+      });
+    }
+    document.getElementById('btn-apply-desksign').addEventListener('click', () => applyDeskSignDecoration());
+    updateDeskSignPreview();
     if (themeWrap) {
       themeWrap.innerHTML = '';
       DecoLib.DESKSIGN_THEMES.forEach((t) => {
@@ -3577,12 +3709,6 @@
         deskSignState.text = textInput.value.slice(0, 12);
         liveRefresh();
       });
-      textInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          applyDeskSignDecoration(false);
-        }
-      });
     }
 
     textChips.forEach((chip) => {
@@ -3598,12 +3724,6 @@
       headerInput.addEventListener('input', () => {
         deskSignState.header = headerInput.value.slice(0, 14);
         liveRefresh();
-      });
-      headerInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          applyDeskSignDecoration(false);
-        }
       });
     }
 
@@ -3632,9 +3752,7 @@
       });
     });
 
-    if (applyBtn) applyBtn.addEventListener('click', () => applyDeskSignDecoration(false));
 
-    updateDeskSignPreview();
   })();
 
   // --- 60fps Interactive Animation Loop ---
@@ -3643,7 +3761,12 @@
     return a + (b - a) * k;
   }
 
+  let editorParked = false;
+  window.addEventListener('cat:resume-editor', () => {
+    if (editorParked) { editorParked = false; requestAnimationFrame(tick); }
+  });
   function tick(ts) {
+    if (window.CatStudio?.paused) { editorParked = true; return; }
     const dt = Math.min(0.05, (ts - lastTs) / 1000);
     lastTs = ts;
     animState.time += dt;
@@ -4190,6 +4313,6 @@
   commitHistoryNow();
   updateHistoryButtons();
   loadTemplatesUI();
-
+  window.CatEditorReady = true;
   requestAnimationFrame(tick);
 })();

@@ -30,7 +30,7 @@ typedef struct CsState {
 } CsState;
 
 enum { CS_LEGACY_SIZE=128, CS_CADENCE_SIZE=216, CS_LIMIT=7, CS_GAP=2700,
-       CS_WINDOW=28800, CS_AFFINITY_LIMIT=14, CS_AFFINITY_GAP=1800 };
+       CS_WINDOW=28800, CS_AFFINITY_LIMIT=14, CS_AFFINITY_GAP=600 };
 typedef char CsCheckCadenceOffset[(offsetof(CsState,lastHead)==CS_CADENCE_SIZE) ? 1 : -1];
 
 // Ephemeral, owned by the director. Never persist a pending animation.
@@ -108,7 +108,13 @@ static inline int cs_head(CsState* s,int64_t now,int day) {
     return 1;
 }
 static inline int cs_boosted(const CsState* s) {
-    return s->headToday>=51 || s->headYesterday>=51;
+    return s->headToday>=50 || s->headYesterday>=50;
+}
+// Until the first actual display of this local date, including across
+// restarts. Declined rolls and the rare ledger alone do not end the lift.
+static inline double cs_ordinary_chance(const CsState* s,int boost) {
+    int first=!s->normalToday && !s->won;
+    return boost ? (first ? 0.85 : 0.65) : (first ? 0.50 : 0.25);
 }
 // Hundredths keep the exact 10/15/20 percent boundaries.
 static inline double cs_rare_probability(const CsState* s) {
@@ -250,6 +256,8 @@ static inline int cs_attempt(CsState* s,CsRound* round,int64_t now,int day,int w
         s->counted=1;
         if (!s->won && s->dry<13) ++s->dry;
     }
+    // Keep the original 12% draw for hidden events. The increased ordinary
+    // rates below must neither advance nor consume this independent ledger.
     if (base && chanceRoll<0.12) {
         round->baselineStarted=1;
         cs_note_baseline(s,now);
@@ -266,9 +274,12 @@ static inline int cs_attempt(CsState* s,CsRound* round,int64_t now,int day,int w
         }
     }
     int boost=cs_boosted(s);
-    if (round->ordinaryTried || (!boost && !base) || !cs_ordinary_ready(s,now,boost)) return -1;
+    if (round->ordinaryTried || !cs_ordinary_ready(s,now,boost)) return -1;
     if (boost) round->ordinaryTried=1;
-    if (chanceRoll>=(boost ? 0.50 : 0.12)) return -1;
+    if (chanceRoll>=cs_ordinary_chance(s,boost)) return -1;
+    // A successful awake draw also consumes this rest's ordinary slot.
+    // An unboosted miss still permits the existing deep-sleep attempt.
+    round->ordinaryTried=1;
     int id=sleeping ? -1 : cs_routine(s,day,habitRoll,choiceRoll);
     if (id<0) id=cs_pick(s,sleeping ? 1 : 0,weekday,md,mins,payday,holiday,choiceRoll);
     if (id>=0) {

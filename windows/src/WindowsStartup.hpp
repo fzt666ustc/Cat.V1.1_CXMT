@@ -117,14 +117,22 @@ struct RegistryBackend {
     out.clear();
     DWORD type = 0, bytes = 0;
     LONG rc = RegGetValueW(HKEY_CURRENT_USER, kRunKeyPath, kValueName,
-               RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, &type, nullptr, &bytes);
+               RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, &type, nullptr, &bytes);
     if (rc != ERROR_SUCCESS) return rc;
     if (bytes < sizeof(wchar_t)) return ERROR_FILE_NOT_FOUND;
     std::wstring buf(bytes / sizeof(wchar_t) + 1, L'\0');
     rc = RegGetValueW(HKEY_CURRENT_USER, kRunKeyPath, kValueName,
-             RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, &type, buf.data(), &bytes);
+             RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, &type, buf.data(), &bytes);
     if (rc != ERROR_SUCCESS) return rc;
     buf.resize(wcslen(buf.c_str()));
+    if(type==REG_EXPAND_SZ) {
+      const DWORD needed=ExpandEnvironmentStringsW(buf.c_str(),nullptr,0);
+      if(!needed||needed>32768)return ERROR_INVALID_DATA;
+      std::wstring expanded(needed,L'\0');
+      if(ExpandEnvironmentStringsW(buf.c_str(),expanded.data(),needed)!=needed)return ERROR_INVALID_DATA;
+      expanded.resize(needed-1);
+      buf.swap(expanded);
+    }
     out = std::move(buf);
     return ERROR_SUCCESS;
   }

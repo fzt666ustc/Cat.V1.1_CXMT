@@ -346,8 +346,8 @@
     }
     resolvedSkin.partTextureOptions = {
       hideDefaultPupil: !!options.hideDefaultPupil,
-      hideDefaultNose: !!liveCanvasMap.head || !!options.hideDefaultNose,
-      hideDefaultMouth: !!liveCanvasMap.head || !!options.hideDefaultMouth,
+      hideDefaultNose: !!options.hideDefaultNose,
+      hideDefaultMouth: !!options.hideDefaultMouth,
       irisOpacity: typeof options.irisOpacity === 'number' ? Math.max(0, Math.min(1, options.irisOpacity)) : 1,
       pupilOpacity: typeof options.pupilOpacity === 'number' ? Math.max(0, Math.min(1, options.pupilOpacity)) : 1
     };
@@ -2030,8 +2030,8 @@
       out.partTextures = pt;
       out.partTextureOptions = {};
       if (options.hideDefaultPupil) out.partTextureOptions.hideDefaultPupil = true;
-      if (pt.head || options.hideDefaultNose) out.partTextureOptions.hideDefaultNose = true;
-      if (pt.head || options.hideDefaultMouth) out.partTextureOptions.hideDefaultMouth = true;
+      if (pt.head || options.hideDefaultNose) out.partTextureOptions.hideDefaultNose = !!options.hideDefaultNose;
+      if (pt.head || options.hideDefaultMouth) out.partTextureOptions.hideDefaultMouth = !!options.hideDefaultMouth;
       if (typeof options.irisOpacity === 'number' && options.irisOpacity < 0.999) {
         out.partTextureOptions.irisOpacity = Math.round(Math.max(0, Math.min(1, options.irisOpacity)) * 100) / 100;
       }

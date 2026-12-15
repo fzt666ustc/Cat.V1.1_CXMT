@@ -4,14 +4,87 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="kurocat-workshop-version" content="20261213c" />
+  <meta name="kurocat-workshop-version" content="20261216a" />
   <meta name="description" content="在浏览器中编辑、预览桌宠皮肤，并导出 .kurocat 文件。" />
   <meta name="author" content="chanke17" />
   <title>Cat 离线皮肤工坊</title>
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20261213c" />
+  <link rel="stylesheet" href="./styles.css?v=20261216a" />
 </head>
 <body>
+  <section id="plant-page" hidden aria-labelledby="desk-title">
+    <header class="desk-bar" data-no-i18n>
+      <button id="desk-back" type="button">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4 6 10l6 6"/></svg><span data-copy="back"></span>
+      </button>
+      <h1 id="desk-title" data-copy="title"></h1>
+      <div id="desk-switches" hidden>
+        <label><span data-copy="show"></span><input id="desk-enabled" type="checkbox" role="switch"></label>
+        <label><span data-copy="care"></span><input id="desk-care" type="checkbox" role="switch"></label>
+      </div>
+    </header>
+    <div class="desk-layout">
+      <div class="desk-tabs" role="group" id="desk-tabs" data-no-i18n>
+        <button type="button" data-group="plant" data-copy="plant" aria-controls="desk-items"></button>
+        <button type="button" data-group="fish" data-copy="fish" aria-controls="desk-items"></button>
+        <button type="button" data-group="cafe" data-copy="cafe" aria-controls="desk-items"></button>
+      </div>
+      <div class="desk-context" data-no-i18n>
+        <span id="desk-scope"></span>
+        <span id="desk-capacity"></span>
+      </div>
+      <div id="desk-items" class="desk-grid" role="group" data-no-i18n></div>
+      <div class="desk-inspector">
+        <div class="desk-window" data-no-i18n>
+          <img id="desk-scene" alt="" draggable="false">
+          <button id="desk-photo" type="button" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l1.6-2.4h4.8L16 6h4a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2Z"/><circle cx="12" cy="12.5" r="4.3"/></svg>
+          </button>
+        </div>
+        <div class="desk-info" id="desk-live-info" data-no-i18n>
+          <div class="desk-heading">
+            <div class="desk-label">
+              <h2 id="desk-name"></h2>
+              <button id="desk-pencil" type="button" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5.5 18.5 2l3.5 3.5-3.5 3.6M15 5.5 4 16.4 3 21l4.7-.9L18.5 9.1M15 5.5l3.5 3.6"/></svg>
+              </button>
+              <input id="desk-nick" type="text" hidden autocomplete="off" spellcheck="false" maxlength="36" dir="auto">
+            </div>
+            <button type="button" id="desk-place" hidden></button>
+          </div>
+          <div id="desk-cycle" hidden>
+            <span id="desk-growth"></span>
+            <span id="desk-estimate"></span>
+          </div>
+          <p id="desk-hint"></p>
+          <div class="desk-row" id="desk-replace" hidden>
+            <label for="desk-old" data-copy="replace"></label><select id="desk-old"></select>
+            <button type="button" id="desk-swap" data-copy="confirm"></button>
+            <button type="button" id="desk-cancel" data-copy="cancel"></button>
+          </div>
+          <div class="desk-row" id="desk-color-row" hidden>
+            <span id="desk-glaze-label"></span><div id="desk-glazes" role="group" aria-labelledby="desk-glaze-label"></div>
+            <div id="desk-size-row" hidden>
+              <label for="desk-scale" data-copy="scale"></label>
+              <input type="range" min="72" max="115" step="1" id="desk-scale"><output id="desk-amount" for="desk-scale"></output>
+              <button id="desk-reset" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v6h6M4.3 8.5a8.4 8.4 0 1 1-.4 6.3"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="desk-row" id="desk-today-row" hidden>
+            <label><input id="desk-today" type="checkbox" aria-describedby="desk-today-help"><span data-copy="todayOnly"></span></label>
+            <span id="desk-today-help" data-copy="cupHelp"></span>
+          </div>
+          <p role="status" id="desk-status" hidden></p>
+          <div id="desk-delivery">
+            <p id="desk-instruction" role="status"></p>
+            <button id="desk-send" type="button" aria-describedby="desk-instruction" disabled></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
   <div class="studio-shell sidebar-collapsed">
     <div class="studio-main">
       <!-- Unified Aligned Single-Row Topbar (56px) -->
@@ -67,6 +140,12 @@
             </button>
           </div>
           <button type="button" class="btn btn-secondary" id="btn-open-templates" title="打开内置皮肤与猫咪预设模板库">模板库</button>
+          <button id="open-cat-garden" type="button" class="btn" aria-controls="plant-page" aria-label="工位布置" title="工位布置">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M1.7 12.5h16.6M4 12.5v4.4m12-4.4v4.4M3.6 12.5l-.5-4h5l-.5 4m-2-4V6.8q0-3.4 3.7-3.4 0 3.4-3.7 3.4M12 12.4V7.6h4v4.8m0-3.9h1a1.3 1.3 0 0 1 0 2.6h-1"/>
+            </svg>
+            <span>工位布置</span>
+          </button>
           <button type="button" class="btn btn-ghost" id="btn-open-more-drawer" title="全局毛色 / 体型 / 原稿">更多</button>
           <div class="help-anchor">
             <button type="button" class="icon-btn help-btn" id="btn-open-help" title="快速上手帮助" aria-label="快速上手帮助">?</button>
@@ -280,10 +359,11 @@
               <div class="deco-dock-head-right">
                 <button type="button" class="mini-btn" id="btn-open-nametag" title="定制带小猫名字的项圈或工牌标签">定制名牌</button>
                 <label class="mini-btn deco-dock-upload" for="deco-file-input" title="上传自定义透明贴纸或配饰图片">+ 上传</label>
-                <button type="button" class="mini-btn" id="btn-open-deco-drawer" title="管理已佩戴配饰、调整层级或精确微调">已戴 <span class="tabular" id="deco-dock-count">0</span></button>
+                <button type="button" class="mini-btn" id="btn-open-deco-drawer" title="管理已佩戴配饰、调整层级或精确微调">图层 <span class="tabular" id="deco-dock-count">0</span></button>
                 <button type="button" class="mini-btn deco-dock-toggle-btn" id="btn-deco-dock-toggle" title="折叠或展开配饰条以放大绘画区" aria-expanded="true">收起</button>
               </div>
             </div>
+            <div class="desk-clock-editor" hidden></div>
             <div class="deco-dock-track">
               <button type="button" class="deco-scroll-btn" id="btn-deco-scroll-left" aria-label="向左浏览配饰" title="向左滑动">‹</button>
               <div class="deco-gallery deco-gallery-strip" id="deco-gallery"></div>
@@ -475,8 +555,9 @@ SOFTWARE.</pre>
             <div class="card-section">
               <div class="section-head">
                 <h2>精选猫咪模板</h2>
-                <span class="muted-note">新款猫模板排在前排 · 全版本可用 · 支持撤销还原</span>
+                <span class="muted-note">新款在前 · 支持拆件编辑和撤销</span>
               </div>
+              <div class="template-grid kitten-grid" id="kitten-template-grid"></div>
               <div class="template-grid" id="preset-template-grid"></div>
             </div>
 
@@ -793,15 +874,16 @@ SOFTWARE.</pre>
           <section class="tab-panel active" id="tab-decorations">
               <div class="card-section">
                 <div class="section-head">
-                  <h2>已佩戴配饰</h2>
+                  <h2>皮肤图层</h2>
                   <div class="inline-actions">
                     <span class="muted-note tabular" id="decos-count">0 / 8</span>
-                    <button type="button" class="mini-btn danger" id="btn-clear-decos">全部摘下</button>
+                    <button type="button" class="mini-btn danger" id="btn-clear-decos">摘下穿戴配饰</button>
                   </div>
                 </div>
                 <div id="decos-active-list" class="layer-list"></div>
 
                 <div id="deco-inspector" class="deco-inspector" hidden>
+                  <div class="desk-clock-editor" hidden></div>
                   <div class="deco-inspector-head">
                     <strong id="deco-inspector-title">正在微调配饰</strong>
                     <div class="inline-actions">
@@ -960,7 +1042,7 @@ SOFTWARE.</pre>
                   </div>
                   <div class="control-block">
                     <div class="control-label">配色</div>
-                    <div class="nametag-theme-dots" id="desksign-theme-dots" role="radiogroup" aria-label="工位牌配色"></div>
+                    <div class="nametag-theme-dots" id="desksign-theme-dots" role="group" aria-label="工位牌配色"></div>
                   </div>
                   <div class="control-block">
                     <div class="control-label">状态灯</div>
@@ -1054,22 +1136,28 @@ SOFTWARE.</pre>
     <p id="align-tip" role="status"></p>
   </dialog>
 
-  <script src="./i18n.js?v=20261213c"></script>
-  <script src="./spec.js?v=20261213c"></script>
-  <script src="./assets/photo-head-kernel.js?v=20261213c"></script>
-  <script src="./photo-head.js?v=20261213c"></script>
-  <script src="./renderer.js?v=20261213c"></script>
-  <script src="./pixel-layers.js?v=20261213c"></script>
-  <script src="./decorations.js?v=20261213c"></script>
-  <script src="./assets/cat-face-cascade.js?v=20261213c"></script>
-  <script src="./photo-align.js?v=20261213c"></script>
-  <script src="./photo-fit.js?v=20261213c"></script>
-  <script src="./photo-body.js?v=20261213c"></script>
-  <script src="./photo-multiview.js?v=20261213c"></script>
-  <script src="./photo-views.js?v=20261213c"></script>
-  <script src="./photo-analyzer.js?v=20261213c"></script>
-  <script src="./templates.js?v=20261213c"></script>
-  <script src="./app.js?v=20261213c"></script>
-  <script src="./exploded-studio.js?v=20261213c"></script>
+  <script src="./i18n.js?v=20261216a"></script>
+  <script src="./spec.js?v=20261216a"></script>
+  <script src="./assets/photo-head-kernel.js?v=20261216a"></script>
+  <script src="./photo-head.js?v=20261216a"></script>
+  <script src="./renderer.js?v=20261216a"></script>
+  <script src="./pixel-layers.js?v=20261216a"></script>
+  <script src="./desk-holiday.js?v=20261216a"></script>
+  <script src="./decorations.js?v=20261216a"></script>
+  <script src="./assets/cat-face-cascade.js?v=20261216a"></script>
+  <script src="./photo-align.js?v=20261216a"></script>
+  <script src="./photo-fit.js?v=20261216a"></script>
+  <script src="./photo-body.js?v=20261216a"></script>
+  <script src="./photo-multiview.js?v=20261216a"></script>
+  <script src="./photo-views.js?v=20261216a"></script>
+  <script src="./photo-analyzer.js?v=20261216a"></script>
+  <script src="./templates.js?v=20261216a"></script>
+  <script src="./kitten-presets.js?v=20261216a"></script>
+  <script src="./desk-accessories.js?v=20261216a"></script>
+  <script src="./assets/desk-ink.js?v=20261216a"></script>
+  <script src="./windows-desk.js?v=20261216a"></script>
+  <script src="./plants.js?v=20261216a"></script>
+  <script src="./app.js?v=20261216a"></script>
+  <script src="./exploded-studio.js?v=20261216a"></script>
 </body>
 </html>

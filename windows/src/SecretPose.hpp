@@ -6,9 +6,10 @@
 
 // Joints in the same 360 x 320 canvas as the Mac renderer.
 struct SecretPose {
+    static constexpr int notePose=71;
     struct Point {float x,y;};
     int id=-1;
-    float elapsed=0, gain=0;
+    float elapsed=0, gain=0, dreamClock=-1;
     float gaze=0; float gazeX=0; float gazeY=0; float turn=0; float yaw=0; float pitch=0; float tilt=0; float x=0; float y=0; float lean=0; float squash=0; float pupil=0; float closure=0; float breath=0; float earL=0; float earR=0; float fold=0; float tailX=0; float tailY=0; float lift=0; float wipe=0; float cheek=0; float lick=0; float tap=0; float tapLeft=0; float bob=0; float sleep=0; float dreamL=0; float dreamR=0; float pawL=0; float pawR=0; float exposePad=0; float curlTail=0; float chaseMouse=0;
     Point targetL{169,238},targetR{199,238},faceL{},faceR{};
     bool hasFaceL=false, hasFaceR=false, smile=false;

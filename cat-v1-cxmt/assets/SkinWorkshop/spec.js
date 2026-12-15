@@ -281,6 +281,11 @@
 
   // Validate a raw JSON object against formatVersion 1 rules (matching shared/SkinSpec.hpp)
   // --- Decorations (stickers): base64 PNG helpers shared by the editor and 喵包机 ---
+  // Desk offsets are relative to (184,226) on the fixed 360 × 320 preview.
+  const DESK_BOUNDS = Object.freeze({minX:-184,maxX:176,minY:-226,maxY:94});
+  const WORN_BOUNDS = Object.freeze({minX:-120,maxX:120,minY:-120,maxY:120});
+  function decorationBounds(anchor) { return anchor === 'desk' ? DESK_BOUNDS : WORN_BOUNDS; }
+
   const DECO_ANCHORS = ['headTop', 'face', 'neck', 'tailTip', 'desk'];
   const PENDANT_MODES = ['collarSplit', 'topRing'];
 
@@ -666,16 +671,20 @@
       regions,
       marks,
       decorations: (raw.decorations || []).filter((d) => d && DECO_ANCHORS.includes(d.anchor) && pngInfo(d.png)).slice(0, 8).map((d) => {
+        const bounds = decorationBounds(d.anchor);
+        const card = global.KuroDecorations?.currentCard(d.countdown, d.offworkTime);
         const out = {
-          png: stripDataUrl(d.png),
+          png: card ? card.png : stripDataUrl(d.png),
           anchor: d.anchor,
-          offsetX: clamp(typeof d.offsetX === 'number' ? d.offsetX : 0, -120, 120),
-          offsetY: clamp(typeof d.offsetY === 'number' ? d.offsetY : 0, -120, 120),
+          offsetX: clamp(typeof d.offsetX === 'number' ? d.offsetX : 0, bounds.minX, bounds.maxX),
+          offsetY: clamp(typeof d.offsetY === 'number' ? d.offsetY : 0, bounds.minY, bounds.maxY),
           scale: clamp(typeof d.scale === 'number' ? d.scale : 1, 0.05, 4),
           rotation: clamp(typeof d.rotation === 'number' ? d.rotation : 0, -180, 180)
         };
         const photoHead = normalizedPhotoHead(d);
         if (photoHead) out.photoHead = photoHead;
+        if (card) out.countdown = card.countdown;
+        if (card?.countdown === 'offwork') out.offworkTime = global.KuroDecorations.offworkTime(d.offworkTime);
         const pendant = normalizePendant(d.pendant, d.anchor);
         if (pendant) out.pendant = pendant;
         return out;
@@ -808,16 +817,20 @@
       const decos = raw.decorations.filter((d) => d && DECO_ANCHORS.includes(d.anchor) && pngInfo(d.png)).slice(0, 8);
       if (decos.length) {
         clean.decorations = decos.map((d) => {
+          const bounds = decorationBounds(d.anchor);
+          const card = global.KuroDecorations?.currentCard(d.countdown, d.offworkTime);
           const out = {
-            png: stripDataUrl(d.png),
+            png: card ? card.png : stripDataUrl(d.png),
             anchor: d.anchor,
-            offsetX: round2(clamp(typeof d.offsetX === 'number' ? d.offsetX : 0, -120, 120)),
-            offsetY: round2(clamp(typeof d.offsetY === 'number' ? d.offsetY : 0, -120, 120)),
+            offsetX: round2(clamp(typeof d.offsetX === 'number' ? d.offsetX : 0, bounds.minX, bounds.maxX)),
+            offsetY: round2(clamp(typeof d.offsetY === 'number' ? d.offsetY : 0, bounds.minY, bounds.maxY)),
             scale: round2(clamp(typeof d.scale === 'number' ? d.scale : 1, 0.05, 4)),
             rotation: round2(clamp(typeof d.rotation === 'number' ? d.rotation : 0, -180, 180))
           };
           const photoHead = normalizedPhotoHead(d);
           if (photoHead) out.photoHead = photoHead;
+          if (card) out.countdown = card.countdown;
+          if (card?.countdown === 'offwork') out.offworkTime = global.KuroDecorations.offworkTime(d.offworkTime);
           const pendant = normalizePendant(d.pendant, d.anchor);
           if (pendant) out.pendant = pendant;
           return out;
@@ -842,8 +855,11 @@
       const ptoOut = {};
       let hasOpt = false;
       for (const k of ['hideDefaultPupil', 'hideDefaultNose', 'hideDefaultMouth']) {
-        if (raw.partTextureOptions[k] === true) {
-          ptoOut[k] = true;
+        // A painted head may explicitly keep a live nose or mouth. Omitting
+        // false would switch both off when re-opening the exported skin.
+        if (raw.partTextureOptions[k] === true ||
+            (clean.partTextures?.head && k !== 'hideDefaultPupil' && raw.partTextureOptions[k] === false)) {
+          ptoOut[k] = raw.partTextureOptions[k];
           hasOpt = true;
         }
       }
@@ -2369,7 +2385,7 @@
     flattenRegion,
     flattenOpen,
     pointInPolygon,
-    DECO_ANCHORS,
+    DECO_ANCHORS, decorationBounds,
     stripDataUrl,
     pngInfo,
     canMirror,

@@ -79,7 +79,18 @@ struct SkinPhotoTuning {
   SkinPhotoTuning() { profiles.fill(1.f); }
 };
 
+enum class DeskCountdown { Off, Payday, Bonus, Offwork, Holiday };
+
+inline int deskShiftMinutes(const std::string& text) {
+  if (text.size()!=5 || text[2]!=':') return 1050;
+  for (int i:{0,1,3,4}) if(text[i]<'0'||text[i]>'9') return 1050;
+  int h=(text[0]-'0')*10+(text[1]-'0'), m=(text[3]-'0')*10+(text[4]-'0');
+  return h<24 && m<60 ? h*60+m : 1050;
+}
+
 struct SkinDecoration {
+  DeskCountdown countdown = DeskCountdown::Off;
+  int offworkMinutes = 1050;
   std::vector<uint8_t> png;
   int pixelWidth = 0, pixelHeight = 0;
   SkinAnchorPoint anchor = SkinAnchorPoint::HeadTop;
@@ -742,7 +753,19 @@ inline bool SkinSpec::parse(const std::string& bytes, SkinSpec& out, std::string
       bool ok = false;
       for (size_t k = 0; k < sizeof(anchors) / sizeof(anchors[0]); ++k) if (anchor->s == anchors[k]) { deco.anchor = (SkinAnchorPoint)k; ok = true; }
       if (!ok) continue;
-      if (!number(c, d.get("offsetX"), f + ".offsetX", -120, 120, deco.offsetX) || !number(c, d.get("offsetY"), f + ".offsetY", -120, 120, deco.offsetY) ||
+      if (const auto* mode = d.get("countdown"); mode && mode->type == Value::JString && deco.pixelWidth == 160 && deco.pixelHeight == 136) {
+        if (mode->s == "payday") deco.countdown = DeskCountdown::Payday;
+        if (mode->s == "bonus") deco.countdown = DeskCountdown::Bonus;
+        if (mode->s == "holiday") deco.countdown = DeskCountdown::Holiday;
+        if (mode->s == "offwork") {
+          deco.countdown = DeskCountdown::Offwork;
+          if (const auto* time=d.get("offworkTime"); time && time->type==Value::JString)
+            deco.offworkMinutes=deskShiftMinutes(time->s);
+        }
+      }
+      const bool desk = deco.anchor == SkinAnchorPoint::Desk;
+      if (!number(c, d.get("offsetX"), f + ".offsetX", desk ? -184 : -120, desk ? 176 : 120, deco.offsetX) ||
+        !number(c, d.get("offsetY"), f + ".offsetY", desk ? -226 : -120, 120, deco.offsetY) ||
         !number(c, d.get("scale"), f + ".scale", 0.05, 4, deco.scale) || !number(c, d.get("rotation"), f + ".rotation", -180, 180, deco.rotation)) { error = c.error; return false; }
       if (deco.anchor == SkinAnchorPoint::Neck) {
         if (const Value* pend = d.get("pendant"); pend && pend->type == Value::JObject) {

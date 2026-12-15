@@ -156,7 +156,7 @@ window.KuroPhotoViews = (() => {
           const url=URL.createObjectURL(blob),img=new Image();
           try{
             img.src=url;await img.decode();
-            await new Promise(done=>requestAnimationFrame(done));
+            await window.KuroPhotoAlign.yieldFrame();
             if(ticket!==request||front!==current())return;
             const side=base&&window.KuroMultiView.classify(img,base,fit);
             if(!side||proposals.some(x=>x.slot===side.slot)){

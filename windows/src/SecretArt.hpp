@@ -170,6 +170,25 @@ inline void replay(Graphics& g, const Word* words, unsigned size, Contact live, 
 
 inline void draw(Graphics& g,const SecretPose& p,bool behind,bool darkCoat,Contact contact={}) {
     if (p.id<0 || p.id>=70 || p.gain<=0 || !std::isfinite(p.elapsed)) return;
+    if(p.dreamClock>=0 && p.isSleep()) {
+        // The archived vector track includes its own opening/closing fades.
+        // Loop inside the fully drawn interval, dissolving into its first beat.
+        SecretPose a=p;
+        a.dreamClock=-1;
+        const float start=1.82f, last=static_cast<float>(cs_duration(p.id))-1.86f;
+        constexpr float fade=.54f;
+        const float period=last-start-fade;
+        a.elapsed=p.dreamClock<last ? p.dreamClock :
+            start+fade+std::fmod(p.dreamClock-last,period);
+        draw(g,a,behind,darkCoat,contact);
+        if(a.elapsed>last-fade){
+            float k=(a.elapsed-last+fade)/fade;
+            a.elapsed=start+k*fade;
+            a.gain*=k*k*(3-2*k);
+            draw(g,a,behind,darkCoat,contact);
+        }
+        return;
+    }
     auto track=Tracks[p.id*2+(behind?1:0)];
     if(!track.frames) return;
     Word words[MaxWords];

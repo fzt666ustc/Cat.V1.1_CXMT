@@ -6,7 +6,14 @@ window.KuroPhotoAlign=(()=>{
   const corrected=new WeakSet();
   const defaults=()=>({turns:0,roll:0,vertical:0,horizontal:0});
   const tr=s=>window.KuroI18n?.t(s)??s;
-  const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+  // WebKit may stop scheduling animation frames while the editor is behind
+  // another window. A requested image conversion is work, not an animation.
+  // Keep the normal preview cadence and yield through a task when occluded.
+  const frame=()=>new Promise(resolve=>{
+    if (document.hidden) {setTimeout(resolve,0);return;}
+    const id=requestAnimationFrame(()=>{clearTimeout(timer);resolve();});
+    const timer=setTimeout(()=>{cancelAnimationFrame(id);resolve();},120);
+  });
 
   function projection(w,h,{turns,roll,vertical,horizontal}){
     const a=(roll-turns*90)*Math.PI/180;
@@ -222,5 +229,5 @@ window.KuroPhotoAlign=(()=>{
     }
     return {open};
   }
-  return {bind,isCorrected:image=>corrected.has(image)};
+  return {bind,yieldFrame:frame,isCorrected:image=>corrected.has(image)};
 })();

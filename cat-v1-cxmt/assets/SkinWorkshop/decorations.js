@@ -29,6 +29,232 @@
   }
 
   // 18 handcrafted KuroCat-style 2x accessories across all 4 native anchor points
+  // China civil dates. Each digit is the number of days before the 5th returned by
+  // SangouGreetings::detail::adjustedPayday, January through December. Refresh these
+  // with the two native menus when their workday schedules change.
+  const advances = {
+    2025: '200200100500',
+    2026: '000250201501',
+    2027: '010351002502',
+    2028: '012000010020',
+    2029: '000010020000',
+    2030: '140121000100',
+    2031: '200100100500',
+    2032: '000001002002',
+    2033: '011002000010',
+    2034: '022100010020',
+    2035: '000110020000',
+    2036: '100200100500',
+    2037: '000200201001',
+    2038: '030001002002',
+  };
+  const DAY_MS = 86400000, CHINA_OFFSET = 28800000;
+  function chinaDay() { return Math.floor((Date.now() + CHINA_OFFSET) / DAY_MS); }
+  function countdownDays(kind, day = chinaDay()) {
+    const today = new Date(day * DAY_MS);
+    let year = today.getUTCFullYear(), month = kind === 'bonus' ? 2 : today.getUTCMonth();
+    for (;;) {
+      const fifth = Date.UTC(year, month, 5) / DAY_MS;
+      const weekday = new Date(fifth * DAY_MS).getUTCDay();
+      const advance = advances[year] ? Number(advances[year][month]) : (weekday === 0 ? 2 : weekday === 6 ? 1 : 0);
+      if (fifth - advance >= day) return fifth - advance - day;
+      if (kind === 'bonus') year++;
+      else if (++month === 12) { month = 0; year++; }
+    }
+  }
+
+  // The exported PNG is also a complete fallback for older clients.
+  function offworkTime(value) {
+    return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : '17:30';
+  }
+  function timeLeft(value, date = new Date()) {
+    const [h,m] = offworkTime(value).split(':').map(Number);
+    return Math.max(0, (h - date.getHours()) * 60 + m - date.getMinutes());
+  }
+  function clockCard(kind, time) {
+    const work = kind === 'offwork';
+    const ink = work ? '#563568' : '#145749';
+    const band = work ? '#774982' : '#187363';
+    return {
+      id: work ? 'deskOffwork' : 'deskHoliday',
+      name: work ? '下班倒计时' : '节假日倒计时',
+      countdown: kind, category: 'desk', cxmt: true, anchor: 'desk',
+      offsetX: work ? -122 : 114, offsetY: -95, scale: 0.88, rotation: 0,
+      w: 160, h: 136,
+      draw(ctx) {
+        const info = work ? null : global.DeskHoliday.next(new Date());
+        ctx.save();
+        ctx.strokeStyle = ink; ctx.lineWidth = 4;
+        drawRoundedRectPath(ctx, 7, 17, 146, 116, 16);
+        ctx.fillStyle = work ? '#DBAEDB' : '#93CBB4'; ctx.fill(); ctx.stroke();
+        drawRoundedRectPath(ctx, 6, 13, 148, 113, 14);
+        ctx.fillStyle = '#fff'; ctx.fill();
+        ctx.save(); ctx.clip(); ctx.fillStyle = band; ctx.fillRect(5,12,150,44); ctx.restore();
+        ctx.stroke();
+        for (const x of [32,128]) {
+          drawRoundedRectPath(ctx, x - 5, 2, 10, 21, 5);
+          ctx.fillStyle = work ? '#FFD293' : '#D6F0CE'; ctx.fill();
+          ctx.strokeStyle = ink; ctx.lineWidth = 3; ctx.stroke();
+        }
+        ctx.fillStyle = '#FFDC86'; ctx.beginPath();
+        if (work) {
+          ctx.arc(46,39,11,0,Math.PI*2); ctx.fill();
+          ctx.strokeStyle='#FFF'; ctx.lineWidth=2.5; ctx.stroke();
+          ctx.beginPath();ctx.moveTo(46,32);ctx.lineTo(46,39);ctx.lineTo(51,42);
+          ctx.strokeStyle=ink;ctx.stroke();
+        } else {
+          ctx.arc(36,33,6,0,Math.PI*2); ctx.fill();
+          ctx.fillStyle='#B3E1AB';ctx.beginPath();
+          ctx.moveTo(16,48);ctx.lineTo(29,32);ctx.lineTo(42,48);ctx.fill();
+          ctx.fillStyle='#FFF';ctx.beginPath();
+          ctx.moveTo(26,48);ctx.lineTo(37,38);ctx.lineTo(46,48);ctx.fill();
+        }
+        ctx.textAlign='center'; ctx.textBaseline='alphabetic';
+        function centered(text, x, y, size, width) {
+          ctx.font='800 '+size+'px system-ui,"PingFang SC","Microsoft YaHei",sans-serif';
+          const m=ctx.measureText(text);
+          ctx.fillText(text,x,y+(m.actualBoundingBoxAscent-m.actualBoundingBoxDescent)/2,width);
+        }
+        ctx.fillStyle='#FFF';
+        const title=work?'下班':(info.estimated?'预计':'')+info.name;
+        centered(title, work ? 101 : 97, 39, title.length>2 ? 22 : 26, 94);
+        ctx.fillStyle=ink;
+        if (work) {
+          const minutes=timeLeft(time);
+          if(minutes>=60) {
+            const h=Math.floor(minutes/60);
+            centered(String(h),h<10?30:33,88,h<10?43:36,41);
+            centered('时',h<10?55:62,93,22,22);
+            centered(String(minutes%60).padStart(2,'0'),h<10?93:98,88,38,46);
+            centered('分',132,93,22,22);
+          } else centered(minutes ? minutes+'分':'到点啦',80,88,43,128);
+        } else {
+          centered(info.days ? info.days+'天':'放假中',80,88,info.days>=100 ? 42 : 46,128);
+        }
+        ctx.restore();
+      }
+    };
+  }
+
+  function countdownCard(kind) {
+    const bonus = kind === 'bonus';
+    return {
+      id: bonus ? 'deskYearBonus' : 'deskMiniCalendar',
+      name: bonus ? '年终奖倒计时' : '发薪倒计时',
+      countdown: kind, category: 'desk', cxmt: true, anchor: 'desk',
+      offsetX: bonus ? 114 : -122, offsetY: -170, scale: 0.88, rotation: 0,
+      w: 160, h: 136,
+      draw(ctx) {
+        const ink = bonus ? '#B03B14' : '#144087';
+        const days = countdownDays(kind);
+        ctx.save();
+        drawRoundedRectPath(ctx, 7, 17, 146, 116, 16);
+        ctx.fillStyle = bonus ? '#EDB865' : '#91B9F4'; ctx.fill();
+        ctx.strokeStyle = ink; ctx.lineWidth = 4; ctx.stroke();
+        drawRoundedRectPath(ctx, 6, 13, 148, 113, 14);
+        ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke();
+        ctx.save(); ctx.clip();
+        const band = ctx.createLinearGradient(6, 0, 154, 0);
+        band.addColorStop(0, bonus ? '#AA3520' : '#1E4D9C');
+        band.addColorStop(1, bonus ? '#D55822' : '#2B72CD');
+        ctx.fillStyle = band; ctx.fillRect(5, 12, 150, 44);
+        ctx.restore();
+        for (const x of [32, 128]) {
+          drawRoundedRectPath(ctx, x-5, 2, 10, 21, 5);
+          ctx.fillStyle = bonus ? '#FFDB7A' : '#DEEEFF'; ctx.fill();
+          ctx.strokeStyle = ink; ctx.lineWidth = 3; ctx.stroke();
+        }
+        ctx.fillStyle = '#FFF'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = '800 26px "PingFang SC","Microsoft YaHei",sans-serif';
+        if (bonus) {
+          ctx.fillText('年终奖', 99, 39);
+          ctx.fillStyle = '#FFE982'; ctx.beginPath(); ctx.arc(37, 36, 9, 0, 2*Math.PI); ctx.fill();
+          ctx.fillStyle = '#FFBB35'; ctx.beginPath(); ctx.moveTo(18,32);
+          ctx.quadraticCurveTo(37,43,56,32); ctx.lineTo(49,47);
+          ctx.quadraticCurveTo(37,52,25,47); ctx.closePath(); ctx.fill();
+          ctx.strokeStyle = '#FFF4A7'; ctx.lineWidth = 2.3; ctx.stroke();
+        } else {
+          ctx.fillText('发薪', 103, 39);
+          drawRoundedRectPath(ctx, 29, 27, 37, 23, 4);
+          ctx.fillStyle = '#A8F2D0'; ctx.fill();
+          ctx.fillStyle = '#19725D'; ctx.beginPath(); ctx.arc(47.5,38.5,9.5,0,Math.PI*2); ctx.fill();
+          ctx.fillStyle = '#FFF'; ctx.font = 'bold 17px sans-serif'; ctx.fillText('¥',47.5,39.5);
+        }
+        // 136 × 60 white panel at (12,58). Native clients replace it on each new day.
+        ctx.fillStyle = ink;
+        ctx.font = '800 ' + (days >= 100 ? 42 : 46) + 'px system-ui,"PingFang SC","Microsoft YaHei",sans-serif';
+        const text = days ? days+'天' : '今天';
+        ctx.textBaseline = 'alphabetic';
+        const m = ctx.measureText(text);
+        ctx.fillText(text, 80, 88 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent)/2, 128);
+        ctx.restore();
+      }
+    };
+  }
+
+  // Older .kurocat files only embedded the picture. Only upgrade an exact match.
+  let legacyCalendarPng;
+  function restoreCountdown(d) {
+    if (!d.countdown && d.anchor === 'desk' && typeof d.png === 'string') {
+      const png = d.png.replace(/^data:image\/png;base64,/, '');
+      if (d._builtinId === 'deskMiniCalendar' || (png.startsWith('iVBORw0KGgoAAAANSUhEUgAAAGQAAABi') &&
+          png === (legacyCalendarPng ||= renderVectorSticker(100,98,drawLegacyCalendar).png))) {
+        d.countdown = 'payday';
+      }
+    }
+    const card = currentCard(d.countdown, d.offworkTime);
+    if (card) {
+      // Keep time passing out of edit history. Resolve and export always use the live PNG.
+      if (d._builtinId !== card.id || !d.png) d.png = card.png;
+      if (d.countdown === 'offwork') d.offworkTime = offworkTime(d.offworkTime);
+      d._label = card.name; d._builtinId = card.id;
+    }
+  }
+  const customClocks = new Map();
+  function currentCard(kind, time) {
+    if (!['payday','bonus','offwork','holiday'].includes(kind)) return null;
+    const preset = getBuiltins().find(b => b.countdown === kind);
+    if (kind !== 'offwork' || offworkTime(time) === '17:30') return preset;
+    time = offworkTime(time);
+    if (!customClocks.has(time)) {
+      if (customClocks.size >= 8) customClocks.delete(customClocks.keys().next().value);
+      const def = clockCard(kind, time);
+      customClocks.set(time, {...preset, ...renderVectorSticker(def.w, def.h, def.draw)});
+    }
+    return customClocks.get(time);
+  }
+
+  function drawLegacyCalendar(ctx) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(18, 53, 122, 0.16)';
+    ctx.beginPath(); ctx.ellipse(50, 88, 34, 6.5, 0, 0, Math.PI * 2); ctx.fill();
+    // Tent stand
+    drawRoundedRectPath(ctx, 16, 20, 68, 66, 9);
+    ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = '#12357A'; ctx.lineWidth = 3;
+    ctx.fill(); ctx.stroke();
+    // Header bar
+    ctx.save();
+    drawRoundedRectPath(ctx, 16, 20, 68, 66, 9); ctx.clip();
+    ctx.fillStyle = '#1E5CC7';
+    ctx.fillRect(16, 20, 68, 22);
+    ctx.restore();
+    drawRoundedRectPath(ctx, 16, 20, 68, 66, 9);
+    ctx.strokeStyle = '#12357A'; ctx.lineWidth = 3; ctx.stroke();
+    // Spiral rings
+    ctx.strokeStyle = '#64748B'; ctx.lineWidth = 3.2;
+    for (const rx of [32, 50, 68]) {
+      ctx.beginPath(); ctx.moveTo(rx, 12); ctx.lineTo(rx, 24); ctx.stroke();
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 9.5px "PingFang SC", system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('PAYDAY', 50, 32);
+    ctx.fillStyle = '#DC2626';
+    ctx.font = '900 30px "PingFang SC", system-ui, sans-serif';
+    ctx.fillText('5', 50, 65);
+    ctx.restore();
+  }
+
   const BUILTIN_DEFS = [
     // --- 头顶 (headTop, baseY = -30 in head space) ---
     {
@@ -1828,49 +2054,10 @@
         ctx.restore();
       }
     },
-    {
-      id: 'deskMiniCalendar',
-      name: '发薪日历牌',
-      category: 'desk',
-      cxmt: true,
-      anchor: 'desk',
-      offsetX: 112,
-      offsetY: 8,
-      scale: 0.78,
-      rotation: 0,
-      w: 100,
-      h: 98,
-      draw(ctx) {
-        ctx.save();
-        ctx.fillStyle = 'rgba(18, 53, 122, 0.16)';
-        ctx.beginPath(); ctx.ellipse(50, 88, 34, 6.5, 0, 0, Math.PI * 2); ctx.fill();
-        // Tent stand
-        drawRoundedRectPath(ctx, 16, 20, 68, 66, 9);
-        ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = '#12357A'; ctx.lineWidth = 3;
-        ctx.fill(); ctx.stroke();
-        // Header bar
-        ctx.save();
-        drawRoundedRectPath(ctx, 16, 20, 68, 66, 9); ctx.clip();
-        ctx.fillStyle = '#1E5CC7';
-        ctx.fillRect(16, 20, 68, 22);
-        ctx.restore();
-        drawRoundedRectPath(ctx, 16, 20, 68, 66, 9);
-        ctx.strokeStyle = '#12357A'; ctx.lineWidth = 3; ctx.stroke();
-        // Spiral rings
-        ctx.strokeStyle = '#64748B'; ctx.lineWidth = 3.2;
-        for (const rx of [32, 50, 68]) {
-          ctx.beginPath(); ctx.moveTo(rx, 12); ctx.lineTo(rx, 24); ctx.stroke();
-        }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = '800 9.5px "PingFang SC", system-ui, sans-serif';
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText('PAYDAY', 50, 32);
-        ctx.fillStyle = '#DC2626';
-        ctx.font = '900 30px "PingFang SC", system-ui, sans-serif';
-        ctx.fillText('5', 50, 65);
-        ctx.restore();
-      }
-    },
+    countdownCard('payday'),
+    countdownCard('bonus'),
+    clockCard('offwork'),
+    clockCard('holiday'),
 
     // --- 头顶 (headTop) +10 ---
     {
@@ -3039,13 +3226,19 @@
     }
   ];
 
-  let cachedBuiltins = null;
+  let cachedBuiltins = null, cardDay = -1, lastMinute;
+  function clockMinute() { const d = new Date(); return d.getHours()*60 + d.getMinutes(); }
   function getBuiltins() {
+    const today = chinaDay();
+    const minute = clockMinute();
     if (!cachedBuiltins) {
+      lastMinute = minute;
+      cardDay = today;
       cachedBuiltins = BUILTIN_DEFS.map((def) => {
         const rendered = renderVectorSticker(def.w, def.h, def.draw);
         return {
           id: def.id,
+          countdown: def.countdown,
           name: def.name,
           category: def.category,
           cxmt: Boolean(def.cxmt),
@@ -3060,6 +3253,15 @@
           width: rendered.width,
           height: rendered.height
         };
+      });
+    } else if (cardDay !== today || minute !== lastMinute) {
+      const newDay = cardDay !== today;
+      cardDay = today;
+      lastMinute = minute;
+      customClocks.clear();
+      BUILTIN_DEFS.forEach((def,i) => {
+        if (def.countdown && (newDay || def.countdown === 'offwork'))
+          Object.assign(cachedBuiltins[i], renderVectorSticker(def.w, def.h, def.draw));
       });
     }
     return cachedBuiltins;
@@ -3929,6 +4131,7 @@
   }
 
   global.KuroDecorations = {
+    countdownDays, chinaDay, currentCard, restoreCountdown, offworkTime, timeLeft, clockMinute,
     ANCHOR_META,
     NAMETAG_STYLES,
     NAMETAG_TAG_SHAPES,

@@ -1,0 +1,280 @@
+#pragma once
+#include "DeskGraphics.hpp"
+#include "DeskTransfer.hpp"
+#include "SangouGreetings.hpp"
+#include "../../shared/SkinSpec.hpp"
+#include <shlobj.h>
+#include <ctime>
+
+namespace catdesk {
+constexpr wchar_t key[]=L"Software\\Cat.V1_CXMT";
+struct Record {
+  uint32_t version=0x314b5344,hash=0;
+  Book book{};
+  uint32_t checksum()const{
+    uint32_t h=2166136261u;
+    const auto* bytes=reinterpret_cast<const uint8_t*>(&book);
+    for(size_t j=0;j<sizeof(Book);j++)h=(h^bytes[j])*16777619u;
+    return h;
+  }
+  bool valid()const{return version==0x314b5344&&hash==checksum()&&book.valid();}
+  static LSTATUS read(const wchar_t* slot,Record& r){
+    DWORD sz=sizeof(Record);
+    auto status=RegGetValueW(HKEY_CURRENT_USER,key,slot,RRF_RT_REG_BINARY,nullptr,&r,&sz);
+    if(status!=ERROR_SUCCESS)return status;
+    return sz==sizeof(Record)&&r.valid()?ERROR_SUCCESS:ERROR_INVALID_DATA;
+  }
+  bool save(const wchar_t* slot){
+    hash=checksum();
+    return valid()&&RegSetKeyValueW(HKEY_CURRENT_USER,key,slot,REG_BINARY,this,sizeof(Record))==ERROR_SUCCESS;
+  }
+};
+struct Calendar {
+  int day=0;
+  std::int64_t stamp=0;
+  bool dark=false,payday=false;
+  static Calendar current(){
+    SYSTEMTIME t{};GetLocalTime(&t);
+    using namespace sangou::greetings;
+    CivilDay date{t.wYear,t.wMonth,t.wDay};
+    return {int(detail::ordinal(date)-detail::ordinal({1970,1,1})),std::time(nullptr),t.wHour<6||t.wHour>=18,
+            daysUntilPayday(date)==0};
+  }
+};
+
+// A browser opened by this process can deliver a user-requested download to
+// this one random file name only. Never enumerate a folder, register a URL
+// protocol, access the clipboard, listen on a port or delete a user's file.
+struct Delivery {
+  std::string code;
+  std::wstring folder,path;
+  double until=0,check=0;
+  // The file we await is not necessarily the last one applied. A manual
+  // retry is allowed after an incomplete save or an obstructed placement.
+  int next=1,retries=0,applied=0;
+  static std::string randomId(){
+    GUID id{};if(FAILED(CoCreateGuid(&id)))return {};
+    std::string out;out.reserve(32);
+    const auto* bytes=reinterpret_cast<const uint8_t*>(&id);
+    constexpr char hex[]="0123456789abcdef";
+    for(size_t i=0;i<sizeof(id);i++){out+=hex[bytes[i]>>4];out+=hex[bytes[i]&15];}
+    return out;
+  }
+  void expect(int i){
+    next=i;retries=0;
+    path=folder.empty()?std::wstring():folder+L"\\CatDesk-"+std::wstring(code.begin(),code.end())+L"-"+std::to_wstring(next)+L".catdesk";
+  }
+  void start(double now){
+    code=randomId();folder.clear();path.clear();next=1;applied=0;
+    if(code.empty())return;
+    PWSTR location=nullptr;
+    if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads,KF_FLAG_DONT_VERIFY,nullptr,&location))&&location){
+      // Only use a normal, fixed, local Downloads folder. Network redirects
+      // and alternate save locations use explicit drop / Import instead.
+      std::wstring dir=location;
+      if(dir.size()>=3&&dir[1]==':'&&dir[2]=='\\'&&GetDriveTypeW(dir.substr(0,3).c_str())==DRIVE_FIXED){
+        bool safe=true;
+        for(size_t at=3;at<dir.size();){
+          auto j=dir.find(L'\\',at);DWORD flags=GetFileAttributesW(dir.substr(0,j).c_str());
+          if(flags==INVALID_FILE_ATTRIBUTES||!(flags&FILE_ATTRIBUTE_DIRECTORY)||
+             flags&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE)){safe=false;break;}
+          if(j==std::wstring::npos)break;
+          at=j+1;
+        }
+        if(safe)folder=dir;
+      }
+    }
+    CoTaskMemFree(location);
+    until=now+3600;check=now;expect(1);
+  }
+  bool ready(double now){
+    if(path.empty()||now<check)return false;
+    if(now>=until||next>9999){path.clear();return false;}
+    check=now+.9;
+    // The user can cancel Save or choose a different location. Check only
+    // exact, nonce-bound names, never enumerate the Downloads directory.
+    for(int i=next;i<=std::min(9999,next+3);++i){
+      auto candidate=i==next?path:folder+L"\\CatDesk-"+std::wstring(code.begin(),code.end())+L"-"+std::to_wstring(i)+L".catdesk";
+      auto a=GetFileAttributesW(candidate.c_str());
+      if(a!=INVALID_FILE_ATTRIBUTES&&!(a&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))){
+        if(i!=next)expect(i);
+        return true;
+      }
+    }
+    return false;
+  }
+};
+
+struct Runtime : Scene {
+  Delivery delivery{};
+  Obstacles obstacles{};
+  Reach reach{};
+  bool hasCard=false;
+  std::time_t cardMinute=-1;
+  std::string skin;
+  std::string previousCode;
+  int previousSeq=0;
+  int today=0;
+  bool motionAllowed=true;
+  bool ready=false,locked=false,pending=false,redraw=false,needsLayout=true;
+  double lastStep=-1,lastSave=0,fraction=0,lastMotion=-1,lastTrim=0;
+  int drag=-1,parked=-1;
+  Pos start{};
+  Place saved{},visible{};
+  bool shifted=false;
+
+  void readMotion(){
+    BOOL active=TRUE;
+    motionAllowed=!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&active,0)||active;
+    lastMotion=-1;redraw=true;
+  }
+  void load(){
+    if(ready)return;
+    ready=true;readMotion();
+    Record r;
+    auto result=Record::read(L"DeskV1",r);
+    if(result==ERROR_SUCCESS)book=r.book;
+    else if(result!=ERROR_FILE_NOT_FOUND&&result!=ERROR_PATH_NOT_FOUND){
+      // Do not overwrite damaged data or a newer format.
+      if(Record::read(L"DeskV1Previous",r)==ERROR_SUCCESS)book=r.book;
+      locked=true;
+    }
+  }
+  bool persist(const Book& b){
+    if(locked||!b.valid())return false;
+    Record old,r;
+    if(Record::read(L"DeskV1",old)==ERROR_SUCCESS)old.save(L"DeskV1Previous");
+    r.book=b;
+    if(!r.save(L"DeskV1"))return false;
+    pending=false;return true;
+  }
+  void flush(){if(pending)persist(book);}
+  void pause(){director.pause();lastStep=lastMotion=-1;fraction=0;flush();}
+  void stop(){pause();plates.trim(true);}
+  void arrange(){
+    layout=book.layout(obstacles,reach);
+    moving=false;
+    for(int j=0;j<layout.count;j++)moving|=!plant(layout.items[j].id);
+    needsLayout=false;redraw=true;
+  }
+  void useSkin(const SkinSpec& cat){
+    if(!needsLayout&&skin==cat.id)return;
+    if(drag>=0)finishDrag(false);
+    skin=cat.id;director.pause();obstacles={};
+    const auto& a=cat.shape;
+    reach={a.armSpacing,a.bodyWidth,a.armLength,a.armRootY,a.headScale};
+    hasCard=false;
+    for(const auto& d:cat.decorations)hasCard|=d.countdown!=DeskCountdown::Off;
+    for(const auto& d:cat.decorations)if(d.anchor==SkinAnchorPoint::Desk)
+      obstacles.add(184+d.offsetX,226+d.offsetY,d.pixelWidth*.5f*d.scale,d.pixelHeight*.5f*d.scale,d.rotation);
+    arrange();
+  }
+  void step(double now,const SkinSpec& cat,bool animate){
+    load();useSkin(cat);
+    if(hasCard){
+      const auto minute=std::time(nullptr)/60;
+      if(cardMinute!=minute){cardMinute=minute;redraw=true;}
+    }
+    if(!book.any())return;
+    if(now-lastTrim>=15){plates.trim();lastTrim=now;}
+    animate=animate&&motionAllowed;
+    if(moving&&animate){
+      double dt=now-lastMotion;
+      if(lastMotion>=0&&dt>0&&dt<.25)time+=float(dt);
+      redraw=true;
+    }
+    lastMotion=animate?now:-1;
+    double dt=now-lastStep;
+    if(lastStep>=0&&dt>=0&&dt<1)return;
+    if(lastStep<0)dt=0;
+    lastStep=now;
+    auto cal=Calendar::current();today=cal.day;
+    if(night!=cal.dark||gold!=cal.payday){night=cal.dark;gold=cal.payday;redraw=true;}
+    if(locked||drag>=0)return;
+    // Also expire a one-day cup after sleep or a hidden session. Never credit
+    // elapsed wall time during a suspended renderer.
+    if(book.begin(cal.day)){
+      director.pause();fraction=0;pending=true;arrange();flush();return;
+    }
+    if(!book.enabled||book.day!=cal.day||dt<=0||dt>6)return;
+    fraction+=dt;int n=int(fraction);fraction-=n;
+    bool milestone=false;
+    for(int k=0;k<Count;k++){
+      auto& it=book.data[k];
+      if(!it.kept)continue;
+      int stage=it.stage;bool full=it.fishAge(k)==180;
+      if(it.spend(k,n)){
+        pending=true;
+        if(stage!=it.stage||full!=(it.fishAge(k)==180)){redraw=true;milestone=true;}
+      }
+    }
+    if(pending&&(milestone||now-lastSave>=180)){lastSave=now;flush();}
+  }
+  void stroke(){
+    if(locked||!book.any())return;
+    auto c=Calendar::current();
+    if(book.pet(c.stamp,c.day)){pending=true;redraw=true;flush();}
+  }
+  std::wstring open(double now,int focus){
+    load();auto c=Calendar::current();
+    if(book.any()&&!locked&&book.begin(c.day)){pending=true;arrange();flush();}
+    delivery.start(now);
+    std::string hash=snapshot(book,layout,delivery.code.empty()?std::string(32,'0'):delivery.code,focus,locked,c.dark,c.payday,obstacles);
+    return std::wstring(hash.begin(),hash.end());
+  }
+  Result receive(const std::wstring& path,bool automatic){
+    load();
+    if(locked)return Result::Locked;
+    auto input=readLocal(path,1024,automatic);Transaction t;
+    if(!t.parse(input))return Result::Invalid;
+    const bool current=t.session==delivery.code;
+    if(automatic&&(!current||t.seq!=delivery.next))return Result::Invalid;
+    if((current&&t.seq<=delivery.applied)||(previousCode==t.session&&t.seq<=previousSeq))return Result::Old;
+    Book proposal=book;
+    auto result=t.apply(proposal,Calendar::current().day,obstacles,reach);
+    if(result!=Result::Applied)return result;
+    if(!persist(proposal))return Result::Storage;
+    if(current){delivery.applied=t.seq;delivery.expect(std::max(delivery.next,t.seq+1));}
+    previousCode=t.session;previousSeq=t.seq;
+    director.pause();drag=-1;
+    lastStep=-1;fraction=0;
+    book=proposal;arrange();return Result::Applied;
+  }
+  Result poll(double now){
+    if(drag>=0||!delivery.ready(now))return Result::Old;
+    auto r=receive(delivery.path,true);
+    if(r!=Result::Applied){
+      // A browser may still be finishing the destination file. Issues like
+      // a full desk or an incomplete save must not disconnect the next edit.
+      if(r==Result::Invalid&&++delivery.retries<5)return Result::Old;
+      delivery.expect(delivery.next+1);
+    }
+    return r;
+  }
+  bool grab(int k,Pos at){
+    int j=layout.index(k);
+    if(j<0||locked)return false;
+    saved=book.data[k].place;visible=layout.items[j].p;parked=book.rested();
+    start=at;drag=k;shifted=false;director.pause();redraw=true;
+    return true;
+  }
+  void move(Pos at){
+    if(drag<0)return;
+    float dx=at.x-start.x,dy=at.y-start.y;
+    if(!shifted&&std::hypot(dx,dy)<=3)return;
+    shifted=true;
+    Place p=Place{visible.x+dx,visible.y+dy,visible.scale}.bound();
+    if(book.move(drag,p,layout,obstacles,reach))arrange();
+  }
+  bool finishDrag(bool commit){
+    if(drag<0)return true;
+    bool ok=true;
+    if(shifted&&(!commit||!(ok=persist(book)))){
+      book.data[drag].place=saved;
+      if(parked>=0)book.data[parked].on=1;
+    }
+    drag=parked=-1;shifted=false;arrange();
+    return ok;
+  }
+};
+} // namespace catdesk

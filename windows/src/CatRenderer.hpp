@@ -14,10 +14,12 @@
 #include <string>
 #include "CatPhysics.hpp"
 #include "SecretRig.hpp"
+#include "DeskGraphics.hpp"
 #include "SecretArt.hpp"
 #include "TabbyCoat.hpp"
 #include "PhotoHead.hpp"
 #include "SangouGreetings.hpp"
+#include "DeskCountdown.hpp"
 #include "../../shared/CoatPatterns.hpp"
 #include "../../shared/SkinSpec.hpp"
 #include "../../shared/Rig.hpp"
@@ -300,6 +302,33 @@ public:
     return CatHitZone::None;
   }
 
+  // The visible cat has priority over a tank or cup behind it. Test the
+  // SAME transformed tail spline, including a sleeping, curling or typing tip.
+  static bool deskCovered(Pt p, const CatPhysics& source, const SkinSpec& skin) {
+    if (hitTest(p,source,skin)!=CatHitZone::None) return true;
+    std::optional<CatPhysics> copy;
+    const auto& f=secretrig::frame(source,copy);
+    const auto c=tailCurve(CatPhysics::SeatAnchor.x+f.bodyShiftX.value,
+        CatPhysics::SeatAnchor.y-std::clamp(f.scruffDrag.value,0.f,1.f)*22+restBlend(f)*10,f,skin);
+    float r=buildOf(skin).tailWidth*skin.shape.tailThickness*.5f+1.2f;
+    for(int i=0;i<=44;i++){
+      auto v=c.at({100.f*i/44.f,0});
+      if(std::hypot(p.x-v.X,p.y-v.Y)<=r)return true;
+    }
+    for(const auto& d:skin.decorations)if(d.anchor==SkinAnchorPoint::TailTip){
+      float a=d.rotation*.01745329252f,x=p.x-c.tip.X-d.offsetX,y=p.y-c.tip.Y-d.offsetY;
+      if(std::abs(x*std::cos(a)+y*std::sin(a))<d.pixelWidth*d.scale*.25f&&
+         std::abs(y*std::cos(a)-x*std::sin(a))<d.pixelHeight*d.scale*.25f)return true;
+    }
+    if(secretrig::active(f.secret)){
+      for(bool left:{true,false})if(secretrig::weight(f.secret,left)>.5f){
+        auto t=left?f.secret.targetL:f.secret.targetR;
+        if(std::hypot(t.x-p.x,t.y-p.y)<13)return true;
+      }
+    }
+    return false;
+  }
+
   static Pt peekCanvasPoint(Pt p) {
     const float inverseRadians = -PeekRotation / RadToDeg;
     const float x = (p.x - (PeekWidth - PeekHeadInset)) / PeekScale;
@@ -423,10 +452,12 @@ public:
   static bool& seatedOnlyPass() { static bool v = false; return v; }
 
   static void draw(Gdiplus::Graphics& g, const CatPhysics& source, const CatSettings& settings, const SkinSpec& skin,
-          const KeyboardSkinSpec& kbSkin, bool peek = false) {
+          const KeyboardSkinSpec& kbSkin, bool peek = false, catdesk::Scene* desk = nullptr) {
     using namespace Gdiplus;
+    if (peek || seatedOnlyPass()) desk=nullptr;
     std::optional<CatPhysics> posed;
-    const auto& physics = secretrig::frame(source,posed,peek || seatedOnlyPass() || !settings.secretMoments ||
+    const auto& physics = secretrig::frame(source,posed,peek || seatedOnlyPass() ||
+        (source.secret.id==catdesk::CarePose ? !desk || !desk->director.running() : (source.secret.id!=SecretPose::notePose && !settings.secretMoments)) ||
         source.scruffDrag.value > .005f || skin.palette.body.a <= .05 ||
         isDazed(skin) || skin.renderStyle == SkinRenderStyle::Douni || skin.renderStyle == SkinRenderStyle::Beagle);
     const auto& pose = physics.secret;
@@ -457,6 +488,7 @@ public:
       g.ScaleTransform(-1.0f, 1.0f);
     }
 
+    if (desk) desk->draw(g,false,pose.id==catdesk::CarePose);
     float breath = physics.breathingOffset();
     float seatX = CatPhysics::SeatAnchor.x + physics.bodyShiftX.value;
     float scruff = std::clamp(physics.scruffDrag.value, 0.0f, 1.0f);
@@ -525,8 +557,17 @@ public:
     float fallShiftX = dizzyFall * 56.0f;
     float fallShiftY = dizzyFall * 20.0f;
     const Pt headCenter = restingHeadPosition(physics, skin, lieS);
+    // Pour onto the soil below the cat and its tail. The can itself stays
+    // with the lifted paw, using the same solved wrist in both passes.
+    if (desk && pose.id==catdesk::CarePose && desk->director.m.act==catdesk::Water)
+      drawFrontPaws(g,seatX,seatY,breath,physics,skin,false,true,desk,true);
     auto art = [&](bool behindPaws) {
       if (!secretrig::active(pose)) return;
+      if (pose.id==catdesk::CarePose) {
+        if (desk && behindPaws) desk->draw(g,true,true);
+        else if (desk) desk->foreground(g,{headCenter.x,headCenter.y});
+        return;
+      }
       const auto saved = g.Save();
       const bool dark = skin.palette.body.luminance() < .37;
       if (behindPaws) drawSecretArt(g,pose,true,dark);
@@ -602,7 +643,7 @@ public:
     // actual face/portrait, with props split into back and front passes.
     art(true);
     if (secretrig::weight(pose,true) > .001f || secretrig::weight(pose,false) > .001f)
-      drawFrontPaws(g,seatX,seatY,breath,physics,skin,false,true);
+      drawFrontPaws(g,seatX,seatY,breath,physics,skin,false,true,desk);
 
     if (physics.musicIntensity > 0.01f) {
       drawMeetingHeadphones(g, headCenter, physics, settings.eyeTheme, skin);
@@ -3592,6 +3633,74 @@ private:
     return true;
   }
 
+  // Build only the small opaque date panel. Keep the portable PNG intact for older viewers.
+  static Gdiplus::Bitmap* countdownTile(DeskCountdown kind, std::time_t now) {
+    using namespace Gdiplus;
+    using namespace sangou::greetings;
+    const bool bonus = kind == DeskCountdown::Bonus;
+    struct Slot { std::time_t day = -1; std::unique_ptr<Bitmap> image; };
+    static thread_local Slot slots[2];
+    Slot& slot = slots[bonus ? 1 : 0];
+    const std::time_t china = now + 8 * 3600, day = china / 86400;
+    if (slot.day == day) return slot.image.get();
+    std::tm t{};
+    if (gmtime_s(&t, &china) != 0) return nullptr;
+    const CivilDay today{t.tm_year + 1900, t.tm_mon + 1, t.tm_mday};
+    const int n = bonus ? daysUntilBonus(today) : daysUntilPayday(today);
+    slot.image = std::make_unique<Bitmap>(272, 120, PixelFormat32bppPARGB);
+    slot.day = day;
+    Graphics tile(slot.image.get());
+    tile.Clear(Color(255, 255, 255, 255));
+    tile.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    FontFamily ui(L"Microsoft YaHei UI"), yahei(L"Microsoft YaHei");
+    const FontFamily* family = ui.IsAvailable() ? &ui : yahei.IsAvailable() ? &yahei : nullptr;
+    const auto text = n == 0 ? std::wstring(L"今天") : std::to_wstring(n) + L"天";
+    const float size = n >= 100 ? 82.f : 90.f;
+    Font font(family ? family : FontFamily::GenericSansSerif(), size, FontStyleBold, UnitPixel);
+    StringFormat fmt(StringFormat::GenericTypographic());
+    fmt.SetAlignment(StringAlignmentCenter);
+    fmt.SetLineAlignment(StringAlignmentCenter);
+    fmt.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsNoClip);
+    SolidBrush ink(bonus ? Color(255, 176, 59, 20) : Color(255, 20, 64, 135));
+    // Some offline Windows images lack CJK fonts. Keep both labels readable there too.
+    auto chinese = [&](bool jin, float x) {
+      GraphicsState state = tile.Save();
+      tile.TranslateTransform(x, 60);
+      tile.SetSmoothingMode(SmoothingModeAntiAlias);
+      Pen pen(&ink, 9.f);
+      pen.SetLineJoin(LineJoinRound);
+      if (jin) {
+        tile.DrawBezier(&pen,-37,-4,-21,-12,-10,-23,0,-36);
+        tile.DrawBezier(&pen,-3,-36,8,-21,22,-11,37,-5);
+        tile.DrawLine(&pen,-7,-12,5,0);
+        tile.DrawLine(&pen,-27,6,25,6);
+        tile.DrawLine(&pen,23,6,0,36);
+      } else {
+        tile.DrawLine(&pen,-30,-28,30,-28);
+        tile.DrawLine(&pen,-36,-4,36,-4);
+        tile.DrawBezier(&pen,0,-28,0,0,-1,18,-34,33);
+        tile.DrawBezier(&pen,1,-4,6,14,17,25,35,33);
+      }
+      tile.Restore(state);
+    };
+    Status result = Ok;
+    if (family) {
+      result = tile.DrawString(text.c_str(), -1, &font, RectF(-120, -60, 512, 240), &fmt, &ink);
+    } else if (n == 0) {
+      chinese(true, 89); chinese(false, 183);
+    } else {
+      const auto digits = std::to_wstring(n);
+      const float width = (float)digits.size() * size * 0.59f;
+      result = tile.DrawString(digits.c_str(), -1, &font, RectF(-66, -60, 320, 240), &fmt, &ink);
+      chinese(false, 139 + width / 2);
+    }
+    if (result != Ok) {
+      slot.day = -1;
+      return nullptr;
+    }
+    return slot.image.get();
+  }
+
   static void drawDecorations(Gdiplus::Graphics& g, float seatX, float seatY, Pt head, const CatPhysics& physics, const SkinSpec& skin,
                 const Pt* neckOverride = nullptr, const Pt* tailTipOverride = nullptr, int anchorMask = 0xF, bool flipped = false, bool chinUnderlay = false) {
     using namespace Gdiplus;
@@ -3767,6 +3876,14 @@ private:
         }
       } else {
         g.DrawImage(img, RectF(-w * 0.5f, -h * 0.5f, w, h));
+        if (d.countdown != DeskCountdown::Off) {
+          auto* tile=(d.countdown==DeskCountdown::Offwork || d.countdown==DeskCountdown::Holiday)
+            ? catdesk::calendarTile(d,std::time(nullptr)) : countdownTile(d.countdown,std::time(nullptr));
+          if(tile) {
+            const float height=tile->GetHeight()*.5f;
+            g.DrawImage(tile,RectF(-68.f,50.f-height,136.f,height));
+          }
+        }
       }
       g.Restore(st);
     }
@@ -4180,7 +4297,7 @@ private:
 
   static void drawMovingArm(Gdiplus::Graphics& g, const CatPhysics& f, const SkinSpec& skin,
                             bool left, Pt shoulder, Pt rest, Pt head, Pt physical, bool usingPaw,
-                            bool outlineOnly) {
+                            bool outlineOnly, catdesk::Scene* desk) {
     using namespace Gdiplus;
     const auto& p = f.secret;
     const auto& bd = buildOf(skin);
@@ -4202,9 +4319,11 @@ private:
     if (outlineOnly) return;
     const auto st = g.Save();
     const float radius = bd.limbEndW*.59f+a.amount*.95f;
+    if (desk && p.id==catdesk::CarePose)
+      desk->watering(g,left,{a.wrist.x,a.wrist.y},false);
     g.TranslateTransform(a.wrist.x,a.wrist.y);
     g.RotateTransform(std::atan2(a.wrist.y-a.control.y,a.wrist.x-a.control.x)*RadToDeg);
-    if (p.exposePad > 0 && (left ? p.is("beans") || p.is("highfive") || p.is("satchel") : p.is("proud"))) {
+    if (p.exposePad > 0 && (p.id==catdesk::CarePose || (left ? p.is("beans") || p.is("highfive") || p.is("satchel") : p.is("proud")))) {
       const float k = std::clamp(p.exposePad*p.gain,0.f,1.f);
       const Color pads = skin.palette.pawPads.set ? withAlpha(skin.palette.pawPads,BYTE(242*k))
                                                 : Color(BYTE(242*k),235,135,156);
@@ -4257,7 +4376,7 @@ private:
   }
 
   static void drawFrontPaws(Gdiplus::Graphics& g, float seatX, float seatY, float breath, const CatPhysics& physics,
-                            const SkinSpec& skin, bool outlineOnly = false, bool overFace = false) {
+                            const SkinSpec& skin, bool outlineOnly = false, bool overFace = false, catdesk::Scene* desk = nullptr, bool waterOnly = false) {
     Pt lPos = physics.leftPaw.point();
     Pt rPos = physics.rightPaw.point();
 
@@ -4299,12 +4418,22 @@ private:
     float idleBotX = bd.idleBotX * bw * armSp - lieS * 4.5f;
     float idleBotY = std::max(std::max(leftIdleTop.y, rightIdleTop.y) + 14.0f, (seatY + 12.0f + (armLen - 1.0f) * 16.0f) + lieS * 12.0f);
     float elbowFlare = (armLen - 1.0f) * 18.0f;
+    if (waterOnly) {
+      const bool left=desk->director.m.side()<0;
+      if (secretrig::weight(physics.secret,left)>.001f) {
+        auto arm=secretrig::solve(physics,skin,left,left?leftShoulder:rightShoulder,
+          {seatX+(left?-idleBotX:idleBotX),idleBotY},restingHeadPosition(physics,skin,lieS),left?lPos:rPos,
+          left?(lDist>=6||physics.leftPawOnMouse||physics.leftPawTyping):(rDist>=6||physics.rightPawTyping));
+        desk->watering(g,left,{arm.wrist.x,arm.wrist.y},true);
+      }
+      return;
+    }
 
     if (secretrig::weight(physics.secret,true) > .001f) {
       if (overFace || outlineOnly)
         drawMovingArm(g,physics,skin,true,leftShoulder,{seatX-idleBotX,idleBotY},
                       restingHeadPosition(physics,skin,lieS),lPos,
-                      lDist >= 6 || physics.leftPawOnMouse || physics.leftPawTyping,outlineOnly);
+                      lDist >= 6 || physics.leftPawOnMouse || physics.leftPawTyping,outlineOnly,desk);
     } else if (overFace) {
       // The unraised paw was painted in the first pass.
     } else if (lDist < 6.0f && !physics.leftPawOnMouse && !physics.leftPawTyping) {
@@ -4324,7 +4453,7 @@ private:
     if (secretrig::weight(physics.secret,false) > .001f) {
       if (overFace || outlineOnly)
         drawMovingArm(g,physics,skin,false,rightShoulder,{seatX+idleBotX,idleBotY},
-                      restingHeadPosition(physics,skin,lieS),rPos,rDist >= 6 || physics.rightPawTyping,outlineOnly);
+                      restingHeadPosition(physics,skin,lieS),rPos,rDist >= 6 || physics.rightPawTyping,outlineOnly,desk);
       return;
     }
     if (overFace) return;
