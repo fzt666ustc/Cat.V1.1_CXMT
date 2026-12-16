@@ -49,7 +49,7 @@ struct NotePreview : Prefs {
 };
 struct Scene {
 		bool meeting = false, fullscreen = false, tucked = false, redacted = false;
-		bool screenshot = false, locked = false, busy = false;
+		bool screenshot = false, locked = false, busy = false, ambientBusy = false;
 };
 struct Alert {
 		int kind = 0; // 0 none, 1 notes, 2 drink, 3 stretch, 4 both
@@ -948,7 +948,7 @@ public:
 				suppress=suppress || idle>=180 || t<coolUntil;
 				bool busy=scene.busy || canUndo(now) || t<nextOffer;
 				auto ids=due(now);
-				int kind=care(t,idle,now,suppress || scene.redacted || scene.tucked,busy || !ids.empty());
+				int kind=care(t,idle,now,suppress || scene.redacted || scene.tucked,busy || scene.ambientBusy || !ids.empty());
 				if (!busy && !suppress && !ids.empty()) {
 						offered.clear();
 						for (Id id:ids) offered.emplace_back(id,get(id)->date);

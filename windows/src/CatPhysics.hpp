@@ -990,7 +990,7 @@ public:
 
 	void step(float rawDt, const RECT& windowRect, InputEngine& engine, const CatSettings& settings,
 			 bool douniTyping = false, bool douniSkin = false, bool isClassicBuiltIn = false,
-			 bool beagleSkin = false, bool peeking = false, const Pt* peekPointer = nullptr) {
+			 bool beagleSkin = false, bool peeking = false, const Pt* peekPointer = nullptr, bool presentingNote = false) {
 		float dt = std::min(rawDt, 1.0f / 25.0f);
 		time += dt;
 		engine.pollMouse(dt);
@@ -1036,16 +1036,17 @@ public:
 		}
 
 		double lastAny = std::max(engine.lastKeyActivityTime, std::max(engine.lastMouseMoveTime, lastPetTime_));
-		const bool alwaysHunt = !peeking && !isMusicPlaying && settings.alwaysHunt;
+		const bool alwaysHunt = !peeking && !isMusicPlaying && !presentingNote && settings.alwaysHunt;
 		double idleSec = !peeking && !isMusicPlaying && !alwaysHunt && lastAny > 0.0 ? (now - lastAny) : 0.0;
-		if (activeKeys.empty() && idleSec > 42.0 && !isYawning_ && !hasYawnedThisIdle_) {
+		if (!presentingNote && activeKeys.empty() && idleSec > 42.0 && !isYawning_ && !hasYawnedThisIdle_) {
 			isYawning_ = true;
 			hasYawnedThisIdle_ = true;
 			yawnTimer_ = 0.0f;
 		}
-		if (!activeKeys.empty() || idleSec < 5.0) {
+		if (presentingNote || !activeKeys.empty() || idleSec < 5.0) {
+			// Wake through the same springs as real input, without resetting the idle clock.
 			isYawning_ = false;
-			hasYawnedThisIdle_ = false;
+			hasYawnedThisIdle_ = presentingNote && idleSec > 42.0;
 			yawnAmount = std::max(0.0f, yawnAmount - dt * 6.0f);
 		} else if (isYawning_) {
 			yawnTimer_ += dt;
@@ -1064,7 +1065,7 @@ public:
 		} else {
 			yawnAmount = std::max(0.0f, yawnAmount - dt * 4.0f);
 		}
-		if (activeKeys.empty() && idleSec > 45.0) {
+		if (!presentingNote && activeKeys.empty() && idleSec > 45.0) {
 			float targetSleep = std::min(1.0f, (float)((idleSec - 45.0) / 35.0));
 			sleepiness += (targetSleep - sleepiness) * dt * 1.5f;
 			if (sleepiness > 0.8f) {

@@ -33,6 +33,33 @@ class Wall {
 		uint64_t rev=~uint64_t{}, minute=0;
 		int count=0,style=0;
 		int bindRetries=0;
+		bool restack=true, mirror=false, checkWorkArea=true;
+		float degrees=0;
+		double orderCheck=0;
+		// Keep the paper in the same topmost band as its owner. If the shell
+		// reordered a surface, insert it immediately above Cat, below its panels.
+		void ensureOrder(){
+				if(!visible||!h||!IsWindowVisible(h)||!IsWindowVisible(pet))return;
+				restack=false;
+				orderCheck=now()+1;
+				const bool top=(GetWindowLongPtrW(pet,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
+				const bool ownTop=(GetWindowLongPtrW(h,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
+				const UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+				if(ownTop&&!top)SetWindowPos(h,HWND_NOTOPMOST,0,0,0,0,flags);
+				HWND above=GetWindow(pet,GW_HWNDPREV);
+				if(ownTop==top){
+						HWND cursor=above;
+						for(int steps=0;cursor&&steps<128;++steps){
+								if(cursor==h)return;
+								cursor=GetWindow(cursor,GW_HWNDPREV);
+						}
+						// A very deep background window is not a reason to raise the pet.
+						if(cursor)return;
+				}
+				if(!above||above==h||(!top&&(GetWindowLongPtrW(above,GWL_EXSTYLE)&WS_EX_TOPMOST)))
+						above=top?HWND_TOPMOST:HWND_TOP;
+				SetWindowPos(h,above,0,0,0,0,flags);
+		}
 		double nextBind=0;
 		double press=0,stampAt=0,liftAt=0,failUntil=0,nextDraw=0;
 		double duration=0;
@@ -61,9 +88,34 @@ class Wall {
 				c.pt.Y=fit(c.pt.Y,miny+dy,maxy-dy);
 		}
 		P trayBounds(P p)const {
-				p.X=fit(p.X,std::max(0.f,minx)+25,std::min(360.f,maxx)-25);
-				p.Y=fit(p.Y,std::max(0.f,miny)+22,std::min(320.f,maxy)-22);
-				return p;
+				const float left=std::max(0.f,minx)+25,right=std::min(360.f,maxx)-25;
+				const float top=std::max(0.f,miny)+22,bottom=std::min(320.f,maxy)-22;
+				p={fit(p.X,left,right),fit(p.Y,top,bottom)};
+				// Cover the bevel and shadow of both keyboard layouts. Project
+				// the upright box into the keyboard axes, including rotation.
+				const Pt at=CatRenderer::canvasPointToCatSpace({p.X,p.Y},mirror,degrees);
+				const Pt dx=CatRenderer::canvasPointToCatSpace({p.X+1,p.Y},mirror,degrees);
+				const Pt dy=CatRenderer::canvasPointToCatSpace({p.X,p.Y+1},mirror,degrees);
+				const float ax=dx.x-at.x,ay=dy.x-at.x,bx=dx.y-at.y,by=dy.y-at.y;
+				float loX=99-25*std::abs(ax)-22*std::abs(ay),hiX=291+25*std::abs(ax)+22*std::abs(ay);
+				float loY=235-25*std::abs(bx)-22*std::abs(by),hiY=303+25*std::abs(bx)+22*std::abs(by);
+				if(at.x<=loX||at.x>=hiX||at.y<=loY||at.y>=hiY)return p;
+				P result=p;float best=1e9f;
+				// Intersect each safe half-plane with the visible work area.
+				auto side=[&](float x,float y,float distance){
+						auto test=[&](float u,float v){
+								float sx=fit(p.X+u,left,right),sy=fit(p.Y+v,top,bottom);
+								float a=sx-p.X,b=sy-p.Y,c=a*a+b*b;
+								if(x*a+y*b>=distance-.01f&&c<best){best=c;result={sx,sy};}
+						};
+						float k=distance/(x*x+y*y);
+						test(x*k,y*k);
+						if(std::abs(y)>.0001f)for(float u:{left-p.X,right-p.X})test(u,(distance-x*u)/y);
+						if(std::abs(x)>.0001f)for(float v:{top-p.Y,bottom-p.Y})test((distance-y*v)/x,v);
+				};
+				side(ax,ay,hiX-at.x);side(-ax,-ay,at.x-loX);
+				side(bx,by,hiY-at.y);side(-bx,-by,at.y-loY);
+				return result;
 		}
 		void layout(){
 				cards.clear();
@@ -111,7 +163,7 @@ class Wall {
 				return {};
 		}
 		void release(){
-				down={};drag=false;consumed=false;dirty=true;
+				down={};drag=false;consumed=false;restack=dirty=true;
 				if(GetCapture()==h)ReleaseCapture();
 		}
 		void saved(bool ok){
@@ -136,7 +188,7 @@ class Wall {
 		}
 		void track(P at){
 				pointer=at;
-				if(!drag&&hypotf(pointer.X-origin.X,pointer.Y-origin.Y)<3.5f)return;
+				if(!drag&&hypotf(pointer.X-origin.X,pointer.Y-origin.Y)<(down.kind==Box?5.f:3.5f))return;
 				if(down.kind!=Paper&&down.kind!=Box){consumed=true;return;}
 				drag=true;
 				P q(grip.X+pointer.X-origin.X,grip.Y+pointer.Y-origin.Y);
@@ -153,6 +205,7 @@ class Wall {
 						visible=false;dirty=true;rev=~uint64_t{};
 						if(pressing())release();
 				}
+				if(m==WM_WINDOWPOSCHANGED&&lp&&!(reinterpret_cast<WINDOWPOS*>(lp)->flags&SWP_NOZORDER))restack=true;
 				if(m==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
 				if(m==WM_NCHITTEST)return covers({static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))})?HTCLIENT:HTTRANSPARENT;
 				if((!visible||mousePass)&&m>=WM_MOUSEFIRST&&m<=WM_MOUSELAST)return 0;
@@ -169,7 +222,7 @@ class Wall {
 										auto it=cards.begin()+(c-cards.data());std::rotate(it,it+1,cards.end());
 								}
 						}
-						SetCapture(h);dirty=true;return 0;
+						SetCapture(h);restack=dirty=true;return 0;
 				}
 				if(m==WM_MOUSEMOVE&&down.kind&&!consumed){
 						if(wp&MK_LBUTTON)track(mousePoint(lp));
@@ -219,7 +272,7 @@ class Wall {
 				WNDCLASSW wc{};
 				wc.lpfnWndProc=proc;wc.hInstance=GetModuleHandle(nullptr);wc.lpszClassName=L"CatPawPaper";
 				wc.hCursor=LoadCursor(nullptr,IDC_HAND);RegisterClassW(&wc);
-				CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_LAYERED|WS_EX_NOACTIVATE,wc.lpszClassName,L"",WS_POPUP,
+				CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_LAYERED|WS_EX_NOACTIVATE|(GetWindowLongPtrW(pet,GWL_EXSTYLE)&WS_EX_TOPMOST),wc.lpszClassName,L"",WS_POPUP,
 						0,0,1,1,pet,nullptr,wc.hInstance,this);
 		}
 		static void sheet(Gdiplus::Graphics& g,const Card& c,int k,bool en) {
@@ -293,10 +346,34 @@ public:
 		std::function<void(bool,Id)> open;
 		std::function<void()> changed;
 		void bind(HWND owner,Book& book){pet=owner;b=&book;}
+		static constexpr double personalSeconds=40.;
+		bool personal()const{return alert.kind==1;}
+		void workAreaChanged(){checkWorkArea=true;}
+		void ownerPosition(const WINDOWPOS& pos){
+				if(!(pos.flags&SWP_NOZORDER))restack=true;
+				if(!visible||!h||(pos.flags&SWP_HIDEWINDOW))return;
+				// Mouse moves can arrive between two render ticks. Translate the
+				// painted surface synchronously, then fit to the monitor next tick.
+				if(!(pos.flags&SWP_NOMOVE)&&!IsRectEmpty(&frame)){
+						int dx=pos.x-frame.left,dy=pos.y-frame.top;
+						if((dx||dy)&&SetWindowPos(h,nullptr,surface.left+dx,surface.top+dy,0,0,
+							SWP_NOSIZE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOACTIVATE)){
+								OffsetRect(&frame,dx,dy);OffsetRect(&surface,dx,dy);
+								checkWorkArea=true;
+						}
+				}
+				if(restack)ensureOrder();
+		}
+		void forwardPress(POINT screen,WPARAM keys){
+				if(!covers(screen)||pressing()||!IsWindowVisible(h))return;
+				ensureOrder();
+				ScreenToClient(h,&screen);
+				SendMessageW(h,WM_LBUTTONDOWN,keys,MAKELPARAM(screen.x,screen.y));
+		}
 		void workspaceChanged(){
 				// Keep the same owned surface above all desk objects. Do not
 				// raise Cat over another application or alter saved card positions.
-				dirty=true;
+				restack=dirty=true;
 				if(visible&&!IsWindowVisible(h)){
 						visible=false;rev=~uint64_t{};
 						if(pressing())release();
@@ -333,7 +410,7 @@ public:
 		void offer(const Alert& a,bool redacted,bool english){
 				if(!a.kind)return;
 				alert=a;liftAt=now();lifted={};
-				duration=12.;
+				duration=personalSeconds;rev=~uint64_t{};
 				if(a.kind==1){
 						if(!redacted&&a.ids.size()==1){
 								if(auto* n=b->get(a.ids[0])) {
@@ -365,7 +442,7 @@ public:
 				const bool stamp=stampAt>0;
 				const float a=float(t-(stamp?stampAt:liftAt)),s=stamp&&stamped.pt.X<180?-1.f:1.f;
 				float reach=stamp?ramp(a,0,.16f)*(1-ramp(a,.48f,.83f)):
-						ramp(a,.1f,1.06f)*(1-ramp(a,float(duration)-1,float(duration)));
+						ramp(a,personal()?.40f:.10f,personal()?1.35f:1.06f)*(1-ramp(a,float(duration)-1,float(duration)));
 				float nod=stamp?ramp(a,.16f,.27f)*(1-ramp(a,.3f,.67f)):0;
 				float y=stamp?156+22*nod:150+2*sinf(a*2);
 				Pt wrist=CatRenderer::canvasPointToCatSpace(Pt{184+s*67,y},flip,rotation);
@@ -376,7 +453,7 @@ public:
 				p.closure=nod*.85f;p.tailY=-reach*9;p.smile=true;p.elapsed=a;
 				pose=p;return true;
 		}
-		void update(bool show,bool english,bool redact,bool hiddenText,bool pass,bool excludeShot,bool noToast){
+		void update(bool show,bool english,bool redact,bool hiddenText,bool pass,bool excludeShot,bool noToast,bool flip=false,float rotation=0){
 				const double tick=now();
 				if(!show||!b->prefs.enabled||!IsWindowVisible(pet)){if(visible||animating())hide();return;}
 				if(!h)create();
@@ -396,7 +473,12 @@ public:
 				if(!GetWindowRect(pet,&wr)||IsRectEmpty(&wr)){hide();return;}
 				const bool moved=!EqualRect(&frame,&wr);
 				bool resized=wr.right-wr.left!=frame.right-frame.left||wr.bottom-wr.top!=frame.bottom-frame.top;
-				if(moved||!visible){
+				if(mirror!=flip||degrees!=rotation){
+						mirror=flip;degrees=rotation;rev=~uint64_t{};
+				}
+				if(moved||!visible||checkWorkArea){
+						checkWorkArea=false;
+						restack|=moved||!visible;
 						frame=wr;
 						sx=float(wr.right-wr.left)/360;sy=float(wr.bottom-wr.top)/320;
 						surface={wr.left-LONG(std::round(156*sx)),wr.top-LONG(std::round(176*sy)),wr.right+LONG(std::round(156*sx)),wr.bottom+LONG(std::round(112*sy))};
@@ -408,7 +490,8 @@ public:
 								if(l!=minx||r!=maxx||u!=miny||d!=maxy)resized=true;
 								minx=l;maxx=r;miny=u;maxy=d;
 						}
-						if(visible&&!resized)SetWindowPos(h,nullptr,surface.left,surface.top,0,0,SWP_NOACTIVATE|SWP_NOSIZE|SWP_NOZORDER);
+						if(moved&&visible&&!resized&&!SetWindowPos(h,nullptr,surface.left,surface.top,0,0,
+							SWP_NOACTIVATE|SWP_NOSIZE|SWP_NOOWNERZORDER|SWP_NOZORDER))dirty=true;
 				}
 				if(masked!=redact||concealed!=hiddenText||en!=english){
 						interrupt();masked=redact;concealed=hiddenText;en=english;
@@ -433,7 +516,7 @@ public:
 								if(alert.kind==1)b->presented(alert.ids);
 								endLift();
 						} else {
-								float k=ramp(u,0,1.06f)*(1-ramp(u,float(duration)-1.f,float(duration)));
+								float k=ramp(u,personal()?.4f:0.f,personal()?1.35f:1.06f)*(1-ramp(u,float(duration)-1.f,float(duration)));
 								lifted.pt=mix(tray,{296,144+2*sinf(u*2)},k);
 								lifted.scale=.22f+1.06f*k;
 								lifted.angle=-4*k;
@@ -444,12 +527,13 @@ public:
 				bool next=!masked&&!concealed&&!noToast&&!animating()&&(feedback||b->canUndo());
 				if(undo!=next){undo=next;dirty=true;}
 				if((animating()||(pressing()&&!consumed))&&tick>=nextDraw){dirty=true;nextDraw=tick+.016;}
+				if(visible&&(restack||tick>=orderCheck))ensureOrder();
 				if(!dirty&&visible)return;
 				if(!render(tick)){hide();return;}
 				if(!visible){
 						ShowWindow(h,SW_SHOWNOACTIVATE);
 						if(bindRetries)exclude(protect);
-						visible=true;
+						visible=true;ensureOrder();
 				}
 				dirty=false;
 		}

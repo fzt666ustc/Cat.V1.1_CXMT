@@ -6,6 +6,18 @@
 
 namespace shareprivacy {
 
+// Keep native toolbar captions and UI Automation button names in sync.
+// Never match the generic action that *starts* sharing.
+inline constexpr const wchar_t* actions[] = {
+  L"结束共享", L"停止共享", L"暂停共享", L"继续共享", L"恢复共享",
+  L"停止屏幕共享", L"结束屏幕共享", L"停止共享屏幕", L"结束共享屏幕",
+  L"暂停屏幕共享", L"继续屏幕共享", L"恢复屏幕共享",
+  L"停止共享窗口", L"结束共享窗口",
+  L"Stop Sharing", L"Stop Share", L"Stop Screen Sharing", L"Stop Sharing Screen",
+  L"Pause Sharing", L"Pause Share", L"Pause Screen Sharing",
+  L"Resume Sharing", L"Resume Share", L"Resume Screen Sharing"
+};
+
 // Owned by one background MTA thread. Destroy before CoUninitialize.
 class Controls {
   template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
@@ -20,20 +32,13 @@ class Controls {
         FAILED(client_->put_ConnectionTimeout(120)) ||
         FAILED(client_->put_TransactionTimeout(150))) return false;
 
-    // Only presenter controls, never the generic button that starts sharing.
-    static constexpr const wchar_t* captions[] = {
-      L"结束共享", L"停止共享", L"暂停共享", L"继续共享", L"恢复共享",
-      L"停止屏幕共享", L"结束屏幕共享", L"停止共享屏幕", L"结束共享屏幕",
-      L"Stop Sharing", L"Stop Share", L"Stop Screen Sharing",
-      L"Pause Sharing", L"Pause Share", L"Resume Sharing", L"Resume Share"
-    };
-    constexpr int count = sizeof(captions) / sizeof(captions[0]);
+    constexpr int count = sizeof(actions) / sizeof(actions[0]);
     Ptr<IUIAutomationCondition> names[count];
     IUIAutomationCondition* alternatives[count];
     for (int i = 0; i < count; ++i) {
       VARIANT value{};
       value.vt = VT_BSTR;
-      value.bstrVal = SysAllocString(captions[i]);
+      value.bstrVal = SysAllocString(actions[i]);
       if (!value.bstrVal) return false;
       const HRESULT hr = client_->CreatePropertyConditionEx(
           UIA_NamePropertyId, value, PropertyConditionFlags_IgnoreCase, names[i].GetAddressOf());

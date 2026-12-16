@@ -290,8 +290,7 @@ struct AppState {
 	bool settingsUpdating = false;
 	int settingsTab = 0;            // 0 = Appearance, 1 = Interaction, 2 = System
 	float settingsScale = 1.0f;
-	struct SettingsRow { HWND h; int x, y, start=-1, end=-1, width=0, height=0; };
-	std::vector<SettingsRow> settingsTabCtrls[3];
+	std::vector<settings_appearance::PageControl> settingsTabCtrls[3];
 	int settingsScroll[3]{}, settingsWheel=0, settingsThumb=-1;
 	struct {
 		int target=-1;
@@ -1050,8 +1049,14 @@ void syncSharing(AppState& app, DWORD initialWait = 0) {
 
 // A show event only schedules a fresh check. It is never evidence of sharing.
 void CALLBACK sharingWindowAppeared(HWINEVENTHOOK, DWORD, HWND w, LONG object, LONG child, DWORD, DWORD) {
-	if (!g_app || !w || object != OBJID_WINDOW || child || !g_app->settings.hideWhenSharing ||
-			(GetWindowLongPtrW(w,GWL_STYLE) & WS_CHILD)) return;
+	if (!g_app || !w || object != OBJID_WINDOW || child || !g_app->settings.hideWhenSharing) return;
+	if (GetWindowLongPtrW(w,GWL_STYLE) & WS_CHILD) {
+		// A client can reveal the sharing controls in a pre-existing tool window.
+		HWND root=GetAncestor(w,GA_ROOT);
+		RECT area{};
+		if(!root||!GetWindowRect(root,&area)||area.right-area.left<110||
+		   area.bottom-area.top<12||area.bottom-area.top>360) return;
+	}
 	static ULONGLONG previous = 0;
 	const auto now = GetTickCount64();
 	if (now - previous < 80) return;
@@ -1072,8 +1077,8 @@ void configureSharing(AppState& app, bool startup = false) {
 		app.shareHook = nullptr;
 		app.shareMonitor.disable();
 	}
-	app.awaitShareCheck = startup;
-	syncSharing(app, startup ? 125 : 0);
+	app.awaitShareCheck = startup || app.shareMonitor.pending();
+	syncSharing(app, app.awaitShareCheck ? 125 : 0);
 }
 
 // A third-party registered hotkey may run ahead of our queued WM_INPUT.
@@ -3761,34 +3766,21 @@ void layout(AppState& a,int requested,bool switching=false){
 	a.settingsLayout=true;
 	offset=next;
 	auto& rows=a.settingsTabCtrls[a.settingsTab];
+	constexpr UINT flags=SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOREDRAW|SWP_NOCOPYBITS;
 	HDWP batch=BeginDeferWindowPos(int(rows.size()));
 	for(auto& row:rows){
-		const int y=row.y-next;
-		if(switching||!row.height){
-			RECT box{};GetWindowRect(row.h,&box);
-			row.width=box.right-box.left;row.height=box.bottom-box.top;
-		}
-		const int w=row.width,h=row.height;
-		// Keep direct child IDs, native keyboard navigation and accessibility.
-		// A partial row is clipped at both edges for painting AND hit testing.
-		int start=std::clamp(r.top-y,0,h),end=std::clamp(r.bottom-y,0,h);
-		if(start!=row.start||end!=row.end){
-			HRGN clip=(start||end!=h)?CreateRectRgn(0,start,w,end):nullptr;
-			if(SetWindowRgn(row.h,clip,FALSE)){row.start=start;row.end=end;}
-			else if(clip)DeleteObject(clip);
-		}
-		if(batch)batch=DeferWindowPos(batch,row.h,nullptr,row.x,y,0,0,
-				SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOREDRAW|SWP_NOCOPYBITS);
+		row.prepare(next,r.top,r.bottom,switching);
+		if(batch)batch=DeferWindowPos(batch,row.h,nullptr,row.left(),row.y-next,0,0,flags);
 	}
-	if(!batch||!EndDeferWindowPos(batch))for(auto& row:rows)
-		SetWindowPos(row.h,nullptr,row.x,row.y-next,0,0,SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOREDRAW|SWP_NOCOPYBITS);
+	const bool moved=batch&&EndDeferWindowPos(batch);
+	for(auto& row:rows){
+		if(moved||SetWindowPos(row.h,nullptr,row.left(),row.y-next,0,0,flags))
+			row.finish();
+	}
 	if(switching)for(auto& row:rows) ShowWindow(row.h,SW_SHOWNA);
-	RECT dirty{};GetClientRect(win,&dirty);
-	if(!switching)dirty.top=r.top;
 	a.settingsLayout=false;
-	// Invalidate the exposed parent AND the new child locations together.
-	// Let the window manager compose one frame instead of flushing every row.
-	RedrawWindow(win,&dirty,nullptr,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN);
+	// Compose the fixed header and page together once per merged frame.
+	RedrawWindow(win,nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN);
 }
 void flushFrame(AppState& a){
 	if(a.scrollFrame.target>=0)layout(a,a.scrollFrame.target);
@@ -4831,6 +4823,7 @@ void showSettingsWindow(AppState& app) {
 
 	const auto add = [&](int page, const wchar_t* cls, const wchar_t* caption, DWORD controlStyle,
 						int x, int y, int w, int h, int id = 0, HFONT controlFont = nullptr) {
+		if (page >= 0) controlStyle |= WS_CLIPSIBLINGS;
 		HWND control = CreateWindowExW(0, cls, caption, WS_CHILD | WS_VISIBLE | controlStyle,
 			px(x), px(y), px(w), px(h), win, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), inst, nullptr);
 		if (control) {
@@ -5367,7 +5360,7 @@ void updatePawNotes(AppState& a,double now){
 		if(a.peekGreeting.hwnd())a.notes.presented(a.peekIds);
 		a.peekIds.clear();a.peekGreeting.dismiss();
 	}
-	if(a.wall.animating()&&(!on||a.isTucked||full||quiet||meeting||a.notePanel.visible()||!a.greeting.empty()))
+	if(a.wall.animating()&&(!on||a.isTucked||full||quiet||meeting||a.notePanel.visible()||(!a.greeting.empty()&&!a.wall.personal())))
 		a.wall.interrupt();
 	if(now>=a.nextNoteCheck){
 		a.nextNoteCheck=now+.25;
@@ -5375,18 +5368,29 @@ void updatePawNotes(AppState& a,double now){
 		scene.meeting=meeting;scene.fullscreen=full;scene.screenshot=screen||!visible;
 		scene.locked=locked;scene.redacted=redacted;scene.tucked=a.isTucked;
 		scene.busy=(a.isTucked&&(redacted||a.peekGreeting.hwnd()))||a.wall.pressing()||a.wall.animating()||a.notePanel.visible()||a.inContextMenu||
-				a.secrets.running()||a.desk.director.running()||a.desk.drag>=0||a.isDragging||a.peekDragging||
-				!a.peekIds.empty()||!a.greeting.empty()||a.settingsWnd||a.pendingOpeningToast||a.demoActive||
-				a.physics.scruffDrag.value>.03f||a.physics.lieIntensity.value>.08f;
+				a.desk.drag>=0||a.isDragging||a.peekDragging||
+				!a.peekIds.empty()||(!a.greeting.empty()&&a.toastKind!=ToastKind::Interaction)||a.settingsWnd||
+				a.pendingOpeningToast||a.demoActive||a.physics.scruffDrag.value>.005f;
+		// Only a due personal note can take priority over these activities.
+		scene.ambientBusy=a.secrets.running()||a.desk.director.running()||!a.greeting.empty()||
+				a.physics.lieIntensity.value>.08f||a.physics.yawnAmount>.01f||a.physics.sleepiness>.1f;
 		auto offer=a.notes.tick(scene,double(GetTickCount64())/1000.,idle);
 		if(on&&offer.kind){
-			if(!a.isTucked)a.wall.offer(offer,redacted,en);
+			if(!a.isTucked){
+				if(offer.kind==1){
+					pauseInteractions(a);
+					pauseSecrets(a);
+					if(a.desk.director.running())a.desk.pause();
+					if(a.physics.secret.id==catdesk::CarePose)a.physics.secret={};
+				}
+				a.wall.offer(offer,redacted,en);
+			}
 			else if(offer.kind==1){
 				std::wstring msg=en?L"You have reminders":L"便签提醒";
 				if(!redacted&&offer.ids.size()==1){
 					if(auto* n=a.notes.get(offer.ids[0]))msg=(en?L"Due now · ":L"到点啦 · ")+paw::shortTitle(*n);
 				}
-				a.peekNoteEnd=now+12;a.peekIds=offer.ids;
+				a.peekNoteEnd=now+paw::Wall::personalSeconds;a.peekIds=offer.ids;
 				a.peekGreeting.show(a.hwnd,msg.c_str(),monitorDpiScale(MonitorFromWindow(a.hwnd,MONITOR_DEFAULTTONEAREST)),a.peekNoteEnd,a.settings.hideInScreenshots);
 			}
 		}
@@ -5395,7 +5399,7 @@ void updatePawNotes(AppState& a,double now){
 	a.wall.update(on&&!a.isTucked,en,redacted||meeting||quiet||fullPrivacy,
 			a.settings.keyboardPrivacy==KeyboardPrivacy::High||meeting||quiet||fullPrivacy,
 			a.settings.fullClickThrough&&!(GetAsyncKeyState(VK_MENU)&0x8000),
-			a.settings.hideInScreenshots,!a.greeting.empty()||a.notePanel.visible());
+			a.settings.hideInScreenshots,!a.greeting.empty()||a.notePanel.visible(),a.settings.flipHorizontal,a.settings.rotationDeg);
 }
 
 
@@ -5450,7 +5454,7 @@ void tickAndRender(AppState& app) {
 					curSkin.typingStyle == SkinTypingStyle::Douni,
 					curSkin.renderStyle == SkinRenderStyle::Douni,
 					isClassicBuiltIn,
-					curSkin.renderStyle == SkinRenderStyle::Beagle, app.isTucked, hasPeekPointer ? &peekPointer : nullptr);
+					curSkin.renderStyle == SkinRenderStyle::Beagle, app.isTucked, hasPeekPointer ? &peekPointer : nullptr, app.wall.personal());
 	if (!physicsLooksSane(app.physics)) {
 		int pets = app.physics.totalPetSessions;
 		app.physics = CatPhysics();
@@ -5753,6 +5757,11 @@ bool beginDeskDrag(AppState& app,LPARAM pos){
 
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 	AppState* app = g_app;
+	if(app && hwnd==app->hwnd) {
+		if(msg==WM_WINDOWPOSCHANGED && lParam)app->wall.ownerPosition(*reinterpret_cast<const WINDOWPOS*>(lParam));
+		if(msg==WM_NCHITTEST && !app->isDragging && app->desk.drag<0 &&
+		   app->wall.covers({GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)}))return HTTRANSPARENT;
+	}
 	if (app && hwnd == app->hwnd && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) {
 		if (app->shielded() || app->screensAsleep || app->sessionSuspended) return 0;
 		// Preserve a gesture which began on the cat. A new gesture belongs
@@ -5760,7 +5769,12 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 		if (msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_MOUSEWHEEL) {
 			POINT pt{GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)};
 			if (msg!=WM_MOUSEWHEEL) ClientToScreen(hwnd,&pt);
-			if (app->wall.pressing()||app->wall.covers(pt)) return 0;
+			if (app->wall.pressing()) return 0;
+			if(app->wall.covers(pt)){
+				// A queued hit on the old surface must not be lost during a z-order change.
+				if(msg!=WM_MOUSEWHEEL)app->wall.forwardPress(pt,wParam);
+				return 0;
+			}
 		}
 	}
 	switch (msg) {
@@ -5841,7 +5855,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			return TRUE;
 
 		case WM_SETTINGCHANGE:
-			if(app&&hwnd==app->hwnd)app->desk.readMotion();
+			if(app&&hwnd==app->hwnd){app->desk.readMotion();app->wall.workAreaChanged();}
 			break;
 		case WM_ENDSESSION:
 			if(app&&wParam&&hwnd==app->hwnd)app->desk.flush();
@@ -5863,7 +5877,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			return 0;
 
 		case WM_DISPLAYCHANGE:
-			if (app && hwnd == app->hwnd) recoverAfterSystemEvent(*app);
+			if (app && hwnd == app->hwnd) {app->wall.workAreaChanged();recoverAfterSystemEvent(*app);}
 			return 0;
 
 		case windows_release::kMsgQueryCxmtVersion:

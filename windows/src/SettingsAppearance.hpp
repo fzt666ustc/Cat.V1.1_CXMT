@@ -147,6 +147,53 @@ inline void drawPage(Gdiplus::Graphics& g, const Colors& theme, int page, float 
   }
 }
 
+// Page controls stay direct children so dialog navigation, accessibility and
+// command IDs are unchanged. Every intermediate position must be safe too:
+// SetWindowRgn sends window-position messages immediately, before a deferred
+// move commits. Expanding a region there can paint the row at its OLD y.
+struct PageControl {
+  HWND h;
+  int x, y;
+  int width = 0, height = 0;
+  int start = -1, end = -1;
+  int nextStart = 0, nextEnd = 0;
+
+  bool clip(int first, int last) {
+    if (first >= last) first = last = 0;
+    if (first == start && last == end) return true;
+    const bool full = first == 0 && last == height;
+    HRGN region = full ? nullptr : CreateRectRgn(0, first, width, last);
+    if (!full && !region) return false;  // nullptr would REMOVE clipping.
+    if (!SetWindowRgn(h, region, FALSE)) {
+      if (region) DeleteObject(region);
+      return false;
+    }
+    start = first;
+    end = last;
+    return true;
+  }
+
+  void prepare(int offset, int top, int bottom, bool refresh) {
+    if (refresh || !height) {
+      RECT box{};
+      if (GetWindowRect(h, &box)) {
+        width = box.right - box.left;
+        height = box.bottom - box.top;
+      }
+    }
+    const int dest = y - offset;
+    nextStart = std::clamp(top - dest, 0, height);
+    nextEnd = std::clamp(bottom - dest, 0, height);
+    // Restrict to the intersection until the move has committed. A fully
+    // clipped control also sits outside the client, without losing WS_TABSTOP.
+    if (!clip(std::max(start, nextStart), end < 0 ? nextEnd : std::min(end, nextEnd)))
+      nextStart = nextEnd = 0;
+  }
+
+  int left() const { return nextStart < nextEnd ? x : -width - 1; }
+  void finish() { clip(nextStart, nextEnd); }
+};
+
 enum class Control : UINT_PTR { Switch = 1, Combo, Edit, Trackbar, SliderValue, ValuePill, HoverOnly, ModPill };
 
 inline bool isControlHovered(HWND hwnd) {

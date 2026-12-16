@@ -227,7 +227,13 @@ inline void paper(Graphics& g,const std::wstring& title,const std::wstring& time
     }
     const float top=style==2?-14.f:style==1?-15.f:-16.5f;
     const float tw=style==1?56.f:76.f;
-    text(g,time,{-tw*.5f,top,tw,14.f},style==3?12.f:10.75f,tint(late?0xa4372c:c[3]));
+    if(late) {
+        // Keep the time and the title legible even on the smallest paper.
+        outline(g,shapePath,tint(0xb53627),1.7f);
+        const float width=style==1?55.f:69.f;
+        rect(g,{-width*.5f,top,width,14.f},6.f,tint(0xad3024));
+        text(g,time,{-width*.5f+1,top,width-2,14.f},10.75f,tint(0xffffff));
+    } else text(g,time,{-tw*.5f,top,tw,14.f},style==3?12.f:10.75f,tint(c[3]));
     text(g,title,{-38,0,76,19},style==3?15.7f:12.75f,tint(0x29272a));
 }
 // Cache only the two built-in examples as premultiplied pixels. Their text

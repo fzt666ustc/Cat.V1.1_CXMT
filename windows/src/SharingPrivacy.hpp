@@ -96,31 +96,35 @@ inline bool presenting(const wchar_t* title, Kind kind) {
     auto space = text.find_last_of(L" \t　");
     if (space != Text::npos) {
         Text clock = text.substr(space + 1);
-        if ((clock.size() == 5 || (clock.size() == 8 && clock[2] == L':')) &&
-            clock[clock.size() - 3] == L':' && clock.find_first_not_of(L"0123456789:") == Text::npos &&
-            std::count(clock.begin(), clock.end(), L':') == (clock.size() == 5 ? 1 : 2) &&
-            clock[clock.size() - 2] < L'6' && (clock.size() == 5 || clock[3] < L'6'))
+        // m:ss or h:mm:ss, with or without a leading zero.
+        const size_t n = clock.size();
+        const bool hours = n == 7 || n == 8;
+        if ((n == 4 || n == 5 || hours) && clock[n-3] == L':' && clock[n-2] < L'6' &&
+            (!hours || (clock[n-6] == L':' && clock[n-5] < L'6')) &&
+            clock.find_first_not_of(L"0123456789:") == Text::npos &&
+            std::count(clock.begin(), clock.end(), L':') == (hours ? 2 : 1))
             text = trim(text.substr(0, space));
     }
     if (!text.empty() && (text.back() == L'。' || text.back() == L'.')) text.remove_suffix(1);
-    for (Text phrase : {L"结束共享", L"停止共享", L"暂停共享", L"恢复共享", L"继续共享",
-                        L"停止屏幕共享", L"结束屏幕共享", L"停止共享屏幕", L"结束共享屏幕",
-                        L"屏幕共享中", L"共享已暂停", L"屏幕共享已暂停", L"正在分享屏幕",
-                        L"Stop sharing", L"Stop share", L"Stop screen sharing", L"Pause sharing",
-                        L"Pause share", L"Resume sharing", L"Resume share", L"Sharing paused",
-                        L"Screen sharing paused", L"Screen sharing is paused", L"Your screen is being shared"})
+    for (Text action : actions)
+        if (eq(text, action)) return true;
+    for (Text phrase : {L"屏幕共享中", L"共享已暂停", L"屏幕共享已暂停", L"正在分享屏幕",
+                        L"Sharing paused", L"Screen sharing paused", L"Screen sharing is paused",
+                        L"Your screen is being shared"})
         if (eq(text, phrase)) return true;
     for (Text prefix : {L"你正在共享你的", L"您正在共享您的", L"你正在共享", L"您正在共享",
                         L"正在共享您的", L"正在共享你的", L"正在共享"}) {
         if (text.substr(0, prefix.size()) != prefix) continue;
         Text object = text.substr(prefix.size());
-        return object == L"屏幕" || object == L"桌面" || object == L"窗口" || object == L"整个屏幕";
+        return object == L"屏幕" || object == L"桌面" || object == L"窗口" || object == L"整个屏幕" ||
+               object == L"屏幕和音频" || object == L"窗口和音频";
     }
     for (Text prefix : {L"You are sharing ", L"You're sharing ", L"You’re sharing "}) {
         if (!eq(text.substr(0, prefix.size()), prefix)) continue;
         Text object = text.substr(prefix.size());
         return eq(object, L"your screen") || eq(object, L"a window") || eq(object, L"your desktop") ||
-               eq(object, L"your entire screen") || eq(object, L"your screen and audio");
+               eq(object, L"your entire screen") || eq(object, L"your screen and audio") ||
+               eq(object, L"a window and audio");
     }
     return false;
 }
@@ -160,41 +164,56 @@ struct Scan {
         s.bars.push_back({{w, pid}, kind});
         return TRUE;
     }
-    struct Buttons { int remaining = 6; bool found = false; };
+    struct Buttons {
+        // The stop action can follow the camera, microphone and other tools.
+        // Keep the old 6 x 25 ms per-toolbar budget even with more buttons.
+        ULONGLONG deadline = GetTickCount64() + 150;
+        int remaining = 16;
+        bool found = false;
+    };
     static BOOL CALLBACK button(HWND w, LPARAM data) {
         auto& state = *reinterpret_cast<Buttons*>(data);
         wchar_t cls[32]{};
         if (!IsWindowVisible(w) || !GetClassNameW(w, cls, ARRAYSIZE(cls)) || _wcsicmp(cls, L"Button")) return TRUE;
+        const auto now = GetTickCount64();
+        if (now >= state.deadline) return FALSE;
+        const auto timeout = static_cast<DWORD>(std::min<ULONGLONG>(25, state.deadline - now));
         wchar_t text[64]{};
         DWORD_PTR copied = 0;
         if (SendMessageTimeoutW(w, WM_GETTEXT, ARRAYSIZE(text), reinterpret_cast<LPARAM>(text),
-                                SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 25, &copied) && copied &&
+                                SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, timeout, &copied) && copied &&
             presenting(text, Kind::Meeting)) state.found = true;
         return !state.found && --state.remaining > 0;
     }
-    // Always check all titles before querying providers. A slow UIA
-    // provider on one display must not delay an explicit match on another.
-    bool find(Controls* controls, std::vector<Bar>& hits) {
+    // Publish the first hit before any slower checks. Keep discovering other
+    // toolbars in the same scan in case one folds before the first closes.
+    template<class FirstHit>
+    bool find(Controls* controls, std::vector<Bar>& hits, const std::vector<Bar>& known, FirstHit first) {
         if (!EnumWindows(collect, reinterpret_cast<LPARAM>(this))) return false;
+        auto record = [&](Bar bar) {
+            if (hits.empty()) first();
+            hits.push_back(bar);
+        };
         std::vector<Bar> native, custom;
         for (const auto& c : bars) {
+            // Session holds confirmed HWND/PID pairs until destruction.
+            if (std::any_of(known.begin(), known.end(), [&](Bar b){ return b.same(c.bar); })) continue;
             wchar_t caption[384]{};
             if (!c.bar.alive()) continue;
             if (GetWindowTextW(c.bar.hwnd, caption, ARRAYSIZE(caption)) && presenting(caption,c.kind))
-                hits.push_back(c.bar);
+                record(c.bar);
             else if (c.kind == Kind::Meeting) native.push_back(c.bar);
         }
-        if (!hits.empty()) return true;
         for (const auto& bar : native) {
             if (!bar.alive()) continue;
             Buttons b;
             EnumChildWindows(bar.hwnd, button, reinterpret_cast<LPARAM>(&b));
-            if (b.found) hits.push_back(bar);
+            if (b.found) record(bar);
             else custom.push_back(bar);
         }
-        if (hits.empty() && controls) {
+        if (controls) {
             for (const auto& bar : custom) {
-                if (bar.alive() && controls->hasStopButton(bar.hwnd)) { hits.push_back(bar); break; }
+                if (bar.alive() && controls->hasStopButton(bar.hwnd)) record(bar);
             }
         }
         return true;
@@ -230,6 +249,7 @@ class Monitor {
         HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         HANDLE first = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         std::atomic<bool> enabled{true}, quit{false}, active{false};
+        std::atomic<bool> resetSession{false};
         std::atomic<unsigned> requested{1}, completed{0};
         explicit State(HWND w) : target(w) {}
         ~State() { if (event) CloseHandle(event); if (first) CloseHandle(first); }
@@ -247,18 +267,20 @@ class Monitor {
                 DWORD wait = INFINITE;
                 if (s.enabled) {
                     const auto generation = s.requested.load();
+                    if (s.resetSession.exchange(false)) session = {};
                     Scan scan;
                     std::vector<Bar> hits;
-                    if (scan.find(SUCCEEDED(hr) ? &controls : nullptr, hits)) {
-                        session.update(hits, GetTickCount64());
-                        if (s.quit) break;
-                        if (s.enabled && generation == s.requested.load()) {
-                            const bool changed = s.active.exchange(session.active) != session.active;
-                            if (s.completed.exchange(generation) != generation || changed) {
-                                SetEvent(s.first);
-                                PostMessageW(s.target, Changed, 0, 0);
-                            }
+                    auto publish = [&](bool active) {
+                        if (s.quit || !s.enabled || generation != s.requested.load()) return;
+                        const bool changed = s.active.exchange(active) != active;
+                        if (s.completed.exchange(generation) != generation || changed) {
+                            SetEvent(s.first);
+                            PostMessageW(s.target, Changed, 0, 0);
                         }
+                    };
+                    if (scan.find(SUCCEEDED(hr) ? &controls : nullptr, hits, session.known, [&]{ publish(true); })) {
+                        session.update(hits, GetTickCount64());
+                        publish(session.active);
                     } else session.missingSince = 0;
                     wait = session.active || !scan.bars.empty() ? 420 : 950;
                 } else session = {};
@@ -270,7 +292,14 @@ class Monitor {
     }
 public:
     bool start(HWND target) {
-        if (state) { state->enabled = true; recheck(); return true; }
+        if (state) {
+            // A provider call can span both clicks of an explicit off/on.
+            // Ordinary rechecks must still retain folded toolbars.
+            if (!state->enabled) state->resetSession = true;
+            state->enabled = true;
+            recheck();
+            return true;
+        }
         auto next = std::make_shared<State>(target);
         if (!next->event || !next->first) return false;
         auto arg = new(std::nothrow) Ref(next);
@@ -283,6 +312,7 @@ public:
     }
     void recheck() {
         if (!state || !state->enabled) return;
+        ResetEvent(state->first);
         ++state->requested;
         request();
     }

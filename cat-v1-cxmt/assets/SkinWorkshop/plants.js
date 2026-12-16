@@ -65,6 +65,9 @@
 		color:['花盆','Pot'],base:['底座','Stand'],cup:['杯垫','Coaster'],
 		name:['改名','Rename'],place:['摆到桌面','Put on desk'],hide:['收起来','Put away'],
 		store:['收起','Store'],choose:['换一件','Swap an item'],replace:['收起','Put away'],confirm:['确认替换','Swap'],cancel:['取消','Cancel'],
+		pick:['选择','Pick'],picked:['已选','Chosen'],selecting:['待确认','Confirm swap'],
+		swapPick:['点上方要换下的物件，或从下方选择。进度会保留。','Pick an item above or use the list below. Its progress is saved.'],
+		swapHelp:['选好要收起的物件，先点「确认替换」，再应用到桌面。','Choose what to put away, confirm with Swap, then apply to your desktop.'],
 		locked:['本机数据暂时只读，原记录已保留。','Read only. Your saved data is intact.'],
 		write:['没能生成布置文件，请再试一次。','Could not save the arrangement. Please try again.'],
 		packed:['桌上最多三件。选一件换下，进度会保留。','Choose one of the three items to replace. Your progress is saved.'],
@@ -91,7 +94,7 @@
 	const {item,placed,swapOptions}=port;
 	const title=p=>p.name||label(entries[p.k]);
 	const cards=[],slots=[],swatches=[],blocked=new Map();
-	let selected=0,swap=false,editing=false,active=false,parked=false,waiting=false;
+	let selected=0,swap=false,outgoing=-1,editing=false,active=false,parked=false,waiting=false;
 	const nick=$('desk-nick'),range=$('desk-scale');
 	const join=()=>english()?' ':'';
 	function tip(node,str){node.title=str;node.setAttribute('aria-label',str);}
@@ -108,7 +111,7 @@
 			card.dataset.item=id;
 			const icon=element('span',card,'desk-sprite'),name=element('span',card,'desk-caption');
 			name.dir='auto';
-			card.addEventListener('click',()=>select(k));
+			card.addEventListener('click',()=>pickItem(k));
 			cards.push({card,icon,name});
 		});
 		for(let i=0;i<3;i++){
@@ -119,10 +122,13 @@
 			const name=element('span',meta,'desk-caption'),value=element('span',meta,'desk-value');
 			name.dir='auto';
 			const store=element('button',slot,'desk-store');
-			pick.addEventListener('click',()=>select(Number(slot.dataset.k)));
+			// While choosing a replacement, a rack click selects the outgoing
+			// item. It must not discard the incoming selection or remove it alone.
+			pick.addEventListener('click',()=>pickItem(Number(slot.dataset.k)));
 			store.addEventListener('click',e=>{
 				// The next item slides into this slot immediately on removal.
 				if(slot.hidden||e.detail>1)return;
+				if(swap){pickItem(Number(slot.dataset.k));return;}
 				change(Number(slot.dataset.k),'store');
 				if(slot.hidden)$('desk-place').focus({preventScroll:true});
 			});
@@ -149,6 +155,16 @@
 		selected=k;group=groupFor(item(k).id);swap=false;
 		render();
 	}
+	function pickItem(k){
+		if(item(k).desk){
+			// Going from an existing cup to a plant should preselect the cup,
+			// even if another plant sorts first in the list.
+			if(swap&&!swapOptions(selected)?.eligible.some(q=>q.k===k))return;
+			outgoing=k;
+			if(swap){$('desk-old').value=String(k);rack();return;}
+		}
+		select(k);
+	}
 	groups.forEach(el=>el.addEventListener('click',()=>{
 		const next=el.dataset.group;
 		if(next!==group)select(remembered.get(next)??placed().find(p=>groupFor(p.id)===next)?.k??
@@ -157,6 +173,7 @@
 	function display(p){return p.scale+'%'+(p.todayOnly?text(' · 今天',' · Today'):'');}
 	function rack(){
 		const list=placed();
+		const old=$('desk-old');
 		$('desk-capacity').textContent=list.length+' / 3';
 		$('desk-empty').hidden=!!list.length;
 		$('desk-on').hidden=!list.length;
@@ -166,21 +183,28 @@
 			if(!p)return;
 			slot.dataset.k=p.k;
 			slot.dataset.category=groupFor(p.id);
-			pick.setAttribute('aria-pressed',String(p.k===selected));
+			const eligible=!swap||Array.from(old.options).some(o=>o.value===slot.dataset.k);
+			const target=swap&&old.value===slot.dataset.k;
+			slot.classList.toggle('swap-target',target);
+			pick.disabled=!eligible;
+			pick.setAttribute('aria-pressed',String(swap?target:p.k===selected));
 			name.textContent=title(p);value.textContent=display(p);
 			tip(pick,[title(p),p.name?label(entries[p.k]):'',p.scale+'%',p.todayOnly?t('todayOnly'):''].filter(Boolean).join(' · '));
-			tip(store,t('store')+' '+title(p));store.textContent=t('store');
-			store.disabled=port.state.readOnly;
+			store.textContent=t(swap?target?'picked':'pick':'store');
+			tip(store,eligible?store.textContent+' '+title(p):t('nearFull'));
+			store.disabled=port.state.readOnly||!eligible;
 			port.icon(icon,p);
 		});
 	}
 	function delivery(){
 		const locked=port.state.readOnly,busy=port.dirty&&port.full;
 		const send=$('desk-send');
-		send.disabled=waiting||locked||busy||(!port.dirty&&!port.sent);
-		send.querySelector('span').textContent=t(!port.dirty&&port.sent?'again':'apply');
-		$('desk-progress').textContent=port.dirty?t('pending'):port.sent?t('sent'):'';
-		$('desk-instruction').textContent=t(locked?'locked':busy?'reopen':
+		// The current draft still has the outgoing item until confirmation.
+		// Do not send that draft or retry the previous file mid-swap.
+		send.disabled=swap||waiting||locked||busy||(!port.dirty&&!port.sent);
+		send.querySelector('span').textContent=t(!swap&&!port.dirty&&port.sent?'again':'apply');
+		$('desk-progress').textContent=swap?t('selecting'):port.dirty?t('pending'):port.sent?t('sent'):'';
+		$('desk-instruction').textContent=t(locked?'locked':busy?'reopen':swap?'swapHelp':
 			port.stale?'stale':port.dirty||port.sent?port.live?'save':'drop':'note');
 		button.classList.toggle('desk-pending',port.dirty);
 	}
@@ -206,7 +230,8 @@
 	}
 	function render(){
 		if(!active)return;
-		const p=item(selected),locked=port.state.readOnly;
+		const p=item(selected),locked=port.state.readOnly,options=swapOptions(selected);
+		if(!options)swap=false;
 		page.dataset.group=group;
 		for(const el of groups){
 			const on=el.dataset.group===group;
@@ -216,6 +241,7 @@
 		cards.forEach(({card,icon,name},k)=>{
 			const q=item(k);
 			card.hidden=groupFor(q.id)!==group;
+			card.disabled=swap&&q.desk&&!options.eligible.some(old=>old.k===k);
 			card.setAttribute('aria-pressed',String(k===selected));
 			card.classList.toggle('on-desk',q.desk);
 			if(card.hidden)return;
@@ -223,7 +249,7 @@
 			tip(card,[title(q),q.name?label(entries[k]):'',q.desk?t('on'):''].filter(Boolean).join(' · '));
 			port.icon(icon,q);
 		});
-		rack();port.icon($('desk-art'),p);
+		port.icon($('desk-art'),p);
 		$('desk-name').textContent=title(p);$('desk-name').title=title(p);
 		const kind=[p.name?label(entries[selected]):t(group),p.desk?t('on'):p.kept?t('off'):''];
 		if(p.kept&&group==='plant')kind.push(t('stages')[p.stage]);
@@ -238,18 +264,18 @@
 		});
 		range.max=String(port.max(p.k));range.value=String(p.scale);
 		$('desk-amount').textContent=p.scale+'%';
-		const place=$('desk-place'),options=swapOptions(selected);
-		if(!options)swap=false;
+		const place=$('desk-place');
 		place.hidden=swap;place.textContent=t(p.desk?'hide':options?'choose':'place');
 		place.classList.toggle('on-desk',p.desk);
 		for(const el of [place,range,$('desk-today'),$('desk-reset'),$('desk-swap'),$('desk-pencil')])el.disabled=locked;
 		$('desk-replace').hidden=!swap;
 		if(swap){
-			const list=$('desk-old'),old=list.value;
-			list.replaceChildren(...options.eligible.map(q=>new Option(title(q),String(q.k))));
-			if(options.eligible.some(q=>String(q.k)===old))list.value=old;
+			const list=$('desk-old');
+			list.replaceChildren(...options.eligible.map(q=>new Option(q.name?q.name+' · '+label(entries[q.k]):title(q),String(q.k))));
+			if(options.eligible.some(q=>q.k===outgoing))list.value=String(outgoing);
 		}
-		$('desk-hint').textContent=options?t(options.hint)+(options.room?join()+t('third'):''):
+		rack();
+		$('desk-hint').textContent=swap?t('swapPick'):options?t(options.hint)+(options.room?join()+t('third'):''):
 			p.desk&&!p.shown?t('crowded'):p.desk&&p.size<p.scale?
 				text('受工位空间限制，当前显示 '+p.size+'%。','Fitted to '+p.size+'% on the current skin.'):
 				t(port.near(selected)?'dragNear':'drag');
@@ -258,7 +284,7 @@
 	}
 	function change(k,field,value){
 		if(port.edit(k,field,value)){
-			if(field==='store'||field==='desk')swap=false;
+			if(field==='store'||field==='desk'){swap=false;outgoing=-1;}
 			render();
 		}
 	}
@@ -270,11 +296,18 @@
 		else change(selected,'desk');
 	});
 	function cancelSwap(){swap=false;render();$('desk-place').focus();}
+	$('desk-old').addEventListener('change',e=>{outgoing=Number(e.target.value);rack();});
 	$('desk-cancel').addEventListener('click',cancelSwap);
 	$('desk-swap').addEventListener('click',()=>{
 		if(!swap)return;
-		change(selected,'desk',Number($('desk-old').value));
-		$('desk-place').focus({preventScroll:true});
+		const old=$('desk-old').value;
+		if(!old)return;
+		change(selected,'desk',Number(old));
+		if(swap)return;
+		const from=title(item(Number(old))),to=title(item(selected));
+		$('desk-hint').textContent=text('「'+from+'」换成「'+to+'」，请点「应用到桌面」。',
+			'Replace '+from+' with '+to+'. Click Apply to desktop to finish.');
+		$('desk-send').focus({preventScroll:true});
 	});
 	function commitName(save=true){
 		if(!editing)return;
@@ -327,7 +360,7 @@
 
 	function chooseStart(id){
 		const k=entries.findIndex(row=>row[0]===id);
-		remembered.clear();swap=false;
+		remembered.clear();swap=false;outgoing=-1;
 		select(k>=0?k:item(port.state.focus)?port.state.focus:placed()[0]?.k??0);
 	}
 	function openPlants(id){
@@ -358,7 +391,7 @@
 	$('desk-send').addEventListener('click',()=>{
 		commitName();
 		try {
-			if(!waiting&&port.apply()){
+			if(!swap&&!waiting&&port.apply()){
 				// A double-click should never dispatch two downloads.
 				waiting=true;
 				setTimeout(()=>{waiting=false;delivery();},320);
