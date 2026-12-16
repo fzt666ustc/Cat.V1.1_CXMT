@@ -211,13 +211,36 @@ inline void paper(Graphics& g,const std::wstring& title,const std::wstring& time
     text(g,time,{-tw*.5f,top,tw,14.f},style==3?12.f:10.75f,tint(late?0xa4372c:c[3]));
     text(g,title,{-38,0,76,19},style==3?15.7f:12.75f,tint(0x29272a));
 }
-inline void sample(Graphics& g,const Prefs& p,bool en){
-    g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+// Cache only the two built-in examples as premultiplied pixels. Their text
+// and shapes stay sharp at maximum size without running font layout per move.
+struct SamplePaper {
+    static constexpr int k=4, width=94*k, height=58*k;
+    std::vector<ARGB> pixels;
+    int style=-1;
+    bool english=false;
+    void prepare(int i,int kind,bool en){
+        if(style==kind&&english==en)return;
+        pixels.assign(width*height,0);
+        Bitmap tile(width,height,width*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(pixels.data()));
+        Graphics tmp(&tile);tmp.SetPageUnit(UnitPixel);tmp.SetSmoothingMode(SmoothingModeAntiAlias);
+        tmp.TranslateTransform(width*.5f,height*.5f);tmp.ScaleTransform(k,k);
+        paper(tmp,i?(en?L"Tea break":L"喝杯热茶"):(en?L"Water lily":L"记得浇花"),i?L"15:30":L"09:20",i?1:0,kind);
+        tmp.Flush(FlushIntentionSync);
+        style=kind;english=en;
+    }
+};
+inline void sample(Graphics& g,const NotePreview& p,bool en){
+    static SamplePaper cards[2];
     for(int i=0;i<2;i++){
+        if(!(p.sheets&(1u<<i)))continue;
         auto s=g.Save();g.TranslateTransform(i?274.f:96.f,72);
-        g.RotateTransform(float(i?p.right:p.left));
-        g.ScaleTransform(p.percent*.011f,p.percent*.011f);
-        paper(g,i?(en?L"Tea break":L"喝杯热茶"):(en?L"Water lily":L"记得浇花"),i?L"15:30":L"09:20",i?1:0,p.style);
+        g.RotateTransform(i?p.tiltR:p.tiltL);
+        g.ScaleTransform(p.size*.011f,p.size*.011f);
+        auto& card=cards[i];card.prepare(i,p.style,en);
+        Bitmap tile(card.width,card.height,card.width*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(card.pixels.data()));
+        g.SetInterpolationMode(InterpolationModeBilinear);
+        g.SetPixelOffsetMode(PixelOffsetModeHalf);
+        g.DrawImage(&tile,Box(-47.f,-29.f,94.f,58.f),0.f,0.f,float(card.width),float(card.height),UnitPixel);
         g.Restore(s);
     }
 }

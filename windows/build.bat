@@ -27,4 +27,4 @@ xcopy "..\cat-v1-cxmt\assets\SkinWorkshop" "SkinWorkshop\" /E /I /Y /Q >nul
 if errorlevel 1 exit /b 1
 
 del /q main.obj photo-head.obj resource.res 2>nul
-echo Built Cat-CXMT V1.13 [11300] at %~dp0Cat.exe
+echo Built Cat-CXMT V1.14 [11400] at %~dp0Cat.exe

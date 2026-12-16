@@ -59,7 +59,7 @@ struct Transaction {
         if(!b.data[k].on&&e.on&&nearby(k))++added;
         b.data[k].on=0;
       }
-      bool placing=false;
+      bool placing=false,removed=false;
       for(int j=0;j<n;j++){
         const auto& e=edits[j];int k=e.id;
         auto& p=b.data[k];
@@ -68,6 +68,7 @@ struct Transaction {
         p.glaze=e.glaze;
         p.today=e.oneDay?std::min(day,today):0;
         p.on=e.on&&(!e.oneDay||day==today);
+        removed|=original.data[k].on&&!p.on;
         if(fresh||e.reset){
           bool left=false;
           for(const auto& old:b.data)left|=old.on&&old.place.side()<0;
@@ -75,7 +76,8 @@ struct Transaction {
         }
         const auto& before=original.data[k];
         if(added==1&&replaced==1&&nearby(k)&&p.on&&(!before.on||k==resting))p.place=reserved;
-        if(fresh||e.reset||std::abs(before.place.scale-e.scale*.01f)>=.0051f||!before.on||k==resting){
+        if(fresh||e.reset||original.percent(k)!=e.scale||!before.on||k==resting){
+          b.preferred[k]=0;
           p.place.scale=e.scale*.01f;p.place=p.place.bound();
           placing|=p.on!=0;
         }
@@ -83,16 +85,12 @@ struct Transaction {
       int count=0;
       for(auto& p:b.data)count+=p.on;
       if(count>Capacity||b.rested()>=0)return Result::NoRoom;
-      if(placing){
-        // Reserve both paw slots first, then fit the shelf. Never flatten
-        // a temporary skin/obstacle adjustment into the stored preferences.
+      if(placing||(removed&&b.hasPreferences())){
+        // Refit only the unconstrained layout. Skin-specific obstacles
+        // remain temporary; hiding another item can restore a fitted size.
+        if(!b.fitSizes())return Result::NoRoom;
         Book shown=b;shown.enabled=1;
-        auto standard=shown.layout();
-        if(standard.count!=count||shown.layout(props,shape).count!=count)return Result::NoRoom;
-        for(int i=0;i<standard.count;i++){
-          auto item=standard.items[i];
-          b.data[item.id].place=item.p;
-        }
+        if(placing&&shown.layout(props,shape).count!=count)return Result::NoRoom;
       }
     }
     b.serial=b.serial>=999999999?1:b.serial+1;
@@ -111,7 +109,7 @@ inline std::string snapshot(const Book& b,const Layout& layout,const std::string
     int i=layout.index(k);
     auto pos=i<0?it.place:layout.items[i].p;
     str+='.';str+=std::to_string(k);
-    for(int v:{k==b.rested()?2:it.on,it.glaze,int(std::lround(it.place.scale*100)),int(it.today!=0),it.stage,it.fishAge(k),
+    for(int v:{k==b.rested()?2:it.on,it.glaze,b.percent(k),int(it.today!=0),it.stage,it.fishAge(k),
                int(i>=0),int(std::lround(pos.x)),int(std::lround(pos.y)),int(std::lround(pos.scale*100)),int(!it.place.same(pos))}){
       str+=',';str+=std::to_string(v);
     }

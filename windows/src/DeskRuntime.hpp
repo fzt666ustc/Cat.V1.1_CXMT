@@ -11,24 +11,52 @@ constexpr wchar_t key[]=L"Software\\Cat.V1_CXMT";
 struct Record {
   uint32_t version=0x314b5344,hash=0;
   Book book{};
-  uint32_t checksum()const{
+  static constexpr DWORD core=offsetof(Book,preferred);
+  static constexpr DWORD bytes=sizeof(uint32_t)*2+core;
+  uint32_t checksum(size_t length=core)const{
     uint32_t h=2166136261u;
-    const auto* bytes=reinterpret_cast<const uint8_t*>(&book);
-    for(size_t j=0;j<sizeof(Book);j++)h=(h^bytes[j])*16777619u;
+    const auto* raw=reinterpret_cast<const uint8_t*>(&book);
+    for(size_t j=0;j<length;j++)h=(h^raw[j])*16777619u;
     return h;
   }
   bool valid()const{return version==0x314b5344&&hash==checksum()&&book.valid();}
+  // This optional companion is only a size hint: discard it unless both
+  // the original record and the associated percentages match their hashes.
+  struct Sizes {uint32_t source,combined;std::array<uint8_t,Count> values;uint8_t version=1;};
   static LSTATUS read(const wchar_t* slot,Record& r){
-    DWORD sz=sizeof(Record);
+    DWORD sz=bytes;
+    r.book.preferred.fill(0);
     auto status=RegGetValueW(HKEY_CURRENT_USER,key,slot,RRF_RT_REG_BINARY,nullptr,&r,&sz);
     if(status!=ERROR_SUCCESS)return status;
-    return sz==sizeof(Record)&&r.valid()?ERROR_SUCCESS:ERROR_INVALID_DATA;
+    if(sz!=bytes||!r.valid())return ERROR_INVALID_DATA;
+    Sizes sizes{};sz=sizeof(sizes);
+    const auto label=std::wstring(slot)+L"Sizes";
+    if(RegGetValueW(HKEY_CURRENT_USER,key,label.c_str(),RRF_RT_REG_BINARY,nullptr,&sizes,&sz)==ERROR_SUCCESS
+        &&sz==sizeof(sizes)&&sizes.version==1&&sizes.source==r.hash){
+      r.book.preferred=sizes.values;
+      if(sizes.combined!=r.checksum(core+Count)||!r.book.valid())r.book.preferred.fill(0);
+    }
+    return ERROR_SUCCESS;
   }
   bool save(const wchar_t* slot){
     hash=checksum();
-    return valid()&&RegSetKeyValueW(HKEY_CURRENT_USER,key,slot,REG_BINARY,this,sizeof(Record))==ERROR_SUCCESS;
+    if(!valid())return false;
+    const auto label=std::wstring(slot)+L"Sizes";
+    Sizes prior{};DWORD sz=sizeof(prior);
+    const bool had=RegGetValueW(HKEY_CURRENT_USER,key,label.c_str(),RRF_RT_REG_BINARY,nullptr,&prior,&sz)==ERROR_SUCCESS&&sz==sizeof(prior);
+    // If the user reset a fitted size, invalidate its hint even if the
+    // physical layout is identical. Never modify the original on read.
+    if(book.hasPreferences()||(had&&prior.source==hash)){
+      Sizes sizes{hash,checksum(core+Count),book.preferred};
+      if(RegSetKeyValueW(HKEY_CURRENT_USER,key,label.c_str(),REG_BINARY,&sizes,sizeof(sizes))!=ERROR_SUCCESS)return false;
+      if(RegSetKeyValueW(HKEY_CURRENT_USER,key,slot,REG_BINARY,this,bytes)==ERROR_SUCCESS)return true;
+      if(had)RegSetKeyValueW(HKEY_CURRENT_USER,key,label.c_str(),REG_BINARY,&prior,sizeof(prior));
+      return false;
+    }
+    return RegSetKeyValueW(HKEY_CURRENT_USER,key,slot,REG_BINARY,this,bytes)==ERROR_SUCCESS;
   }
 };
+static_assert(offsetof(Record,book)==sizeof(uint32_t)*2,"DeskV1 record prefix");
 struct Calendar {
   int day=0;
   std::int64_t stamp=0;

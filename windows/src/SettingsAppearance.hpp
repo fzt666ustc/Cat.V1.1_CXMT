@@ -153,25 +153,29 @@ inline bool isControlHovered(HWND hwnd) {
   return GetPropW(hwnd, L"CatCtrlHover") != nullptr;
 }
 
+// Native trackbar ranges and keyboard behavior, but a single geometry for
+// pointer capture and paint. System thumb bounds vary with the active theme.
+struct TrackAxis {
+  float start, end, thumb;
+  int low, high;
+  TrackAxis(HWND h, const RECT& rc, float k) {
+    start = std::min(12.f*k, rc.right*.5f);
+    end = std::max(start, rc.right-start);
+    low = static_cast<int>(SendMessageW(h, TBM_GETRANGEMIN, 0, 0));
+    high = static_cast<int>(SendMessageW(h, TBM_GETRANGEMAX, 0, 0));
+    const int value = static_cast<int>(SendMessageW(h, TBM_GETPOS, 0, 0));
+    thumb = start+(end-start)*std::clamp(float(value-low)/std::max(1,high-low),0.f,1.f);
+  }
+  int valueAt(float x) const {
+    const float fraction = std::clamp((x-start)/std::max(1.f,end-start),0.f,1.f);
+    return low+int(std::lround(fraction*(high-low)));
+  }
+};
+
 inline void drawTrackbar(HWND hwnd, HDC dc, const RECT& client, float k, const Colors& theme) {
   if (client.right <= 0 || client.bottom <= 0) return;
-  RECT channel{}, thumb{};
-  SendMessageW(hwnd, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&channel));
-  SendMessageW(hwnd, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
-  const float y = client.bottom / 2.0f;
-  const float start = static_cast<float>(channel.left);
-  const float end = static_cast<float>(std::max(channel.left, channel.right));
-  const LRESULT minPos = SendMessageW(hwnd, TBM_GETRANGEMIN, 0, 0);
-  const LRESULT maxPos = SendMessageW(hwnd, TBM_GETRANGEMAX, 0, 0);
-  const LRESULT curPos = SendMessageW(hwnd, TBM_GETPOS, 0, 0);
-  float x = (thumb.left + thumb.right) / 2.0f;
-  if (maxPos > minPos && end > start) {
-    const float frac = std::clamp(static_cast<float>(curPos - minPos) / static_cast<float>(maxPos - minPos), 0.0f, 1.0f);
-    const float pad = 8.0f * k;
-    const float trackStart = start + pad;
-    const float trackEnd = std::max(trackStart, end - pad);
-    x = trackStart + (trackEnd - trackStart) * frac;
-  }
+  const TrackAxis axis(hwnd,client,k);
+  const float start=axis.start,end=axis.end,x=axis.thumb,y=client.bottom*.5f;
 
   const bool enabled = IsWindowEnabled(hwnd) != FALSE;
   const bool focused = GetFocus() == hwnd;

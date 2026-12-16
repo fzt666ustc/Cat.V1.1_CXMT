@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -235,18 +236,20 @@ struct Layout {
     }
     return false;
   }
-  bool free(int k,Place& loc,const Obstacles& props,Reach shape={}) const {
+  bool free(int k,Place& loc,const Obstacles& props,Reach shape={},bool preferSize=false) const {
     if(nearby(k))return closeSpot(k,loc,props,shape);
     const Place q=loc.bound();
     if(fits(k,q,props)){loc=q;return true;}
     float best=1e9f;
-    for(float z:{q.scale,std::min(q.scale,.87f),std::min(q.scale,.8f),.72f})
+    for(float z:{q.scale,std::min(q.scale,.87f),std::min(q.scale,.8f),.72f}){
       for(float x:{q.x,82.f,285.f,54.f,310.f,36.f,330.f,108.f,258.f})
         for(float y:{q.y,199.f,186.f,147.f,116.f,94.f,84.f,64.f}){
           Place p=Place{x,y,z}.bound();
           float d=std::hypot(p.x-q.x,p.y-q.y)+std::abs(p.scale-q.scale)*160;
           if(d<best&&fits(k,p,props)){best=d;loc=p;}
         }
+      if(preferSize&&best<1e9f)return true;
+    }
     if(best<1e9f)return true;
     // Signs and calendars can leave a usable sliver between grid points.
     // The nearest free rectangle touches a wall or the edge of a blocker.
@@ -266,6 +269,7 @@ struct Layout {
         float d=std::hypot(p.x-q.x,p.y-q.y)+std::abs(p.scale-q.scale)*160;
         if(d<best&&fits(k,p,props)){best=d;loc=p;}
       }
+      if(preferSize&&best<1e9f)return true;
     }
     return best<1e9f;
   }
@@ -329,6 +333,10 @@ struct Book {
   std::int64_t lastStroke=0,lastVisit=0;
   int visitors[Limit]{};
   Item data[Count]{};
+  // Keep the original record prefix (physical, non-overlapping slots)
+  // readable by older builds. Only temporarily fitted sizes need a hint.
+  std::array<uint8_t,Count> preferred{};
+  int percent(int k) const {return preferred[k]?preferred[k]:int(std::lround(data[k].place.scale*100));}
   // Legacy workspaces can have three plants. Keep all records, project
   // only two of those plants, and settle the choice on explicit desk edits.
   int rested()const{
@@ -336,7 +344,7 @@ struct Book {
     for(int k=0;k<Count;k++)if(data[k].on&&nearby(k)&&++n>2)return k;
     return -1;
   }
-  Layout layout(const Obstacles& props={},Reach shape={})const {
+  Layout layout(const Obstacles& props={},Reach shape={},bool preferSize=false)const {
     if(!enabled)return {};
     int hands[2]={},nh=0,loose[Capacity]={},nf=0;
     for(int k=0;k<Count;k++)if(data[k].on){
@@ -347,7 +355,7 @@ struct Book {
       Layout q;
       auto append=[&](int k){
         Place p=data[k].place;
-        if(q.count<Capacity&&q.free(k,p,props,shape))q.items[q.count++]={k,p};
+        if(q.count<Capacity&&q.free(k,p,props,shape,preferSize))q.items[q.count++]={k,p};
       };
       for(int i=0;i<nh;i++)append(hands[reverse?nh-1-i:i]);
       for(int i=0;i<nf;i++)append(loose[i]);
@@ -361,6 +369,27 @@ struct Book {
     Layout ordered;
     for(int k=0;k<Count;k++)if(int i=fit.index(k);i>=0)ordered.items[ordered.count++]=fit.items[i];
     return ordered;
+  }
+  bool fitSizes() {
+    Book desired=*this;desired.enabled=1;
+    int count=0;
+    for(int k=0;k<Count;k++)if(data[k].on){
+      ++count;
+      if(preferred[k])desired.data[k].place.scale=preferred[k]*.01f;
+    }
+    if(count>Capacity||rested()>=0)return false;
+    const auto standard=desired.layout({}, {}, true);
+    if(standard.count!=count)return false;
+    for(int j=0;j<count;j++){
+      const auto& item=standard.items[j];
+      const int k=item.id, want=percent(k);
+      preferred[k]=std::lround(item.p.scale*100)==want?0:uint8_t(want);
+      data[k].place=item.p;
+    }
+    return true;
+  }
+  bool hasPreferences()const{
+    return std::any_of(preferred.begin(),preferred.end(),[](uint8_t z){return z!=0;});
   }
   bool move(int k,Place p,const Layout& current,const Obstacles& props,Reach shape) {
     if(current.index(k)<0||!constrain(k,p,shape)||!current.fits(k,p,props))return false;
@@ -382,7 +411,7 @@ struct Book {
        strokes<0||strokes>10||lastStroke<0||lastVisit<0||serial<0||serial>999999999)return false;
     Layout q;
     for(int k=0;k<Count;k++){
-      if(!data[k].valid(k))return false;
+      if(!data[k].valid(k)||(preferred[k]&&(!data[k].kept||preferred[k]<72||preferred[k]>115)))return false;
       if(data[k].on){
         if(q.count>=Capacity||!q.fits(k,data[k].place,{}))return false;
         q.items[q.count++]={k,data[k].place};
@@ -396,6 +425,7 @@ struct Book {
     bool changed=false;
     // One-day cups expire even when the whole workspace is hidden.
     for(auto& p:data)if(p.on&&p.today&&today>p.today){p.on=0;changed=true;}
+    if(changed&&hasPreferences())fitSizes();
     if(!enabled||today<=day)return changed;
     if(day)for(int k=0;k<Count;k++)if(data[k].kept)data[k].morning(k);
     day=today;strokes=total=0;std::fill(std::begin(visitors),std::end(visitors),0);
@@ -422,5 +452,6 @@ struct Book {
     visitors[total++]=k;lastVisit=t;return true;
   }
 };
+static_assert(offsetof(Book,preferred)==2656,"DeskV1 compatibility");
 static_assert(std::is_trivially_copyable<Book>::value,"Only fixed-sized local state");
 } // namespace catdesk
