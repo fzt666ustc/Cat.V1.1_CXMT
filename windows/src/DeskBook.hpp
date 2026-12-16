@@ -40,20 +40,27 @@ struct Box {
   float x,y,w,h;
   bool overlaps(Box b) const {return x<b.x+b.w && x+w>b.x && y<b.y+b.h && y+h>b.y;}
 };
+constexpr int maxPercent(int k){return fish(k)?150:115;}
+// A bowl (32 units above its origin) and a cold drink (37) don't need a
+// tree's 80 units of canopy. The elevated shelf ends 31 units below them.
+constexpr float above(int k){return fish(k)?34.f:cold(k)?39.f:80.f;}
+constexpr float below(int k){return fish(k)||cold(k)?31.f:30.f;}
 struct Place {
   float x=82,y=199,scale=1;
   float side() const {return x<184?-1.f:1.f;}
   bool shelf() const {return y<169;}
   Pos world(Pos q) const {return {x+side()*q.x*scale,y+q.y*scale};}
-  Box box(float inset=0) const {return {x-34*scale+inset,y-80*scale+inset,68*scale-2*inset,110*scale-2*inset};}
-  Place bound() const {
-    const float z=std::clamp(scale,.72f,1.15f);
-    bool left=x<184;
+  Box box(float inset=0,int k=-1) const {
+    return {x-34*scale+inset,y-above(k)*scale+inset,68*scale-2*inset,(above(k)+below(k))*scale-2*inset};
+  }
+  Place bound(int k=-1) const {
+    const float z=std::clamp(scale,.72f,fish(k)?1.50f:1.15f);
+    const bool left=x<184;
     return {left?std::clamp(x,38*z,119-17*z):std::clamp(x,247+17*z,360-38*z),
-            std::clamp(y,85*z,(left?231:233)-30*z),z};
+            std::clamp(y,(above(k)+(fish(k)||cold(k)?1:5))*z,(left?231:233)-30*z),z};
   }
   bool same(Place b) const {return x==b.x && y==b.y && scale==b.scale;}
-  bool valid() const {return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(scale)&&same(bound());}
+  bool valid(int k=-1) const {return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(scale)&&same(bound(k));}
   bool hit(int k,Pos q) const {
     float u=(q.x-x)/scale*side(),v=(q.y-y)/scale,a=std::abs(u);
     if(fish(k)){
@@ -80,8 +87,8 @@ struct Obstacles {
     const float w=width*c+height*s,h=width*s+height*c;
     list[count++]={x-w*.5f,y-h*.5f,w,h};
   }
-  bool clear(Place p) const {
-    for(int i=0;i<count;i++) if(p.box().overlaps(list[i]))return false;
+  bool clear(Place p,int k=-1) const {
+    for(int i=0;i<count;i++) if(p.box(0,k).overlaps(list[i]))return false;
     return true;
   }
 };
@@ -157,7 +164,7 @@ inline bool reachable(int k,Place p,Reach r) {
   return true;
 }
 inline bool constrain(int k,Place& loc,Reach r){
-  Place p=loc.bound();
+  Place p=loc.bound(k);
   if(reachable(k,p,r)){loc=p;return true;}
   const float minY=warm(k)?169.f:k==Cactus?182.f:186.f;
   float maxY=(p.side()<0?231.f:233.f)-30*p.scale;
@@ -193,9 +200,9 @@ struct Layout {
   int count=0;
   int index(int k) const {for(int i=0;i<count;i++) if(items[i].id==k)return i;return -1;}
   bool fits(int k,Place p,const Obstacles& props) const {
-    if(!props.clear(p))return false;
+    if(!props.clear(p,k))return false;
     for(int i=0;i<count;i++)
-      if(items[i].id!=k&&p.box(1).overlaps(items[i].p.box(1)))return false;
+      if(items[i].id!=k&&p.box(1,k).overlaps(items[i].p.box(1,items[i].id)))return false;
     return true;
   }
   bool closeSpot(int k,Place& loc,const Obstacles& props,Reach shape)const{
@@ -220,7 +227,7 @@ struct Layout {
           ys[ny++]=b.y-30*z-.1f;ys[ny++]=b.y+b.h+80*z+.1f;
         };
         for(int i=0;i<props.count;i++)avoid(props.list[i]);
-        for(int i=0;i<count;i++)if(items[i].id!=k)avoid(items[i].p.box());
+        for(int i=0;i<count;i++)if(items[i].id!=k)avoid(items[i].p.box(0,items[i].id));
         float best=1e9f;
         for(int j=0;j<ny;j++){
           Place edge{184+side*115,ys[j],z};
@@ -236,42 +243,32 @@ struct Layout {
     }
     return false;
   }
-  bool free(int k,Place& loc,const Obstacles& props,Reach shape={},bool preferSize=false) const {
+  bool free(int k,Place& loc,const Obstacles& props,Reach shape={}) const {
     if(nearby(k))return closeSpot(k,loc,props,shape);
-    const Place q=loc.bound();
+    const Place q=loc.bound(k);
     if(fits(k,q,props)){loc=q;return true;}
-    float best=1e9f;
-    for(float z:{q.scale,std::min(q.scale,.87f),std::min(q.scale,.8f),.72f}){
-      for(float x:{q.x,82.f,285.f,54.f,310.f,36.f,330.f,108.f,258.f})
-        for(float y:{q.y,199.f,186.f,147.f,116.f,94.f,84.f,64.f}){
-          Place p=Place{x,y,z}.bound();
-          float d=std::hypot(p.x-q.x,p.y-q.y)+std::abs(p.scale-q.scale)*160;
-          if(d<best&&fits(k,p,props)){best=d;loc=p;}
-        }
-      if(preferSize&&best<1e9f)return true;
-    }
-    if(best<1e9f)return true;
-    // Signs and calendars can leave a usable sliver between grid points.
-    // The nearest free rectangle touches a wall or the edge of a blocker.
-    // Only do this bounded search when the normal places are all occupied.
-    for(float z:{q.scale,std::min(q.scale,.87f),std::min(q.scale,.8f),.72f}){
+    // Search *all* usable edges at this size first. Reducing the zoom
+    // must never win just because the smaller object is closer to home.
+    for(int percent=int(std::lround(q.scale*100));percent>=72;--percent){
+      float z=std::min(q.scale,percent/100.f);
       constexpr int n=2*(8+Capacity)+5;
       float xs[n]={q.x,0,119,247,360},ys[n]={q.y,0,233};
       int nx=5,ny=3;
       auto avoid=[&](Box b){
-        xs[nx++]=b.x-34*z-.1f;xs[nx++]=b.x+b.w+34*z+.1f;
-        ys[ny++]=b.y-30*z-.1f;ys[ny++]=b.y+b.h+80*z+.1f;
+        xs[nx++]=b.x-34*z-.05f;xs[nx++]=b.x+b.w+34*z+.05f;
+        ys[ny++]=b.y-below(k)*z-.05f;ys[ny++]=b.y+b.h+above(k)*z+.05f;
       };
       for(int i=0;i<props.count;i++)avoid(props.list[i]);
-      for(int i=0;i<count;i++)if(items[i].id!=k)avoid(items[i].p.box());
+      for(int i=0;i<count;i++)if(items[i].id!=k)avoid(items[i].p.box(0,items[i].id));
+      float best=1e9f;
       for(int a=0;a<nx;a++)for(int b=0;b<ny;b++){
-        Place p=Place{xs[a],ys[b],z}.bound();
-        float d=std::hypot(p.x-q.x,p.y-q.y)+std::abs(p.scale-q.scale)*160;
-        if(d<best&&fits(k,p,props)){best=d;loc=p;}
+        Place p=Place{xs[a],ys[b],z}.bound(k);
+        float dx=p.x-q.x,dy=p.y-q.y,cost=dx*dx+dy*dy;
+        if(cost<best&&fits(k,p,props)){best=cost;loc=p;}
       }
-      if(preferSize&&best<1e9f)return true;
+      if(best<1e9f)return true;
     }
-    return best<1e9f;
+    return false;
   }
 };
 struct Item {
@@ -319,7 +316,7 @@ struct Item {
   }
   bool valid(int k) const {
     auto day=[&](int n){return n>=0 && n<=age;};
-    if(kept<0||kept>1||on<0||on>kept||!place.valid()||glaze<0||glaze>4||today<0||
+    if(kept<0||kept>1||on<0||on>kept||!place.valid(k)||glaze<0||glaze>4||today<0||
        today>(cup(k)?4000000:0)||swim<0||swim>(fish(k)?hours[species(k)]*3600:0)||
        age<1||age>1000000||stage<0||stage>(plant(k)?6:0)||points<0||points>(plant(k)?days[k]*8:0)||
        seconds<0||seconds>(plant(k)?14400:0)||!day(last)||!day(lastOther)||!day(firstBloomGesture)||
@@ -333,8 +330,8 @@ struct Book {
   std::int64_t lastStroke=0,lastVisit=0;
   int visitors[Limit]{};
   Item data[Count]{};
-  // Keep the original record prefix (physical, non-overlapping slots)
-  // readable by older builds. Only temporarily fitted sizes need a hint.
+  // The original record prefix remains fixed. Preferred sizes survive
+  // temporary skin and space constraints.
   std::array<uint8_t,Count> preferred{};
   int percent(int k) const {return preferred[k]?preferred[k]:int(std::lround(data[k].place.scale*100));}
   // Legacy workspaces can have three plants. Keep all records, project
@@ -344,27 +341,37 @@ struct Book {
     for(int k=0;k<Count;k++)if(data[k].on&&nearby(k)&&++n>2)return k;
     return -1;
   }
-  Layout layout(const Obstacles& props={},Reach shape={},bool preferSize=false)const {
+  Layout layout(const Obstacles& props={},Reach shape={})const {
     if(!enabled)return {};
     int hands[2]={},nh=0,loose[Capacity]={},nf=0;
     for(int k=0;k<Count;k++)if(data[k].on){
       if(nearby(k)){if(nh<2)hands[nh++]=k;}
       else if(nf<Capacity)loose[nf++]=k;
     }
-    auto arrange=[&](bool reverse){
-      Layout q;
+    // Prioritize contact positions. Try alternatives only if an item
+    // would disappear or shrink. With at most three objects this is bounded.
+    Layout fit;
+    int best=-1;
+    auto arrange=[&](bool reverse,bool edge){
+      Layout q;int score=0;
       auto append=[&](int k){
         Place p=data[k].place;
-        if(q.count<Capacity&&q.free(k,p,props,shape,preferSize))q.items[q.count++]={k,p};
+        if(edge)p.y=nearby(k)?233.f:(q.count%2?0.f:233.f);
+        if(q.count<Capacity&&q.free(k,p,props,shape)){
+          q.items[q.count++]={k,p};
+          score+=1000-std::max(0,int(std::lround((data[k].place.scale-p.scale)*100)));
+        }
       };
       for(int i=0;i<nh;i++)append(hands[reverse?nh-1-i:i]);
       for(int i=0;i<nf;i++)append(loose[i]);
-      return q;
+      if(score>best){best=score;fit=q;}
+      return score==1000*(nh+nf);
     };
-    auto fit=arrange(false);
-    if(nh==2&&fit.count<nh+nf){
-      auto other=arrange(true);
-      if(other.count>fit.count)fit=other;
+    if(!arrange(false,false)&&nh+nf>1){
+      do {
+        if((nh==2&&arrange(true,false))||arrange(false,true)||
+           (nh==2&&arrange(true,true)))break;
+      } while(std::next_permutation(loose,loose+nf)&&!arrange(false,false));
     }
     Layout ordered;
     for(int k=0;k<Count;k++)if(int i=fit.index(k);i>=0)ordered.items[ordered.count++]=fit.items[i];
@@ -375,10 +382,10 @@ struct Book {
     int count=0;
     for(int k=0;k<Count;k++)if(data[k].on){
       ++count;
-      if(preferred[k])desired.data[k].place.scale=preferred[k]*.01f;
+      if(preferred[k])desired.data[k].place.scale=preferred[k]/100.f;
     }
     if(count>Capacity||rested()>=0)return false;
-    const auto standard=desired.layout({}, {}, true);
+    const auto standard=desired.layout();
     if(standard.count!=count)return false;
     for(int j=0;j<count;j++){
       const auto& item=standard.items[j];
@@ -394,6 +401,9 @@ struct Book {
   bool move(int k,Place p,const Layout& current,const Obstacles& props,Reach shape) {
     if(current.index(k)<0||!constrain(k,p,shape)||!current.fits(k,p,props))return false;
     Book trial=*this;trial.data[k].place=p;
+    // The pointer moves the size currently drawn. A temporary fit around
+    // this skin's props is not a user request to permanently shrink it.
+    if(std::lround(p.scale*100)<percent(k))trial.preferred[k]=uint8_t(percent(k));
     // A parked V1.12 plant must not keep its invisible old footprint.
     // As with a .catdesk edit, settle it only on a successful move.
     if(int parked=trial.rested();parked>=0)trial.data[parked].on=0;
@@ -406,19 +416,27 @@ struct Book {
     }
     *this=trial;return true;
   }
-  bool valid() const {
+  bool valid(bool legacy=false) const {
     if(day<0||day>4000000||enabled<0||enabled>1||care<0||care>1||total<0||total>Limit||
        strokes<0||strokes>10||lastStroke<0||lastVisit<0||serial<0||serial>999999999)return false;
     Layout q;
     for(int k=0;k<Count;k++){
-      if(!data[k].valid(k)||(preferred[k]&&(!data[k].kept||preferred[k]<72||preferred[k]>115)))return false;
+      if(!data[k].valid(k)||(legacy&&!data[k].place.valid())||(preferred[k]&&(!data[k].kept||preferred[k]<72||preferred[k]>maxPercent(k))))return false;
       if(data[k].on){
-        if(q.count>=Capacity||!q.fits(k,data[k].place,{}))return false;
+        if(q.count>=Capacity)return false;
+        if(legacy){
+          for(int j=0;j<q.count;j++)
+            if(data[k].place.box(1).overlaps(q.items[j].p.box(1)))return false;
+        }else if(!q.fits(k,data[k].place,{}))return false;
         q.items[q.count++]={k,data[k].place};
       }
     }
     for(int i=0;i<total;i++)if(visitors[i]<0||visitors[i]>=Count||!data[visitors[i]].kept)return false;
     return true;
+  }
+  void visibleItemsOnly(){
+    if(!enabled)for(auto& p:data)p.on=0;
+    enabled=care=1;
   }
   bool any() const {for(const auto& p:data)if(p.kept)return true;return false;}
   bool begin(int today){

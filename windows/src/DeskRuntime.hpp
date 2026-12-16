@@ -20,40 +20,68 @@ struct Record {
     return h;
   }
   bool valid()const{return version==0x314b5344&&hash==checksum()&&book.valid();}
-  // This optional companion is only a size hint: discard it unless both
-  // the original record and the associated percentages match their hashes.
+  // Preserve the original DeskV1 core for older builds. Version 1 stores
+  // fitted size hints. Version 2 also carries exact shelf coordinates when
+  // an enlarged bowl or tighter layout needs the new bounds. A missing or
+  // stale companion must not cost anyone their plants, fish or progress.
   struct Sizes {uint32_t source,combined;std::array<uint8_t,Count> values;uint8_t version=1;};
+  struct Positions {Sizes sizes;std::array<Place,Count> actual;};
   static LSTATUS read(const wchar_t* slot,Record& r){
     DWORD sz=bytes;
     r.book.preferred.fill(0);
     auto status=RegGetValueW(HKEY_CURRENT_USER,key,slot,RRF_RT_REG_BINARY,nullptr,&r,&sz);
     if(status!=ERROR_SUCCESS)return status;
-    if(sz!=bytes||!r.valid())return ERROR_INVALID_DATA;
-    Sizes sizes{};sz=sizeof(sizes);
+    if(sz!=bytes||r.version!=0x314b5344||r.hash!=r.checksum()||!r.book.valid(true))return ERROR_INVALID_DATA;
+    Positions hint{};sz=sizeof(hint);
     const auto label=std::wstring(slot)+L"Sizes";
-    if(RegGetValueW(HKEY_CURRENT_USER,key,label.c_str(),RRF_RT_REG_BINARY,nullptr,&sizes,&sz)==ERROR_SUCCESS
-        &&sz==sizeof(sizes)&&sizes.version==1&&sizes.source==r.hash){
-      r.book.preferred=sizes.values;
-      if(sizes.combined!=r.checksum(core+Count)||!r.book.valid())r.book.preferred.fill(0);
+    if(RegGetValueW(HKEY_CURRENT_USER,key,label.c_str(),RRF_RT_REG_BINARY,nullptr,&hint,&sz)==ERROR_SUCCESS
+        &&hint.sizes.source==r.hash){
+      const bool coords=sz==sizeof(hint)&&hint.sizes.version==2;
+      if(coords||(sz==sizeof(Sizes)&&hint.sizes.version==1)){
+        Record trial=r;trial.book.preferred=hint.sizes.values;
+        if(coords)for(int k=0;k<Count;k++)trial.book.data[k].place=hint.actual[k];
+        if(trial.checksum(core+Count)==hint.sizes.combined&&trial.book.valid()){
+          trial.hash=trial.checksum();r=trial;
+        }
+      }
+    }
+    // Legacy ledges were one unit shallower. Refit that edge on load only.
+    if(!r.book.valid()){
+      if(!r.book.fitSizes()||!r.book.valid())return ERROR_INVALID_DATA;
+      r.hash=r.checksum();
     }
     return ERROR_SUCCESS;
   }
   bool save(const wchar_t* slot){
     hash=checksum();
     if(!valid())return false;
-    const auto label=std::wstring(slot)+L"Sizes";
-    Sizes prior{};DWORD sz=sizeof(prior);
-    const bool had=RegGetValueW(HKEY_CURRENT_USER,key,label.c_str(),RRF_RT_REG_BINARY,nullptr,&prior,&sz)==ERROR_SUCCESS&&sz==sizeof(prior);
-    // If the user reset a fitted size, invalidate its hint even if the
-    // physical layout is identical. Never modify the original on read.
-    if(book.hasPreferences()||(had&&prior.source==hash)){
-      Sizes sizes{hash,checksum(core+Count),book.preferred};
-      if(RegSetKeyValueW(HKEY_CURRENT_USER,key,label.c_str(),REG_BINARY,&sizes,sizeof(sizes))!=ERROR_SUCCESS)return false;
-      if(RegSetKeyValueW(HKEY_CURRENT_USER,key,slot,REG_BINARY,this,bytes)==ERROR_SUCCESS)return true;
-      if(had)RegSetKeyValueW(HKEY_CURRENT_USER,key,label.c_str(),REG_BINARY,&prior,sizeof(prior));
-      return false;
+    Record coreRecord=*this;
+    const bool extended=!book.valid(true);
+    Positions hint{{hash,checksum(core+Count),book.preferred},{}};
+    if(extended){
+      // Only the backwards-compatible projection uses these compact slots.
+      // On 11401+ the companion restores each actual position and size.
+      constexpr Place fallback[]={{82,199,1},{285,199,1},{82,66,.72f}};
+      int n=0;
+      for(int k=0;k<Count;k++){
+        auto& p=coreRecord.book.data[k];
+        hint.actual[k]=p.place;
+        p.place=p.on?fallback[n++]:p.place.bound();
+      }
+      if(!coreRecord.book.valid(true))return false;
+      hint.sizes.source=coreRecord.hash=coreRecord.checksum();
+      hint.sizes.version=2;
     }
-    return RegSetKeyValueW(HKEY_CURRENT_USER,key,slot,REG_BINARY,this,bytes)==ERROR_SUCCESS;
+    const auto label=std::wstring(slot)+L"Sizes";
+    Positions prior{};DWORD sz=sizeof(prior);
+    const auto status=RegGetValueW(HKEY_CURRENT_USER,key,label.c_str(),RRF_RT_REG_BINARY,nullptr,&prior,&sz);
+    if(status!=ERROR_SUCCESS&&status!=ERROR_FILE_NOT_FOUND)return false;
+    const bool had=status==ERROR_SUCCESS;
+    const bool update=extended||book.hasPreferences()||(had&&prior.sizes.source==hash);
+    if(update&&RegSetKeyValueW(HKEY_CURRENT_USER,key,label.c_str(),REG_BINARY,&hint,extended?sizeof(hint):sizeof(Sizes))!=ERROR_SUCCESS)return false;
+    if(RegSetKeyValueW(HKEY_CURRENT_USER,key,slot,REG_BINARY,&coreRecord,bytes)==ERROR_SUCCESS)return true;
+    if(update&&had)RegSetKeyValueW(HKEY_CURRENT_USER,key,label.c_str(),REG_BINARY,&prior,sz);
+    return false;
   }
 };
 static_assert(offsetof(Record,book)==sizeof(uint32_t)*2,"DeskV1 record prefix");
@@ -79,7 +107,7 @@ struct Delivery {
   double until=0,check=0;
   // The file we await is not necessarily the last one applied. A manual
   // retry is allowed after an incomplete save or an obstructed placement.
-  int next=1,retries=0,applied=0;
+  int next=1,retries=0,applied=0,scan=0;
   static std::string randomId(){
     GUID id{};if(FAILED(CoCreateGuid(&id)))return {};
     std::string out;out.reserve(32);
@@ -89,7 +117,7 @@ struct Delivery {
     return out;
   }
   void expect(int i){
-    next=i;retries=0;
+    next=i;retries=scan=0;
     path=folder.empty()?std::wstring():folder+L"\\CatDesk-"+std::wstring(code.begin(),code.end())+L"-"+std::to_wstring(next)+L".catdesk";
   }
   void start(double now){
@@ -121,14 +149,20 @@ struct Delivery {
     check=now+.9;
     // The user can cancel Save or choose a different location. Check only
     // exact, nonce-bound names, never enumerate the Downloads directory.
-    for(int i=next;i<=std::min(9999,next+3);++i){
+    // Newer files contain cumulative edits. Prefer the latest finished
+    // change so rapid place/store operations don't replay an older state.
+    // Rotate a second small window to recover from cancelled Save dialogs.
+    auto present=[&](int i){
       auto candidate=i==next?path:folder+L"\\CatDesk-"+std::wstring(code.begin(),code.end())+L"-"+std::to_wstring(i)+L".catdesk";
       auto a=GetFileAttributesW(candidate.c_str());
-      if(a!=INVALID_FILE_ATTRIBUTES&&!(a&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))){
-        if(i!=next)expect(i);
-        return true;
-      }
-    }
+      return a!=INVALID_FILE_ATTRIBUTES&&!(a&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
+    };
+    int ahead=next+6+scan;
+    scan=(scan+3)%60;
+    for(int i=std::min(9999,ahead+2);i>=ahead;--i)
+      if(present(i)){expect(i);return true;}
+    for(int i=std::min(9999,next+5);i>=next;--i)
+      if(present(i)){if(i!=next)expect(i);return true;}
     return false;
   }
 };
@@ -147,6 +181,7 @@ struct Runtime : Scene {
   bool ready=false,locked=false,pending=false,redraw=false,needsLayout=true;
   double lastStep=-1,lastSave=0,fraction=0,lastMotion=-1,lastTrim=0;
   int drag=-1,parked=-1;
+  uint8_t savedPreference=0;
   Pos start{};
   Place saved{},visible{};
   bool shifted=false;
@@ -167,6 +202,7 @@ struct Runtime : Scene {
       if(Record::read(L"DeskV1Previous",r)==ERROR_SUCCESS)book=r.book;
       locked=true;
     }
+    if(!locked)book.visibleItemsOnly();
   }
   bool persist(const Book& b){
     if(locked||!b.valid())return false;
@@ -188,6 +224,9 @@ struct Runtime : Scene {
   void useSkin(const SkinSpec& cat){
     if(!needsLayout&&skin==cat.id)return;
     if(drag>=0)finishDrag(false);
+    // Re-evaluate sizes on the first skin and on every skin replacement.
+    // Never do this during a drag: it could move the object under the pointer.
+    if(!locked&&book.hasPreferences()&&book.rested()<0)book.fitSizes();
     skin=cat.id;director.pause();obstacles={};
     const auto& a=cat.shape;
     reach={a.armSpacing,a.bodyWidth,a.armLength,a.armRootY,a.headScale};
@@ -247,7 +286,7 @@ struct Runtime : Scene {
     load();auto c=Calendar::current();
     if(book.any()&&!locked&&book.begin(c.day)){pending=true;arrange();flush();}
     delivery.start(now);
-    std::string hash=snapshot(book,layout,delivery.code.empty()?std::string(32,'0'):delivery.code,focus,locked,c.dark,c.payday,obstacles);
+    std::string hash=snapshot(book,layout,delivery.path.empty()?std::string(32,'0'):delivery.code,focus,locked,c.dark,c.payday,obstacles);
     return std::wstring(hash.begin(),hash.end());
   }
   Result receive(const std::wstring& path,bool automatic){
@@ -261,6 +300,7 @@ struct Runtime : Scene {
     Book proposal=book;
     auto result=t.apply(proposal,Calendar::current().day,obstacles,reach);
     if(result!=Result::Applied)return result;
+    proposal.visibleItemsOnly();
     if(!persist(proposal))return Result::Storage;
     if(current){delivery.applied=t.seq;delivery.expect(std::max(delivery.next,t.seq+1));}
     previousCode=t.session;previousSeq=t.seq;
@@ -274,7 +314,9 @@ struct Runtime : Scene {
     if(r!=Result::Applied){
       // A browser may still be finishing the destination file. Issues like
       // a full desk or an incomplete save must not disconnect the next edit.
-      if(r==Result::Invalid&&++delivery.retries<5)return Result::Old;
+      // Keep the same slot until the final bytes arrive or a newer
+      // save supersedes it. Announce a persistent failure just once.
+      if(r==Result::Invalid)return ++delivery.retries==12?r:Result::Old;
       delivery.expect(delivery.next+1);
     }
     return r;
@@ -282,7 +324,8 @@ struct Runtime : Scene {
   bool grab(int k,Pos at){
     int j=layout.index(k);
     if(j<0||locked)return false;
-    saved=book.data[k].place;visible=layout.items[j].p;parked=book.rested();
+    saved=book.data[k].place;savedPreference=book.preferred[k];
+    visible=layout.items[j].p;parked=book.rested();
     start=at;drag=k;shifted=false;director.pause();redraw=true;
     return true;
   }
@@ -291,14 +334,14 @@ struct Runtime : Scene {
     float dx=at.x-start.x,dy=at.y-start.y;
     if(!shifted&&std::hypot(dx,dy)<=3)return;
     shifted=true;
-    Place p=Place{visible.x+dx,visible.y+dy,visible.scale}.bound();
+    Place p=Place{visible.x+dx,visible.y+dy,visible.scale}.bound(drag);
     if(book.move(drag,p,layout,obstacles,reach))arrange();
   }
   bool finishDrag(bool commit){
     if(drag<0)return true;
     bool ok=true;
     if(shifted&&(!commit||!(ok=persist(book)))){
-      book.data[drag].place=saved;
+      book.data[drag].place=saved;book.preferred[drag]=savedPreference;
       if(parked>=0)book.data[parked].on=1;
     }
     drag=parked=-1;shifted=false;arrange();

@@ -67,6 +67,8 @@ struct CatSettings {
 	bool autoTuckInMeeting = false;
 	bool autoMuteInMeeting = true;
 	bool hideInScreenshots = true;
+	bool hideWhenSharing = true;
+	bool manualPrivacy = false;
 	UINT screenshotHotkeyVirtualKey = 'A';
 	UINT screenshotHotkeyModifiers = MOD_CONTROL | MOD_SHIFT;
 	bool screenshotHotkeyConfigured = false;
@@ -177,6 +179,8 @@ struct CatSettings {
 		autoHeadphonesOnMusic = readDword(L"AutoHeadphonesOnMusic", 1) != 0;
 		autoTuckInMeeting = readDword(L"AutoTuckInMeeting", 0) != 0;
 		autoMuteInMeeting = readDword(L"AutoMuteInMeeting", 1) != 0;
+		hideWhenSharing = readDword(L"HideWhenSharing", 1) != 0;
+		manualPrivacy = readDword(L"ManualPrivacy", 0) != 0;
 		hideInScreenshots = readDword(L"HideInScreenshots", 1) != 0;
 		{
 			DWORD cfgVal = 0, cfgSz = sizeof(cfgVal);
@@ -300,6 +304,8 @@ struct CatSettings {
 		writeDword(L"AutoHeadphonesOnMusic", autoHeadphonesOnMusic ? 1 : 0);
 		writeDword(L"AutoTuckInMeeting", autoTuckInMeeting ? 1 : 0);
 		writeDword(L"AutoMuteInMeeting", autoMuteInMeeting ? 1 : 0);
+		writeDword(L"HideWhenSharing", hideWhenSharing ? 1 : 0);
+		writeDword(L"ManualPrivacy", manualPrivacy ? 1 : 0);
 		writeDword(L"HideInScreenshots", hideInScreenshots ? 1 : 0);
 		writeDword(L"ScreenshotHotkeyKey", screenshotHotkeyVirtualKey);
 		writeDword(L"ScreenshotHotkeyModifiers", screenshotHotkeyModifiers);

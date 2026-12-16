@@ -4,85 +4,98 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="kurocat-workshop-version" content="20261216c" />
+  <meta name="kurocat-workshop-version" content="20261216d" />
   <meta name="description" content="在浏览器中编辑、预览桌宠皮肤，并导出 .kurocat 文件。" />
   <meta name="author" content="chanke17" />
   <title>Cat 离线皮肤工坊</title>
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20261216c" />
+  <link rel="stylesheet" href="./styles.css?v=20261216d" />
 </head>
 <body>
-  <section id="plant-page" hidden aria-labelledby="desk-title">
-    <header class="desk-bar" data-no-i18n>
-      <button id="desk-back" type="button">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4 6 10l6 6"/></svg><span data-copy="back"></span>
-      </button>
-      <h1 id="desk-title" data-copy="title"></h1>
-      <div id="desk-switches" hidden>
-        <label><span data-copy="show"></span><input id="desk-enabled" type="checkbox" role="switch"></label>
-        <label><span data-copy="care"></span><input id="desk-care" type="checkbox" role="switch"></label>
+  <section id="plant-page" hidden aria-labelledby="desk-title" data-no-i18n>
+    <header class="desk-bar">
+      <div class="desk-width desk-head">
+        <button id="desk-back" type="button">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4 6 10l6 6"/></svg><span data-copy="back"></span>
+        </button>
+        <h1 id="desk-title" data-copy="title"></h1>
+        <span id="desk-progress"></span>
+        <button id="desk-send" type="button" aria-describedby="desk-instruction" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v3m-4 0h8M9 10l2 2 4-4"/></svg>
+          <span></span>
+        </button>
       </div>
     </header>
-    <div class="desk-layout">
-      <div class="desk-tabs" role="group" id="desk-tabs" data-no-i18n>
-        <button type="button" data-group="plant" data-copy="plant" aria-controls="desk-items"></button>
-        <button type="button" data-group="fish" data-copy="fish" aria-controls="desk-items"></button>
-        <button type="button" data-group="cafe" data-copy="cafe" aria-controls="desk-items"></button>
-      </div>
-      <div class="desk-context" data-no-i18n>
-        <span id="desk-scope"></span>
-        <span id="desk-capacity"></span>
-      </div>
-      <div id="desk-items" class="desk-grid" role="group" data-no-i18n></div>
-      <div class="desk-inspector">
-        <div class="desk-window" data-no-i18n>
-          <img id="desk-scene" alt="" draggable="false">
-          <button id="desk-photo" type="button" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l1.6-2.4h4.8L16 6h4a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2Z"/><circle cx="12" cy="12.5" r="4.3"/></svg>
-          </button>
+    <div class="desk-width desk-main">
+      <section class="desk-rack" aria-labelledby="desk-rack-title">
+        <div class="desk-rack-label"><h2 id="desk-rack-title" data-copy="rack"></h2><span id="desk-capacity"></span></div>
+        <div id="desk-on"></div>
+        <p id="desk-empty"></p>
+      </section>
+      <p role="status" id="desk-status" hidden></p>
+      <div class="desk-layout">
+        <div class="desk-library">
+          <div class="desk-tabs" role="group" id="desk-tabs" aria-controls="desk-items">
+            <button type="button" data-group="plant">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21v-6c0-6 2.5-10 9-11 0 7-3 10-9 10ZM12 17C6 17 3 14 3 9c5 0 9 3 9 8Z"/></svg><span data-copy="plant"></span>
+            </button>
+            <button type="button" data-group="fish">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12c4.7-7 10.2-7 14-.9L21 8v8l-4-3c-4 6-9 6-14-1Z"/><circle cx="8.6" cy="11.7" r=".55"/></svg><span data-copy="fish"></span>
+            </button>
+            <button type="button" data-group="cafe">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h13v5a6 6 0 0 1-6 6h-1a6 6 0 0 1-6-6Zm13 1h1a3 3 0 0 1 0 6h-1M8 3c-2 1 1 2 0 3m5-3c-2 1 1 2 0 3"/></svg><span data-copy="cafe"></span>
+            </button>
+          </div>
+          <div id="desk-items" class="desk-grid" role="group"></div>
         </div>
-        <div class="desk-info" id="desk-live-info" data-no-i18n>
+        <section class="desk-inspector" aria-labelledby="desk-name">
           <div class="desk-heading">
-            <div class="desk-label">
-              <h2 id="desk-name"></h2>
-              <button id="desk-pencil" type="button" hidden>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5.5 18.5 2l3.5 3.5-3.5 3.6M15 5.5 4 16.4 3 21l4.7-.9L18.5 9.1M15 5.5l3.5 3.6"/></svg>
-              </button>
-              <input id="desk-nick" type="text" hidden autocomplete="off" spellcheck="false" maxlength="36" dir="auto">
+            <span id="desk-art" class="desk-sprite" aria-hidden="true"></span>
+            <div class="desk-meta">
+              <div class="desk-label">
+                <h2 id="desk-name" dir="auto"></h2>
+                <button id="desk-pencil" type="button">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5.5 18.5 2l3.5 3.5-3.5 3.6M15 5.5 4 16.4 3 21l4.7-.9L18.5 9.1M15 5.5l3.5 3.6"/></svg>
+                </button>
+                <input id="desk-nick" type="text" hidden autocomplete="off" spellcheck="false" maxlength="36" dir="auto">
+              </div>
+              <p id="desk-kind"></p>
             </div>
-            <button type="button" id="desk-place" hidden></button>
           </div>
-          <div id="desk-cycle" hidden>
-            <span id="desk-growth"></span>
-            <span id="desk-estimate"></span>
+          <div id="desk-cycle">
+            <p id="desk-growth"></p>
+            <p id="desk-estimate"></p>
           </div>
-          <p id="desk-hint"></p>
-          <div class="desk-row" id="desk-replace" hidden>
-            <label for="desk-old" data-copy="replace"></label><select id="desk-old"></select>
-            <button type="button" id="desk-swap" data-copy="confirm"></button>
-            <button type="button" id="desk-cancel" data-copy="cancel"></button>
+          <div id="desk-today-row" hidden>
+            <label><input id="desk-today" type="checkbox" aria-describedby="desk-today-help"><span data-copy="todayOnly"></span></label>
+            <p id="desk-today-help" data-copy="cupHelp"></p>
           </div>
-          <div class="desk-row" id="desk-color-row" hidden>
-            <span id="desk-glaze-label"></span><div id="desk-glazes" role="group" aria-labelledby="desk-glaze-label"></div>
-            <div id="desk-size-row" hidden>
+          <div id="desk-color-row">
+            <div class="desk-row"><span id="desk-glaze-label"></span><span id="desk-color-name"></span></div>
+            <div id="desk-glazes" role="group" aria-labelledby="desk-glaze-label"></div>
+          </div>
+          <div id="desk-size-row">
+            <div class="desk-row">
               <label for="desk-scale" data-copy="scale"></label>
-              <input type="range" min="72" max="115" step="1" id="desk-scale"><output id="desk-amount" for="desk-scale"></output>
+              <output id="desk-amount" for="desk-scale"></output>
+            </div>
+            <div class="desk-row">
+              <input type="range" min="72" max="115" step="1" id="desk-scale">
               <button id="desk-reset" type="button">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v6h6M4.3 8.5a8.4 8.4 0 1 1-.4 6.3"/></svg>
               </button>
             </div>
           </div>
-          <div class="desk-row" id="desk-today-row" hidden>
-            <label><input id="desk-today" type="checkbox" aria-describedby="desk-today-help"><span data-copy="todayOnly"></span></label>
-            <span id="desk-today-help" data-copy="cupHelp"></span>
+          <p id="desk-hint"></p>
+          <div id="desk-replace" hidden>
+            <label for="desk-old" data-copy="replace"></label><select id="desk-old" aria-describedby="desk-hint"></select>
+            <button type="button" id="desk-cancel" data-copy="cancel"></button>
+            <button type="button" id="desk-swap" data-copy="confirm"></button>
           </div>
-          <p role="status" id="desk-status" hidden></p>
-          <div id="desk-delivery">
-            <p id="desk-instruction" role="status"></p>
-            <button id="desk-send" type="button" aria-describedby="desk-instruction" disabled></button>
-          </div>
-        </div>
+          <button type="button" id="desk-place" aria-describedby="desk-hint"></button>
+        </section>
       </div>
+      <p id="desk-instruction" role="status"></p>
     </div>
   </section>
   <div class="studio-shell sidebar-collapsed">
@@ -1136,28 +1149,28 @@ SOFTWARE.</pre>
     <p id="align-tip" role="status"></p>
   </dialog>
 
-  <script src="./i18n.js?v=20261216c"></script>
-  <script src="./spec.js?v=20261216c"></script>
-  <script src="./assets/photo-head-kernel.js?v=20261216c"></script>
-  <script src="./photo-head.js?v=20261216c"></script>
-  <script src="./renderer.js?v=20261216c"></script>
-  <script src="./pixel-layers.js?v=20261216c"></script>
-  <script src="./desk-holiday.js?v=20261216c"></script>
-  <script src="./decorations.js?v=20261216c"></script>
-  <script src="./assets/cat-face-cascade.js?v=20261216c"></script>
-  <script src="./photo-align.js?v=20261216c"></script>
-  <script src="./photo-fit.js?v=20261216c"></script>
-  <script src="./photo-body.js?v=20261216c"></script>
-  <script src="./photo-multiview.js?v=20261216c"></script>
-  <script src="./photo-views.js?v=20261216c"></script>
-  <script src="./photo-analyzer.js?v=20261216c"></script>
-  <script src="./templates.js?v=20261216c"></script>
-  <script src="./kitten-presets.js?v=20261216c"></script>
-  <script src="./desk-accessories.js?v=20261216c"></script>
-  <script src="./assets/desk-ink.js?v=20261216c"></script>
-  <script src="./windows-desk.js?v=20261216c"></script>
-  <script src="./plants.js?v=20261216c"></script>
-  <script src="./app.js?v=20261216c"></script>
-  <script src="./exploded-studio.js?v=20261216c"></script>
+  <script src="./i18n.js?v=20261216d"></script>
+  <script src="./spec.js?v=20261216d"></script>
+  <script src="./assets/photo-head-kernel.js?v=20261216d"></script>
+  <script src="./photo-head.js?v=20261216d"></script>
+  <script src="./renderer.js?v=20261216d"></script>
+  <script src="./pixel-layers.js?v=20261216d"></script>
+  <script src="./desk-holiday.js?v=20261216d"></script>
+  <script src="./decorations.js?v=20261216d"></script>
+  <script src="./assets/cat-face-cascade.js?v=20261216d"></script>
+  <script src="./photo-align.js?v=20261216d"></script>
+  <script src="./photo-fit.js?v=20261216d"></script>
+  <script src="./photo-body.js?v=20261216d"></script>
+  <script src="./photo-multiview.js?v=20261216d"></script>
+  <script src="./photo-views.js?v=20261216d"></script>
+  <script src="./photo-analyzer.js?v=20261216d"></script>
+  <script src="./templates.js?v=20261216d"></script>
+  <script src="./kitten-presets.js?v=20261216d"></script>
+  <script src="./desk-accessories.js?v=20261216d"></script>
+  <script src="./assets/desk-ink.js?v=20261216d"></script>
+  <script src="./windows-desk.js?v=20261216d"></script>
+  <script src="./plants.js?v=20261216d"></script>
+  <script src="./app.js?v=20261216d"></script>
+  <script src="./exploded-studio.js?v=20261216d"></script>
 </body>
 </html>

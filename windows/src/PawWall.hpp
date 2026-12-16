@@ -17,9 +17,11 @@ class Wall {
 				int color=0;
 				std::wstring title, time;
 				bool overdue=false,pinned=false;
-				bool contains(P at) const {
+				bool contains(P at,int style) const {
 						float a=-angle*.017453293f, x=at.X-pt.X, y=at.Y-pt.Y;
-						return std::abs(x*cosf(a)-y*sinf(a))<=44*scale && std::abs(x*sinf(a)+y*cosf(a))<=24*scale;
+						if(std::abs(x)>54*scale||std::abs(y)>54*scale)return false;
+						const float cs=cosf(a),sn=sinf(a);
+						return ink::onPaper((x*cs-y*sn)/scale,(x*sn+y*cs)/scale,style);
 				}
 		};
 		enum Kind {None,Box,Plus,Paper,Lift,Undo};
@@ -44,7 +46,11 @@ class Wall {
 		static float ramp(float t,float a,float e){float v=std::clamp((t-a)/(e-a),0.f,1.f);return v*v*(3-2*v);}
 		static P mix(P a,P c,float t){return P(a.X+t*(c.X-a.X),a.Y+t*(c.Y-a.Y));}
 		static double now(){return double(GetTickCount64())/1000.;}
-		P cursor() const {POINT q{};GetCursorPos(&q);return P((q.x-frame.left)/sx,(q.y-frame.top)/sy);}
+		P local(POINT q) const {return P((q.x-frame.left)/sx,(q.y-frame.top)/sy);}
+		P mousePoint(LPARAM lp)const {
+				// Button and move messages carry signed coordinates in the paper window.
+				return local({surface.left+static_cast<short>(LOWORD(lp)),surface.top+static_cast<short>(HIWORD(lp))});
+		}
 		bool overTray(P v) const {return std::abs(v.X-tray.X)<=25&&std::abs(v.Y-tray.Y)<=22;}
 		bool overPlus(P v)const {return hypotf(v.X-tray.X-13,v.Y-tray.Y-6)<9.25f;}
 		float minx=-156,maxx=516,miny=-176,maxy=432;
@@ -97,11 +103,11 @@ class Wall {
 		Card* card(Id id){for(auto& c:cards)if(c.id==id)return &c;return nullptr;}
 		Hit hit(P q)const {
 				if(undo && std::abs(q.X-180)<59 && std::abs(q.Y-24)<14)return {Undo};
-				if(alert.kind && lifted.contains(q))return {Lift,lifted.id};
+				if(alert.kind && lifted.contains(q,style))return {Lift,lifted.id};
 				// The tray may be moved anywhere over the wall. Keep its entry point
 				// accessible without relocating the papers underneath it.
 				if(overTray(q))return {overPlus(q)?Plus:Box};
-				for(auto i=cards.rbegin();i!=cards.rend();++i)if(i->contains(q))return {Paper,i->id};
+				for(auto i=cards.rbegin();i!=cards.rend();++i)if(i->contains(q,style))return {Paper,i->id};
 				return {};
 		}
 		void release(){
@@ -128,14 +134,33 @@ class Wall {
 				if(down.kind==Lift||lifted.id==down.id)endLift();
 				saved(success);
 		}
+		void track(P at){
+				pointer=at;
+				if(!drag&&hypotf(pointer.X-origin.X,pointer.Y-origin.Y)<3.5f)return;
+				if(down.kind!=Paper&&down.kind!=Box){consumed=true;return;}
+				drag=true;
+				P q(grip.X+pointer.X-origin.X,grip.Y+pointer.Y-origin.Y);
+				if(down.kind==Box)tray=trayBounds(q);
+				else if(auto* c=card(down.id)){c->pt=q;constrain(*c);}
+				dirty=true;
+		}
 		LRESULT message(UINT m,WPARAM wp,LPARAM lp){
+				// An owned popup can be hidden independently of its owner. Invalidate
+				// the cached visibility only. The normal update path decides whether
+				// showing any note is allowed (sharing, away, edit mode, etc.).
+				if ((m==WM_SHOWWINDOW && !wp) || (m==WM_WINDOWPOSCHANGED && lp &&
+					(reinterpret_cast<WINDOWPOS*>(lp)->flags & SWP_HIDEWINDOW))) {
+						visible=false;dirty=true;rev=~uint64_t{};
+						if(pressing())release();
+				}
 				if(m==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
-				if(m==WM_NCHITTEST)return !mousePass&&hit(cursor()).kind!=None?HTCLIENT:HTTRANSPARENT;
+				if(m==WM_NCHITTEST)return covers({static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))})?HTCLIENT:HTTRANSPARENT;
+				if((!visible||mousePass)&&m>=WM_MOUSEFIRST&&m<=WM_MOUSELAST)return 0;
 				if(m==WM_SETCURSOR){SetCursor(LoadCursor(nullptr,IDC_HAND));return TRUE;}
 				if(m==WM_ERASEBKGND)return 1;
 				if(m==WM_PRINTCLIENT||m==WM_PRINT)return 0;
 				if(m==WM_LBUTTONDOWN) {
-						pointer=origin=cursor();down=hit(origin);
+						pointer=origin=mousePoint(lp);down=hit(origin);
 						if(!down.kind)return 0;
 						press=now();drag=consumed=false;grip=tray;
 						if(down.kind==Paper) {
@@ -146,21 +171,18 @@ class Wall {
 						}
 						SetCapture(h);dirty=true;return 0;
 				}
-				if(m==WM_MOUSEMOVE&&down.kind&&!consumed) {
-						pointer=cursor();
-						if(!drag&&hypotf(pointer.X-origin.X,pointer.Y-origin.Y)<3.5f)return 0;
-						if(down.kind!=Paper&&down.kind!=Box){consumed=true;return 0;}
-						drag=true;
-						P q(grip.X+pointer.X-origin.X,grip.Y+pointer.Y-origin.Y);
-						if(down.kind==Box)tray=trayBounds(q);
-						else if(auto* c=card(down.id)){c->pt=q;constrain(*c);}
-						dirty=true;return 0;
+				if(m==WM_MOUSEMOVE&&down.kind&&!consumed){
+						if(wp&MK_LBUTTON)track(mousePoint(lp));
+						return 0;
 				}
 				if(m==WM_LBUTTONUP&&down.kind) {
+						// Windows can coalesce moves. Apply the release point before
+						// deciding between a tap, hold, drag and return to the box.
+						if(!consumed)track(mousePoint(lp));
 						finishHold(now());
 						Hit src=down;
 						bool moved=drag,ignore=consumed;
-						P dest=cursor(),box=tray;
+						P dest=pointer,box=tray;
 						Card* c=card(src.id);P point=c?c->pt:P{};
 						release();
 						if(ignore)return 0;
@@ -213,7 +235,6 @@ class Wall {
 				for(auto& c:cards)if(c.id!=moving)sheet(g,c,style,en);
 				auto st=g.Save();g.TranslateTransform(tray.X,tray.Y);
 				ink::tray(g,count,moving&&overTray(pointer));g.Restore(st);
-				if(moving)if(auto* c=card(moving))sheet(g,*c,style,en);
 				if(alert.kind)sheet(g,lifted,style,en);
 				if(stampAt) {
 						float u=float(t-stampAt),k=ramp(u,0,.17f),fall=ramp(u,.84f,1.38f);
@@ -227,6 +248,7 @@ class Wall {
 								g.DrawEllipse(&pen,-15.f,-15.f,30.f,30.f);pawprint(g,0,0,2,tint(0xaf3f31,232));g.Restore(q);
 						}
 				}
+				if(moving)if(auto* c=card(moving))sheet(g,*c,style,en);
 				if(down.kind==Paper&&!drag&&!consumed&&!masked) {
 						if(auto* c=card(down.id)){
 								Gdiplus::Pen pen(tint(0xa4522c),2.6f);
@@ -271,8 +293,20 @@ public:
 		std::function<void(bool,Id)> open;
 		std::function<void()> changed;
 		void bind(HWND owner,Book& book){pet=owner;b=&book;}
+		void workspaceChanged(){
+				// Keep the same owned surface above all desk objects. Do not
+				// raise Cat over another application or alter saved card positions.
+				dirty=true;
+				if(visible&&!IsWindowVisible(h)){
+						visible=false;rev=~uint64_t{};
+						if(pressing())release();
+				}
+		}
 		HWND window() const{return h;}
 		bool pressing() const{return down.kind!=None;}
+		bool covers(POINT screen) const {
+				return visible&&!mousePass&&PtInRect(&surface,screen)&&hit(local(screen)).kind!=None;
+		}
 		bool animating() const{return alert.kind||stampAt>0;}
 		int status(Id id) const {
 				if(!b)return 0;
@@ -383,7 +417,15 @@ public:
 				if((rev!=b->revision||m!=minute||resized)&&(!pressing()||consumed)){
 						layout();rev=b->revision;minute=m;dirty=true;
 				}
-				if(pressing())finishHold(tick);
+				if(pressing() && !consumed && !drag && tick-press>=.55){
+						// Do not stamp a task while an up/move message is still queued.
+						const int primary=GetSystemMetrics(SM_SWAPBUTTON)?VK_RBUTTON:VK_LBUTTON;
+						POINT cur{};
+						if((GetAsyncKeyState(primary)&0x8000)&&GetCursorPos(&cur)){
+								track(local(cur));
+								finishHold(tick);
+						}
+				}
 				if(stampAt&&tick-stampAt>=1.38){stampAt=0;dirty=true;}
 				if(alert.kind) {
 						float u=float(tick-liftAt);

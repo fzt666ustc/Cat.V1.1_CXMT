@@ -133,13 +133,16 @@ public:
         rawDeltaAccumY += (float)m.lLastY;
         lastMouseMoveTime = now;
       }
-      bool swapped = isMouseButtonsSwapped();
-      int primaryBtn = swapped ? 1 : 0;
-      int secondaryBtn = swapped ? 0 : 1;
-      if (m.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN)   updateMouseButton(primaryBtn, true);
-      if (m.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP)     updateMouseButton(primaryBtn, false);
-      if (m.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN)  updateMouseButton(secondaryBtn, true);
-      if (m.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP)    updateMouseButton(secondaryBtn, false);
+      if (m.usButtonFlags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_LEFT_BUTTON_UP |
+                             RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_UP)) {
+        bool swapped = isMouseButtonsSwapped();
+        int primaryBtn = swapped ? 1 : 0;
+        int secondaryBtn = swapped ? 0 : 1;
+        if (m.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN)   updateMouseButton(primaryBtn, true);
+        if (m.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP)     updateMouseButton(primaryBtn, false);
+        if (m.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN)  updateMouseButton(secondaryBtn, true);
+        if (m.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP)    updateMouseButton(secondaryBtn, false);
+      }
       if (m.usButtonFlags & RI_MOUSE_MIDDLE_BUTTON_DOWN) updateMouseButton(2, true);
       if (m.usButtonFlags & RI_MOUSE_MIDDLE_BUTTON_UP)   updateMouseButton(2, false);
       if (m.usButtonFlags & RI_MOUSE_WHEEL) {
@@ -177,18 +180,22 @@ public:
       mouseVelocity.y *= 0.82f;
     }
 
-    const double now = nowSeconds();
+    ageKeys(nowSeconds());
+  }
+
+  void ageKeys(double now) const {
     while (!recentKeyTimes_.empty() && now - recentKeyTimes_.front() > 10.0) {
       recentKeyTimes_.pop_front();
     }
   }
 
   int currentKPM() const {
+    if (!recentKeyTimes_.empty()) ageKeys(nowSeconds());
     return (int)recentKeyTimes_.size() * 6;
   }
 
 private:
-  std::deque<double> recentKeyTimes_;
+  mutable std::deque<double> recentKeyTimes_;
   bool prtScnDown_ = false;
 
   UINT currentModifierMask() const {
@@ -206,6 +213,7 @@ private:
       pressedOrder.push_back(key);
       double now = nowSeconds();
       lastKeyActivityTime = now;
+      ageKeys(now);
       recentKeyTimes_.push_back(now);
       totalKeystrokesToday++;
       if (onKeyDown) onKeyDown(key);

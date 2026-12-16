@@ -17,7 +17,7 @@ if errorlevel 1 exit /b 1
 cl /nologo /std:c++17 /O1 /Gw /Gy /MT /EHsc /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 ^
    /W3 src\main.cpp photo-head.obj resource.res /Fe:Cat.exe ^
    /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF ^
-   user32.lib gdi32.lib gdiplus.lib shell32.lib advapi32.lib wtsapi32.lib ole32.lib comctl32.lib uuid.lib winmm.lib dwmapi.lib imm32.lib
+   user32.lib gdi32.lib gdiplus.lib shell32.lib advapi32.lib wtsapi32.lib ole32.lib oleaut32.lib comctl32.lib uuid.lib winmm.lib dwmapi.lib imm32.lib
 if errorlevel 1 exit /b 1
 
 copy /y "..\cat-v1-cxmt\assets\Interaction.tsv" "Interaction.tsv" >nul
@@ -27,4 +27,4 @@ xcopy "..\cat-v1-cxmt\assets\SkinWorkshop" "SkinWorkshop\" /E /I /Y /Q >nul
 if errorlevel 1 exit /b 1
 
 del /q main.obj photo-head.obj resource.res 2>nul
-echo Built Cat-CXMT V1.14 [11400] at %~dp0Cat.exe
+echo Built Cat-CXMT V1.15 [11500] at %~dp0Cat.exe

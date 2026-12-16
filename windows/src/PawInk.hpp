@@ -161,11 +161,7 @@ inline void tray(Graphics& g,int n,bool highlight) {
         text(g,std::to_wstring(n),{-23.7f,-20,15.4f,16},n>9?8.f:10.f,tint(0xffffff));
     }
 }
-inline void paper(Graphics& g,const std::wstring& title,const std::wstring& time,int color,int style,bool late=false,bool pinned=false) {
-    static constexpr unsigned palette[][4]={{0xfff9da,0xffe9a1,0xf0b452,0x74501c},{0xf0faff,0xc9e9fa,0x72bbeb,0x255e89},
-                                          {0xfff4f5,0xffd2df,0xf49cb5,0x97465c},{0xeffff6,0xc9eedc,0x6dc7aa,0x216a59}};
-    const auto* c=palette[std::clamp(color,0,3)];
-    GraphicsPath shapePath;
+inline void paperPath(GraphicsPath& shapePath,int style) {
     if(style==1) {
         shapePath.AddBezier(-43.f,12.f,-44.f,-8.f,-37.f,-25.f,-33.f,-23.f);
         shapePath.AddLine(-33.f,-23.f,-21.f,-16.f);
@@ -179,6 +175,29 @@ inline void paper(Graphics& g,const std::wstring& title,const std::wstring& time
         shapePath.AddArc(-43.f,-23.f,6.f,6.f,180.f,90.f);shapePath.AddArc(37.f,-23.f,6.f,6.f,270.f,90.f);
         shapePath.AddLine(43.f,14.f,34.f,23.f);shapePath.AddArc(-43.f,17.f,6.f,6.f,90.f,90.f);shapePath.CloseFigure();
     } else shape(shapePath,{-43,-23,86,46},5);
+}
+
+// A fast interior covers the text. Only probe the shared path near the
+// outline, where the folded corner or two ears can expose another note.
+inline bool onPaper(float x,float y,int style) {
+    if(std::abs(x)>44 || y>24 || y< -27)return false;
+    if(std::abs(x)<=38 && std::abs(y)<=15)return true;
+    if(style==0 && y< -18) {
+        constexpr float sn=.06975647f,cs=.99756405f;
+        if(std::abs(x*cs-(y+22)*sn)<=12 && std::abs(x*sn+(y+22)*cs)<=3)return true;
+    }
+    if(style==2 && y< -22 && y>= -24.75f && std::abs(x)<=31 &&
+       std::abs(std::remainder(x-6,12.f))<=.75f)return true;
+    GraphicsPath outline;
+    paperPath(outline,style);
+    return outline.IsVisible(x,y)!=FALSE;
+}
+inline void paper(Graphics& g,const std::wstring& title,const std::wstring& time,int color,int style,bool late=false,bool pinned=false) {
+    static constexpr unsigned palette[][4]={{0xfff9da,0xffe9a1,0xf0b452,0x74501c},{0xf0faff,0xc9e9fa,0x72bbeb,0x255e89},
+                                          {0xfff4f5,0xffd2df,0xf49cb5,0x97465c},{0xeffff6,0xc9eedc,0x6dc7aa,0x216a59}};
+    const auto* c=palette[std::clamp(color,0,3)];
+    GraphicsPath shapePath;
+    paperPath(shapePath,style);
     auto state=g.Save();g.TranslateTransform(.75f,2.f);fill(g,shapePath,tint(0x392419,48));g.Restore(state);
     LinearGradientBrush b(P(0,-24),P(0,24),tint(c[0]),tint(c[1]));
     g.FillPath(&b,&shapePath);outline(g,shapePath,tint(style==3?0x302f2c:c[3],style==3?255:155),style==3?1.25f:.8f);

@@ -42,6 +42,7 @@ class Panel {
 		HBRUSH cardBrush=nullptr;
 		Book* book=nullptr;
 		bool english=false,protect=false,selecting=false,suspended=false,composing=false,skip=false;
+		bool sharing=false;
 		bool toList=false,done=false,priority=true,undo=false,lastQuiet=false;
 		Page page=List;
 		Theme c;
@@ -145,6 +146,7 @@ class Panel {
 		static LRESULT CALLBACK editProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data){
 				auto p=reinterpret_cast<Panel*>(data);
 				if(m==WM_NCDESTROY)RemoveWindowSubclass(h,editProc,id);
+				if(p->sharing&&(m==WM_KEYDOWN||m==WM_CHAR))return 0;
 				if(m==WM_LBUTTONDOWN&&p->menu.cmd)p->dismissMenu();
 				if(m==WM_IME_STARTCOMPOSITION)p->composing=true;
 				if(m==WM_SETFOCUS&&p->focus.id!=Field){p->focus={Field};p->digits=0;p->invalidate();}
@@ -249,12 +251,13 @@ class Panel {
 				fitting=false;
 		}
 		void show(Page which,bool back){
-				if(!book||!create())return;
+				if(sharing||!book||!create())return;
 				if(pressed.id)endGesture();
 				page=which;toList=back;deleting=0;wheelField=wheelUnits=0;
 				menu={};error.clear();focus=pressed=hot={};digits=0;
 				hits.clear();suspended=false;
 				if(page==List)refresh();else fit();
+				if(sharing)return;
 				if(!protect||!selecting){
 						ShowWindow(win,SW_SHOW);
 						if(protect)share();
@@ -1048,6 +1051,11 @@ class Panel {
 				}
 		}
 		LRESULT dispatch(UINT m,WPARAM w,LPARAM l){
+				// Esc, mouse-up and WM_CLOSE can arrive after the panel was hidden.
+				// They must not reopen the list, commit a change or discard an edit.
+				if((m==WM_CLOSE||m==WM_KEYDOWN||m==WM_LBUTTONDOWN||m==WM_LBUTTONUP||
+					m==WM_MOUSEWHEEL||m==WM_MOUSEMOVE)&&(sharing||!visible()))return 0;
+				if(sharing&&(m==WM_PRINT||m==WM_PRINTCLIENT))return 0;
 				switch(m){
 				case WM_ERASEBKGND:return 1;
 				case WM_PAINT:{
@@ -1186,7 +1194,12 @@ public:
 		void bind(Book& b){book=&b;}
 		HWND hwnd() const{return win;}
 		bool visible() const{return win&&IsWindowVisible(win);}
+		void setSharing(bool active){
+				sharing=active;
+				if(active)close();
+		}
 		void close(){
+				toList=false;
 				suspended=false;
 				if(!win)return;
 				endGesture();
@@ -1202,7 +1215,7 @@ public:
 				selecting=capturing;
 				if(!win||!book)return;
 				if(protect&&selecting&&visible()){suspended=true;endGesture();ShowWindow(win,SW_HIDE);KillTimer(win,1);}
-				if(suspended&&(!selecting||!protect)){
+				if(!sharing&&suspended&&(!selecting||!protect)){
 						suspended=false;
 						ShowWindow(win,SW_SHOWNOACTIVATE);
 						if(protect)share();

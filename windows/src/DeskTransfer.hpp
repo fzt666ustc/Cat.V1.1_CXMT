@@ -34,7 +34,7 @@ struct Transaction {
     for(int j=0;j<n;j++){
       auto& e=edits[j];
       if(!take(e.id,Count-1,',')||(seen&(1<<e.id))||!take(e.on,1,',')||!take(e.glaze,4,',')||
-         !take(e.scale,115,',')||e.scale<72||!take(e.oneDay,cup(e.id)?1:0,',')||!take(e.reset,1,'|'))return false;
+         !take(e.scale,maxPercent(e.id),',')||e.scale<72||!take(e.oneDay,cup(e.id)?1:0,',')||!take(e.reset,1,'|'))return false;
       seen|=1<<e.id;
     }
     return s=="END" && (n||show!=2||care!=2);
@@ -78,7 +78,7 @@ struct Transaction {
         if(added==1&&replaced==1&&nearby(k)&&p.on&&(!before.on||k==resting))p.place=reserved;
         if(fresh||e.reset||original.percent(k)!=e.scale||!before.on||k==resting){
           b.preferred[k]=0;
-          p.place.scale=e.scale*.01f;p.place=p.place.bound();
+          p.place.scale=e.scale/100.f;p.place=p.place.bound(k);
           placing|=p.on!=0;
         }
       }
@@ -90,7 +90,19 @@ struct Transaction {
         // remain temporary; hiding another item can restore a fitted size.
         if(!b.fitSizes())return Result::NoRoom;
         Book shown=b;shown.enabled=1;
-        if(placing&&shown.layout(props,shape).count!=count)return Result::NoRoom;
+        if(placing){
+          const Layout view=shown.layout(props,shape);
+          if(view.count!=count)return Result::NoRoom;
+          // Explicit resizing is atomic. Don't silently replace the user's
+          // new size with an auto-fit or shrink another item behind it.
+          const Layout prior=original.layout(props,shape);
+          for(int i=0;i<view.count;i++){
+            int k=view.items[i].id,was=prior.index(k),want=b.percent(k);
+            if(was>=0&&want==original.percent(k))
+              want=std::min(want,int(std::lround(prior.items[was].p.scale*100)));
+            if(std::lround(view.items[i].p.scale*100)<want)return Result::NoRoom;
+          }
+        }
       }
     }
     b.serial=b.serial>=999999999?1:b.serial+1;

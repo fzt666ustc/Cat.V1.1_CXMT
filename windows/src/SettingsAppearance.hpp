@@ -10,7 +10,7 @@ namespace settings_appearance {
 constexpr int width = 580;
 constexpr int appearanceHeight = 458;
 constexpr int height = 846;          // Tab 1 (Interaction) height
-constexpr int systemHeight = 798;    // Tab 2 (System) height (includes Screenshot Protection + manual picker)
+constexpr int systemHeight = 868;    // Tab 2 (System) height (includes Screenshot Protection + manual picker)
 constexpr int margin = 20;
 constexpr int rowLeft = 36;
 constexpr int rowRight = width - rowLeft;   // 544
@@ -115,8 +115,7 @@ inline void separator(Gdiplus::Graphics& g, float scale, int y, COLORREF color) 
   g.DrawLine(&line, rowLeft * scale, top, rowRight * scale, top);
 }
 
-inline void drawPage(Gdiplus::Graphics& g, bool dark, int page, float k) {
-  const Colors theme = colors(dark);
+inline void drawPage(Gdiplus::Graphics& g, const Colors& theme, int page, float k) {
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 
   const auto card = [&](int top, int bottom) {
@@ -135,6 +134,7 @@ inline void drawPage(Gdiplus::Graphics& g, bool dark, int page, float k) {
     card(104, 234);
     card(246, 624);
     card(634, 778);
+    card(788, 848);
     for (int y : {148, 190, 290, 332, 374, 416, 458, 518, 577, 676}) {
       separator(g, k, y, theme.border);
     }
@@ -218,8 +218,7 @@ inline void drawTrackbar(HWND hwnd, HDC dc, const RECT& client, float k, const C
   if (buffer) DeleteDC(buffer);
 }
 
-inline void drawControl(HWND hwnd, HDC dc, bool dark, float k, Control kind) {
-  const auto theme = colors(dark);
+inline void drawControl(HWND hwnd, HDC dc, const Colors& theme, float k, Control kind) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
   if (kind == Control::Trackbar) {
