@@ -8,11 +8,30 @@
 	const near=k=>!fish(k)&&k!==18&&k!==21;
 	const max=k=>fish(k)?150:115;
 	const day=stamp=>{const d=stamp===undefined?new Date():new Date(stamp);return Math.floor((d.getTime()-d.getTimezoneOffset()*60000)/86400000);};
-	const tidy=s=>Array.from(String(s||'').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'').trim()).slice(0,18).join('');
+	// Count what the user sees. Keep a family, flag or letter with accents
+	// together even when an older offline browser lacks Intl.Segmenter.
+	const nicknameLimit=18;
+	const segmenter=typeof Intl.Segmenter==='function'?new Intl.Segmenter(undefined,{granularity:'grapheme'}):null;
+	function nicknameParts(value){
+		const label=String(value||'').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'').trim();
+		if(segmenter)return Array.from(segmenter.segment(label),part=>part.segment);
+		const chars=[];
+		let join=false,flag=false;
+		for(const c of label){
+			const n=c.codePointAt(0),regional=n>=0x1f1e6&&n<=0x1f1ff;
+			if(chars.length&&(join||regional&&flag||n===0x200d||n===0x20e3||
+				n>=0x300&&n<=0x36f||n>=0xfe00&&n<=0xfe0f||n>=0x1f3fb&&n<=0x1f3ff))chars[chars.length-1]+=c;
+			else chars.push(c);
+			join=n===0x200d;flag=regional&&!flag;
+		}
+		return chars;
+	}
+	const tidy=value=>nicknameParts(value).slice(0,nicknameLimit).join('');
 	const nums=s=>s.split(',').map(Number);
 	const code=()=>[...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,'0')).join('');
 	const source=()=>location.hash.match(/^#catdesk=([a-f0-9]{32})\.(\d{1,2})\.([01]{5})((?:\.[\d,]+){0,23})(?:~[\d,]+){0,8}$/);
-	let rows,hues,nextMidnight;
+	let rows,hues,nextBoundary;
+	const receiveWindow=60*60*1000;
 	let state,token,sequence,dirty,lastExport,live,opened,owner,snapshot;
 	// Cat listens for the latest window. Share only an unrelated random
 	// marker, not the download token or any appearance data. Reloading
@@ -146,9 +165,13 @@
 			lastExport='';
 			persist();
 		}
-		clearTimeout(nextMidnight);
+		// Refresh the label even if the same tab stays in front for the full
+		// hour. Share the midnight timer rather than polling a background tab.
+		clearTimeout(nextBoundary);
 		d.setHours(24,0,0,50);
-		nextMidnight=setTimeout(()=>{window.CatStudio?.refresh();},Math.max(100,d.getTime()-Date.now()));
+		const t=Date.now(),until=opened+receiveWindow;
+		const next=live&&until>t?Math.min(until,d.getTime()):d.getTime();
+		nextBoundary=setTimeout(()=>{window.CatStudio?.refresh();},Math.max(100,next-t));
 		return changed;
 	}
 	function configure(entries,colors){rows=entries;hues=colors;reload();}
@@ -269,8 +292,10 @@
 			if(node.dataset.art===stamp){delete node.dataset.art;node.style.backgroundImage='none';}
 		});
 	}
-	window.CatWindowsDesk={configure,item,placed,near,swapOptions,edit,remember,max,icon,apply,expire,persist,
+	window.CatWindowsDesk={nicknameParts,nicknameLimit,configure,item,placed,near,swapOptions,edit,remember,max,icon,apply,expire,persist,
 		get state(){return state;},get dirty(){return dirty;},get sent(){return !!lastExport;},
 		get connected(){return snapshot;},get full(){return sequence>=9999;},
-		get stale(){return superseded();},get live(){return live&&!superseded()&&Date.now()-opened<3600000;}};
+		get stale(){return superseded();},
+		get expired(){return live&&(Date.now()<opened||Date.now()-opened>=receiveWindow);},
+		get live(){return live&&!superseded()&&!this.expired;}};
 })();

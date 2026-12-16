@@ -62,24 +62,35 @@ enum class Mark { close,check,water,leaf,bell,muted,tune,more,trash,sort,back,en
 
 // A translated Windows install or Wine may silently substitute a Latin-only
 // typeface for a missing requested family. Verify an actual CJK glyph first.
-inline const wchar_t* cjkFace(){
-    static const wchar_t* name=[]()->const wchar_t*{
-        const wchar_t* choice=L"Microsoft YaHei UI";
-        auto dc=CreateCompatibleDC(nullptr);
-        if(!dc)return choice;
-        for(auto face:{L"Microsoft YaHei UI",L"Microsoft YaHei",L"Noto Sans CJK SC",
-                       L"SimHei",L"SimSun",L"PingFang SC",L"Heiti SC",L"Arial Unicode MS"}){
-            HFONT f=CreateFontW(-16,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
-                                 CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,face);
-            if(!f)continue;
-            auto old=SelectObject(dc,f);
-            WORD glyphs[2]={};
-            DWORD count=GetGlyphIndicesW(dc,L"猫签",2,glyphs,GGI_MARK_NONEXISTING_GLYPHS);
-            SelectObject(dc,old);DeleteObject(f);
-            if(count==2&&glyphs[0]!=0xffff&&glyphs[1]!=0xffff&&glyphs[0]!=glyphs[1]){choice=face;break;}
+inline const wchar_t* chooseCjkFace(bool forSpeech){
+    const wchar_t* choice=forSpeech?L"Arial":L"Microsoft YaHei UI";
+    auto dc=CreateCompatibleDC(nullptr);
+    if(!dc)return choice;
+    for(auto face:{L"Microsoft YaHei UI",L"Microsoft YaHei",L"Noto Sans CJK SC",
+                   L"SimHei",L"SimSun",L"PingFang SC",L"Heiti SC",L"Arial Unicode MS"}){
+        if(forSpeech){
+            // A working HFONT can still be unavailable to GDI+ (e.g. a
+            // substituted OpenType family). Never display an empty pill.
+            Gdiplus::Font trial(face,18,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
+            if(trial.GetLastStatus()!=Gdiplus::Ok)continue;
         }
-        DeleteDC(dc);return choice;
-    }();
+        HFONT f=CreateFontW(-16,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
+                             CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,face);
+        if(!f)continue;
+        auto old=SelectObject(dc,f);
+        WORD glyphs[2]={};
+        DWORD count=GetGlyphIndicesW(dc,L"猫签",2,glyphs,GGI_MARK_NONEXISTING_GLYPHS);
+        SelectObject(dc,old);DeleteObject(f);
+        if(count==2&&glyphs[0]!=0xffff&&glyphs[1]!=0xffff&&glyphs[0]!=glyphs[1]){choice=face;break;}
+    }
+    DeleteDC(dc);return choice;
+}
+inline const wchar_t* cjkFace(){
+    static const wchar_t* name=chooseCjkFace(false);
+    return name;
+}
+inline const wchar_t* speechFace(){
+    static const wchar_t* name=chooseCjkFace(true);
     return name;
 }
 inline HFONT makeFont(int px,bool english,bool bold) {

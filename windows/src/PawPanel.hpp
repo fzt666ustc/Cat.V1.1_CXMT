@@ -56,9 +56,37 @@ class Panel {
 		Text error;
 		Prefs options;
 		Draft draft,initial;
+		// In-memory only. At most one unsaved draft per open note plus the
+		// quick-entry draft. Never write unsubmitted text to the notes file.
+		struct PendingEdit {
+				Id id;Draft before,after;int mode;bool calendar;DWORD start=0,end=0;
+		};
+		std::vector<PendingEdit> pending;
+		void pruneDrafts(){
+				pending.erase(std::remove_if(pending.begin(),pending.end(),[&](const PendingEdit& item){
+						auto* n=item.id?book->get(item.id):nullptr;
+						return item.id && (!n||n->completed);
+				}),pending.end());
+		}
+		bool hasDraft(Id id)const {
+				return std::any_of(pending.begin(),pending.end(),[&](const PendingEdit& d){return id==d.id;});
+		}
+		void parkDraft(){
+				if(page!=Edit||!keepDraft)return;
+				keepDraft=false;
+				if(!dirty())return;
+				PendingEdit d{editing,initial,draft,source,showDate};
+				if(input)SendMessageW(input,EM_GETSEL,WPARAM(&d.start),LPARAM(&d.end));
+				pending.push_back(std::move(d));
+				pruneDrafts();
+		}
 		bool keepDraft=false,showDate=false,overdue=false,second=true,tracking=false;
 		int source=Detect;
 		std::vector<Note> rows;
+		std::vector<Id> queued;
+		bool waiting(const Note& n)const {
+				return std::find(queued.begin(),queued.end(),n.id)!=queued.end();
+		}
 		std::vector<int> heights;
 		std::vector<Hit> hits;
 		Key hot{},pressed{},focus{};
@@ -146,7 +174,10 @@ class Panel {
 		static LRESULT CALLBACK editProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data){
 				auto p=reinterpret_cast<Panel*>(data);
 				if(m==WM_NCDESTROY)RemoveWindowSubclass(h,editProc,id);
-				if(p->sharing&&(m==WM_KEYDOWN||m==WM_CHAR))return 0;
+				// The EDIT child has its own queue. Delayed keystrokes must not
+				// submit a note or alter the draft while its parent is shielded.
+				if((p->sharing||p->suspended)&&(m==WM_KEYDOWN||m==WM_CHAR||m==WM_PASTE||
+						m==WM_CUT||m==WM_CLEAR||m==WM_UNDO||m==WM_COPY))return 0;
 				if(m==WM_LBUTTONDOWN&&p->menu.cmd)p->dismissMenu();
 				if(m==WM_IME_STARTCOMPOSITION)p->composing=true;
 				if(m==WM_SETFOCUS&&p->focus.id!=Field){p->focus={Field};p->digits=0;p->invalidate();}
@@ -158,7 +189,7 @@ class Panel {
 				}
 				if(!p->composing){
 						if(m==WM_KEYDOWN&&(w==VK_RETURN||w==VK_ESCAPE||w==VK_TAB||p->menu.cmd)){
-								p->key(w);return 0;
+								p->key(w,l);return 0;
 						}
 						if(m==WM_CHAR&&(w==VK_RETURN||w==VK_ESCAPE||w==VK_TAB))return 0;
 						if(m==WM_CHAR&&w==1){SendMessageW(h,EM_SETSEL,0,-1);return 0;}
@@ -253,6 +284,7 @@ class Panel {
 		void show(Page which,bool back){
 				if(sharing||!book||!create())return;
 				if(pressed.id)endGesture();
+				if(which!=Edit)parkDraft();
 				page=which;toList=back;deleting=0;wheelField=wheelUnits=0;
 				menu={};error.clear();focus=pressed=hot={};digits=0;
 				hits.clear();suspended=false;
@@ -267,17 +299,33 @@ class Panel {
 				}else suspended=true;
 		}
 		void beginEdit(Id id,bool back){
+				if(sharing||!book)return;
 				const auto* n=book->get(id);
 				if(id&&(!n||n->completed))return;
-				if(!keepDraft||editing!=id||!dirty()){
-						draft=initial=n?static_cast<const Draft&>(*n):Draft{};
-						showDate=false;source=n?Manual:Detect;
-						editing=id;
+				parkDraft();
+				pruneDrafts();
+				draft=initial=n?static_cast<const Draft&>(*n):Draft{};
+				showDate=false;source=n?Manual:Detect;
+				editing=id;
+				bool restored=false;DWORD from=0,to=0;
+				for(auto it=pending.begin();it!=pending.end();++it)if(it->id==id){
+						// Only reinstate fields that were edited. Completing a cycle
+						// or snoozing elsewhere must not restore a stale deadline.
+						const auto& old=it->before;const auto& edit=it->after;
+						if(edit.title!=old.title)draft.title=edit.title;
+						if(edit.color!=old.color)draft.color=edit.color;
+						if(initial.date==old.date && initial.cadence==old.cadence){
+								draft.date=edit.date;draft.cadence=edit.cadence;
+								source=it->mode;showDate=it->calendar;
+						}
+						restored=true;from=it->start;to=it->end;
+						pending.erase(it);break;
 				}
 				overdue=n&&n->date&&n->date<=time(nullptr);
 				keepDraft=true;
 				if(input){skip=true;DestroyWindow(input);input=nullptr;skip=composing=false;}
 				show(Edit,back);
+				if(restored&&input)SendMessageW(input,EM_SETSEL,from,to);
 		}
 		void beginHealth(bool back){
 				options=book->prefs;
@@ -293,10 +341,11 @@ class Panel {
 		}
 		void refresh(){
 				if(page!=List||!book)return;
+				pruneDrafts();
 				rows=book->list(done,priority);
 				undo=book->canUndo();revision=book->revision;lastQuiet=book->quiet();
 				auto now=time(nullptr);updateAt=now+60-(now%60);
-				content=0;heights.clear();
+				content=0;heights.clear();queued=done?std::vector<Id>{}:book->waitingForWall(now);
 				for(const auto& n:rows){
 						int h=59;
 						if(done&&paw::length(n.title)>17)h=107;
@@ -330,11 +379,15 @@ class Panel {
 				draft.date=parsed.date;draft.cadence=parsed.cadence;
 		}
 		Text cleanTitle()const{
-				Text s=draft.title;
-				for(auto& ch:s)if(ch==L'\r'||ch==L'\n')ch=L' ';
-				while(!s.empty()&&iswspace(s.back()))s.pop_back();
-				auto it=std::find_if_not(s.begin(),s.end(),[](wchar_t k){return iswspace(k);});
-				s.erase(s.begin(),it);
+				// Display the same count we store, including text copied from a table.
+				Text s=paw::detail::trim(draft.title);
+				size_t out=0;
+				for(size_t i=0;i<s.size();++i){
+						auto ch=s[i];
+						if(ch==L'\r'&&i+1<s.size()&&s[i+1]==L'\n')++i;
+						s[out++]=ch==L'\t'||ch==L'\r'||ch==L'\n'||ch==0x2028||ch==0x2029?L' ':ch;
+				}
+				s.resize(out);
 				return s;
 		}
 		bool dirty()const{
@@ -394,7 +447,8 @@ class Panel {
 								float size=13,int symbol=-1,bool on=true,UINT align=DT_CENTER){
 				Key k{id,row};
 				bool over=on&&k==hot,down=over&&k==pressed;
-				if(on)registerHit(k,r,a);
+				// Both lines are one interactive row with one keyboard stop.
+				if(on)registerHit(k,page==List&&id==Modify?Rect{r.x,r.y,r.w,51}:r,a);
 				RGB24 fg=ink?ink:c.ink,bg=c.sheet;
 				switch(style){
 				case Plain:break;
@@ -462,15 +516,17 @@ class Panel {
 						button(a,Modify,{56,y+4,285,30},n.title,Plain,n.id,c.ink,14,-1,true,DT_LEFT);
 						button(a,More,{345,y+11,36,36},L"",Plain,n.id,c.detail,14,int(Mark::more));
 						Text meta;
+						if(hasDraft(n.id))meta+=tr(L"草稿 · ",L"Draft · ");
 						if(n.pinned)meta+=tr(L"置顶 · ",L"Pinned · ");
-						if(n.stored&&(!due||n.dismissed))meta+=tr(L"已收纳 · ",L"In box · ");
+						if(waiting(n))meta+=tr(L"等空位 · ",L"Queued · ");
+						else if(n.stored&&(!due||n.dismissed))meta+=tr(L"已收纳 · ",L"In box · ");
 						if(due)meta+=tr(L"已到点 · ",L"Due · ");
 						meta+=details(n.date,n.cadence);
 						a.label(meta,{56,y+31,288,21},due?c.accent:c.detail,12);
 				}
 		}
 		void drawList(Canvas& a){
-				button(a,NewNote,{249,12,102,31},tr(L"＋ 写一张",L"+ New Note"),Primary);
+				button(a,NewNote,{249,12,102,31},hasDraft(0)?tr(L"继续写",L"Resume"):tr(L"＋ 写一张",L"+ New Note"),Primary);
 				careCard(a,true);careCard(a,false);
 				bool silent=book->quiet();
 				button(a,Quiet,{17,140,141,30},silent?tr(L"结束静默",L"End Quiet Time"):tr(L"会议静默 1 小时",L"Quiet for 1 hour"),
@@ -978,7 +1034,7 @@ class Panel {
 		int barHeight()const{return std::max(21,view*view/std::max(view,content));}
 		void scrollTo(int pos){
 				int next=std::clamp(pos,0,std::max(0,content-view));
-				if(scroll!=next){scroll=next;invalidate();}
+				if(scroll!=next){scroll=next;hot={};invalidate();}
 		}
 		void moveSlider(int id,LPARAM pos){
 				// Round once in physical coordinates. Rounding to whole DIPs first
@@ -1001,7 +1057,16 @@ class Panel {
 		}
 		static bool sliderId(int id){return id>=SizeSlider&&id<=RightSlider;}
 		bool isSegment()const{return focus.id>=Segment&&focus.id<StepUp;}
-		void key(WPARAM vk){
+		void key(WPARAM vk,LPARAM flags=0){
+				// One physical press for commands. Repeating navigation, numeric
+				// entry and slider steps still use the system keyboard rate.
+				if((flags&(1L<<30))&&(vk==VK_RETURN||vk==VK_SPACE||vk==VK_ESCAPE))return;
+				// Do not commit a slider's draft or change its value with a
+				// second input while the pointer owns the preview.
+				if(sliderId(pressed.id)||pressed.id==Scroll){
+						if(vk==VK_ESCAPE){endGesture();invalidate();}
+						return;
+				}
 				// Hit targets may just have changed after completing or archiving a row.
 				UpdateWindow(win);
 				if(focus.id&&std::none_of(hits.begin(),hits.end(),[&](const Hit& h){return h.key==focus;}))focus={};
@@ -1096,13 +1161,23 @@ class Panel {
 						}
 						return 0;
 				case WM_CLOSE:cancel();return 0;
-				case WM_KEYDOWN:wheelUnits=0;key(w);return 0;
+				case WM_KEYDOWN:wheelUnits=0;key(w,l);return 0;
 				case WM_MOUSELEAVE:
 						wheelUnits=0;hot={};tracking=false;invalidate();return 0;
 				case WM_MOUSEWHEEL:{
 						int delta=GET_WHEEL_DELTA_WPARAM(w);
 						if(menu.cmd)return 0;
-						if(page==List)scrollTo(scroll-MulDiv(delta,55,WHEEL_DELTA));
+						if(page==List){
+								// A touchpad may split one wheel detent into 120 messages.
+								// Keep the fractional travel, but never accumulate overscroll.
+								if(pressed.id==Scroll)return 0;
+								wheelUnits+=delta*55;
+								int travel=MulDiv(wheelUnits,1,WHEEL_DELTA);
+								wheelUnits-=travel*WHEEL_DELTA;
+								scrollTo(scroll-travel);
+								if((scroll==0&&wheelUnits>0)||(scroll>=content-view&&wheelUnits<0))
+										wheelUnits=0;
+						}
 						else if(isSegment()){
 								// A focused time field should not change when scrolling elsewhere.
 								POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
@@ -1125,6 +1200,9 @@ class Panel {
 						int x=xOf(l),y=yOf(l);
 						if(!tracking){
 								TRACKMOUSEEVENT e{sizeof(e),TME_LEAVE,win,0};TrackMouseEvent(&e);tracking=true;
+						}
+						if(pressed.id&&!(w&MK_LBUTTON)&&!(GetKeyState(VK_LBUTTON)&0x8000)){
+								endGesture();invalidate();return 0;
 						}
 						if(pressed.id==Scroll || sliderId(pressed.id)){
 								if(GetCapture()==win && (w&MK_LBUTTON))moveCaptured(l);
@@ -1203,6 +1281,7 @@ public:
 				suspended=false;
 				if(!win)return;
 				endGesture();
+				parkDraft();
 				ShowWindow(win,SW_HIDE);
 				KillTimer(win,1);
 				menu={};pressed=hot=focus={};

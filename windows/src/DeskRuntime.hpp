@@ -174,8 +174,16 @@ struct Runtime : Scene {
   bool hasCard=false;
   std::time_t cardMinute=-1;
   std::string skin;
-  std::string previousCode;
-  int previousSeq=0;
+  // A user can alternate between several workshop tabs and manual drops.
+  // Remember only successful edits in this process. No paths or content.
+  struct Applied {std::string code;int seq=0;};
+  std::array<Applied,16> recent{};
+  void remember(const Transaction& t){
+    size_t i=0;
+    while(i+1<recent.size()&&!recent[i].code.empty()&&recent[i].code!=t.session)++i;
+    for(;i>0;--i)recent[i]=std::move(recent[i-1]);
+    recent[0]={t.session,t.seq};
+  }
   int today=0;
   bool motionAllowed=true;
   bool ready=false,locked=false,pending=false,redraw=false,needsLayout=true;
@@ -296,14 +304,16 @@ struct Runtime : Scene {
     if(!t.parse(input))return Result::Invalid;
     const bool current=t.session==delivery.code;
     if(automatic&&(!current||t.seq!=delivery.next))return Result::Invalid;
-    if((current&&t.seq<=delivery.applied)||(previousCode==t.session&&t.seq<=previousSeq))return Result::Old;
+    if(current&&t.seq<=delivery.applied)return Result::Old;
+    for(const auto& edit:recent)
+      if(edit.code==t.session&&t.seq<=edit.seq)return Result::Old;
     Book proposal=book;
     auto result=t.apply(proposal,Calendar::current().day,obstacles,reach);
     if(result!=Result::Applied)return result;
     proposal.visibleItemsOnly();
     if(!persist(proposal))return Result::Storage;
     if(current){delivery.applied=t.seq;delivery.expect(std::max(delivery.next,t.seq+1));}
-    previousCode=t.session;previousSeq=t.seq;
+    remember(t);
     director.pause();drag=-1;
     lastStep=-1;fraction=0;
     book=proposal;arrange();return Result::Applied;

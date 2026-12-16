@@ -132,7 +132,8 @@ inline int length(const std::wstring& s) {
 
 namespace detail {
 inline bool isSpace(wchar_t c) {
-		return (c>=9 && c<=13) || c==' ' || c==0x3000 || c==0xa0 || (c>=0x2000 && c<=0x200b);
+		return (c>=9 && c<=13) || c==' ' || c==0x3000 || c==0xa0 || (c>=0x2000 && c<=0x200b) ||
+						c==0x1680 || c==0x2028 || c==0x2029 || c==0x202f || c==0x205f;
 }
 inline std::wstring trim(const std::wstring& s) {
 		size_t i=0,j=s.size();
@@ -222,23 +223,44 @@ struct Expression {
 						if (val<0) continue;
 						p=spaces(p);
 						int unit=0,extra=0;
+						// A space between the hour and minute must not silently shorten
+						// a compound duration to the last (or first) number alone.
 						if (en) {
+								auto minutes=[&](size_t& q) {
+										return take(q,L"minutes",true)||take(q,L"minute",true)||take(q,L"mins",true)||
+												take(q,L"min",true)||take(q,L"m",true);
+								};
 								if (half && (take(p,L"an ",false) || take(p,L"a ",false))) p=spaces(p);
-								if (take(p,L"hours",true)||take(p,L"hour",true)||take(p,L"hrs",true)||take(p,L"hr",true)||take(p,L"h",true)) unit=60;
-								else if (take(p,L"days",true)||take(p,L"day",true)) unit=1440;
-								else if (take(p,L"minutes",true)||take(p,L"minute",true)||take(p,L"mins",true)||take(p,L"min",true)||take(p,L"m",true)) unit=1;
+								if (take(p,L"hours",true)||take(p,L"hour",true)||take(p,L"hrs",true)||
+										take(p,L"hr",true)||take(p,L"h",true)||(ch(p)==L'h'&&digit(ch(p+1))&&take(p,L"h"))) {
+										unit=60;
+										if (!half) {
+												auto q=spaces(p);
+												if (take(q,L"and ",false)) q=spaces(q);
+												if (take(q,L"a half",true)||take(q,L"half",true)) {
+														extra=30;p=q;
+												} else {
+														int n=number(q,3,true);
+														q=spaces(q);
+														if (n>=0 && minutes(q)) {extra=n;p=q;}
+												}
+										}
+								} else if (take(p,L"days",true)||take(p,L"day",true)) unit=1440;
+								else if (minutes(p)) unit=1;
 						} else {
-								take(p,L"个");
+								if (take(p,L"个")) p=spaces(p);
 								bool plusHalf=take(p,L"半");
 								if (take(p,L"小时")) {
 										unit=60;
-										if (plusHalf) extra=30;
-										else if (numeral(ch(p))>=0) {
-												extra=number(p,3);
+										p=spaces(p);
+										if (plusHalf || (!half && take(p,L"半"))) extra=30;
+										else if (!half && numeral(ch(p))>=0) {
+												extra=number(p,3);p=spaces(p);
 												if (extra<0 || !take(p,L"分")) continue;
 												take(p,L"钟");
 										}
 								} else if (take(p,L"分钟")||take(p,L"分")) unit=1;
+								else if (!half && !plusHalf && take(p,L"刻钟")) unit=15;
 								else if (take(p,L"天")) unit=1440;
 								p=spaces(p);
 								if (!take(p,L"之")) take(p,L"以");
@@ -249,6 +271,57 @@ struct Expression {
 				return -1;
 		}
 
+		// If the user supplied a calendar date, never silently attach its clock
+		// to today. True with a zero result means an impossible calendar date.
+		bool calendar(time_t now,int minute,time_t& date,size_t* prefixEnd=nullptr) const {
+				for (size_t i=0;i<s.size();++i) {
+						if (!digit(ch(i)) || (i && (word(ch(i-1)) || ch(i-1)=='.' || ch(i-1)=='/'))) continue;
+						size_t p=i;
+						int m=number(p,4,true), y=0;
+						if (m<0) continue;
+						bool full=p-i==4;
+						p=spaces(p);
+						wchar_t sep=ch(p);
+						if(full) {
+								if (sep!=L'年' && sep!='/' && sep!='-' && sep!='.') continue;
+								y=m;p=spaces(p+1);
+								m=number(p,2,true);p=spaces(p);
+								sep=sep==L'年'?L'月':sep;
+						} else if (sep!=L'月' && sep!='/') continue;
+						if(ch(p)!=sep || m<0) continue;
+						if(sep=='/' && !full && i && ch(i-1)!=' ')continue;
+						p=spaces(p+1);
+						int d=number(p,2,true);
+						if(d<0)continue;
+						if(sep==L'月') {
+								p=spaces(p);
+								if(!take(p,L"日")&&!take(p,L"号"))continue;
+						} else if(word(ch(p))||ch(p)=='/'||ch(p)=='.')continue;
+						size_t first=i;
+						size_t before=i;
+						while(before&&ch(before-1)==' ')--before;
+						if(!full && before>=2 && (s.compare(before-2,2,L"明年")==0 || s.compare(before-2,2,L"今年")==0)){
+								first=before-2;full=true;
+								y=local(now).tm_year+1900+(ch(first)==L'明');
+						}
+						if(prefixEnd && first==spaces(0))*prefixEnd=p;
+						date=0;
+						if(m<1||m>12||d<1||d>31)return true;
+						// Undated years use the next occurrence, including Feb 29.
+						if(!full)y=local(now).tm_year+1900;
+						for (int attempt=0;attempt<(full?1:9);++attempt,++y) {
+								if(y<1970 || y>2999)return true;
+								if(!full && y*10000+m*100+d<dayKey(now))continue;
+								std::tm dt{};dt.tm_year=y-1900;dt.tm_mon=m-1;dt.tm_mday=d;
+								dt.tm_hour=12;dt.tm_isdst=-1;
+								auto noon=std::mktime(&dt);
+								if(noon<=0||dayKey(noon)!=y*10000+m*100+d)continue;
+								date=at(noon,0,minute);break;
+						}
+						return true;
+				}
+				return false;
+		}
 		int clock(int offwork) {
 				size_t afterWeek=0;
 				weekday(&afterWeek);
@@ -263,16 +336,35 @@ struct Expression {
 								p=spaces(p);
 								if (!mode) {
 										if (!take(p,L":")) continue;
+										size_t before=i;
+										while(before&&ch(before-1)==' ')--before;
+										if ((before>=2 && (s.compare(before-2,2,L"比例")==0 || s.compare(before-2,2,L"比分")==0)) ||
+												(before>=5 && s.compare(before-5,5,L"ratio")==0)) continue;
 										size_t first=p;
 										m=number(p,2,true);
 										if (p!=first+2 || ch(p)==':') continue;
 								} else if (mode==1) {
-										if (take(p,L"点")) take(p,L"钟");
-										else if (!take(p,L"时")) continue;
+										if (take(p,L"点")) {
+												// “三点建议” and “两点要求” describe a list, not 03:00.
+												if (!digit(ch(i)) && !has({L"上午",L"下午",L"早上",L"晚上",L"凌晨",L"今天",L"明天"})) {
+														auto q=spaces(p);
+														if(take(q,L"建议")||take(q,L"要求")||take(q,L"意见")||take(q,L"注意事项")||
+																take(q,L"说明")||take(q,L"原因")||take(q,L"想法")) continue;
+												}
+												take(p,L"钟");
+										} else if (!take(p,L"时")) continue;
+										auto hourEnd=p;
+										p=spaces(p);
 										if (take(p,L"半")) m=30;
 										else if (take(p,L"一刻")) m=15;
 										else if (take(p,L"三刻")) m=45;
-										else if (numeral(ch(p))>=0) {m=number(p,3);take(p,L"分");}
+										else if (numeral(ch(p))>=0) {
+												bool spaced=p!=hourEnd;
+												m=number(p,3);
+												auto q=spaces(p);
+												if (take(q,L"分"))p=q;
+												else if(spaced){m=0;p=hourEnd;}
+										}
 								}
 								if (h>23 || m<0 || m>59) return -1;
 								size_t q=spaces(p);
@@ -281,8 +373,19 @@ struct Expression {
 										h=h%12+(ch(q-2)=='p'?12:0);
 										p=q;
 								} else if (mode==2) continue;
-								else if (h==12 && has({L"凌晨",L"午夜",L"晚上",L"今晚",L"明晚"})) h=0;
-								else if (h<12 && (has({L"下午",L"晚上",L"傍晚",L"今晚",L"明晚"}) || (h<5&&has({L"中午"})))) h+=12;
+								else if(h<=12) {
+										// A later task such as “准备下午的会” cannot turn a morning
+										// alarm into 21:00. The nearest preceding period wins.
+										size_t best=0;
+										for(auto tag:{L"早上",L"今早",L"明早",L"上午",L"凌晨",L"午夜",L"中午",L"下午",L"晚上",L"傍晚",L"今晚",L"明晚"}){
+												auto at=i<2?s.npos:s.rfind(tag,i-2);
+												if(at!=s.npos)best=std::max(best,at+2);
+										}
+										auto period=[&](const wchar_t* tag){return best && !s.compare(best-2,2,tag);};
+										bool night=period(L"晚上")||period(L"今晚")||period(L"明晚");
+										if(h==12 && (period(L"凌晨")||period(L"午夜")||night))h=0;
+										else if(h<12 && (night||period(L"下午")||period(L"傍晚")||(h<5&&period(L"中午"))))h+=12;
+								}
 								start=i; end=p; return h*60+m;
 						}
 				}
@@ -303,6 +406,8 @@ inline std::wstring shortTitle(const Note& n) {
 		detail::Expression s(n.title);
 		if (s.relative()<0 && s.clock(1050)<0) return n.title;
 		size_t i=0;
+		time_t explicitDate=0;
+		if(s.start) s.calendar(n.date,0,explicitDate,&i);
 		while ((i=s.spaces(i))<s.start) {
 				size_t old=i;
 				for (auto v:{L"明天",L"后天",L"今天",L"明日",L"每天",L"每日",L"工作日",L"早上",L"明早",L"今早",L"明晚",L"今晚",
@@ -700,10 +805,22 @@ public:
 		std::vector<Note> list(bool done=false,bool priority=true) const {
 				std::vector<Note> out;
 				for (auto& n:notes) if (!!n.completed==done) out.push_back(n);
+				// Pinning affects list presentation, not the chronology of reminders
+				// in storage or the explicit "Newest" sort.
+				if (priority && !done) std::stable_partition(out.begin(),out.end(),[](const Note& n){return n.pinned;});
 				if (!priority && !done) std::sort(out.begin(),out.end(),[](const Note& a,const Note& b){
 						return a.created==b.created?a.id>b.id:a.created>b.created;
 				});
 				return out;
+		}
+		std::vector<Id> waitingForWall(time_t now=std::time(nullptr)) const {
+				std::vector<Id> ids;
+				auto active=selection(*this,now);
+				if(active.size()==7) for(size_t i=0;i<notes.size()&&!notes[i].completed;++i) {
+						if(eligible(notes[i],now)&&std::find(active.begin(),active.end(),i)==active.end())
+								ids.push_back(notes[i].id);
+				}
+				return ids;
 		}
 		std::vector<Note> wall(time_t now=std::time(nullptr)) const {
 				std::vector<Note> out;
@@ -859,10 +976,22 @@ public:
 				auto before=prefs;
 				State s=*this; s.prefs=p;
 				if (!commit(s,now)) return false;
-				if (before.enabled!=p.enabled || before.stretch!=p.stretch) health.resetSeat();
-				if (before.enabled!=p.enabled || before.water!=p.water) health.water=0;
+				// An appearance edit must not consume a short, deferred break.
+				// Keep the unaffected half of a combined prompt when an interval changes.
+				if (before.enabled!=p.enabled) {
+						health.suspend();health.water=0;
+				} else {
+						const bool drink=(health.pending==2 || health.pending==4) && before.water==p.water;
+						const bool stand=(health.pending==3 || health.pending==4) && before.stretch==p.stretch &&
+								(health.first || p.followUp);
+						if (before.stretch!=p.stretch) health.resetSeat();
+						if (before.water!=p.water) health.water=0;
+						health.pending=stand?(drink?4:3):(drink?2:0);
+						if (!stand) health.first=false;
+				}
 				if (!p.followUp) health.follow=0;
-				health.pending=0;return true;
+				if (!permitted(now)) {health.pending=0;health.follow=0;}
+				return true;
 		}
 		bool quiet(time_t now=std::time(nullptr)) const {
 				return quietUntil>now && quietUntil-now<=3600;
@@ -898,10 +1027,33 @@ public:
 				}
 				int minute=s.clock(prefs.offwork);
 				if (minute<0) return d;
+				// If the user leads with a complete day + time, ordinary text
+				// afterwards (“交周五的值班表”, “核对每日数据”) is the task.
+				// Keep explicit suffixes like “at 9 on Friday” and “每天重复”.
+				if(s.end<s.s.size()){
+						auto tail=s.spaces(s.end);
+						while(s.ch(tail)==','||s.ch(tail)==L'、')tail=s.spaces(tail+1);
+						bool qualifier=false;
+						for(auto word:{L"每",L"工作日",L"重复",L"daily",L"weekly",L"weekdays",L"every ",L"repeat"})
+								if(!s.s.compare(tail,std::wcslen(word),word)){qualifier=true;break;}
+						if(!qualifier){
+								detail::Expression lead(s.s.substr(0,s.end));
+								time_t date=0;
+								if(lead.weekday()>=0 || lead.has({L"今早",L"今天",L"今晚",L"明天",L"明早",L"明晚",L"明日",L"后天",
+										L"每天",L"每日",L"工作日",L"today",L"tomorrow",L"daily",L"weekdays",L"weekly"}) ||
+										lead.calendar(now,minute,date))s.s.resize(s.end);
+						}
+				}
 				int wd=s.weekday();
 				if (s.has({L"工作日",L"weekdays",L"every weekday"})) d.cadence=2;
 				else if (s.has({L"每天",L"每日",L"daily",L"every day"})) d.cadence=1;
 				else if (s.has({L"每周",L"每星期",L"每个星期",L"weekly"}) || (wd>=0 && s.has({L"every "}))) d.cadence=3;
+				time_t explicitDate=0;
+				if (s.calendar(now,minute,explicitDate)) {
+						if (!explicitDate) return Draft{title};
+						d.date=d.cadence==2?match(explicitDate,2,explicitDate,true):explicitDate;
+						return d;
+				}
 				int delta=0;
 				if (s.has({L"后天",L"day after tomorrow"})) delta=2;
 				else if (s.has({L"明天",L"明早",L"明晚",L"明日",L"tomorrow"})) delta=1;
@@ -924,6 +1076,16 @@ public:
 						if (ready(n,now)) ids.push_back(n.id);
 				}
 				return ids;
+		}
+		// A long presentation must not outlive a snooze, completion or a
+		// change of occurrence on a repeating note, even via another entry point.
+		bool stillDue(const std::vector<Id>& ids,time_t now=std::time(nullptr)) const {
+				for(Id id:ids){
+						auto n=get(id);
+						if(!n || !ready(*n,now))return false;
+						for(auto when:offered)if(when.first==id && when.second!=n->date)return false;
+				}
+				return !ids.empty();
 		}
 		bool presented(const std::vector<Id>& ids,time_t now=std::time(nullptr)) {
 				if (!refresh(now)) return false;
@@ -950,6 +1112,9 @@ public:
 				auto ids=due(now);
 				int kind=care(t,idle,now,suppress || scene.redacted || scene.tucked,busy || scene.ambientBusy || !ids.empty());
 				if (!busy && !suppress && !ids.empty()) {
+						// The pending break would expire under the full personal card.
+						// Closing that card early should not instantly summon another.
+						health.pending=0;
 						offered.clear();
 						for (Id id:ids) offered.emplace_back(id,get(id)->date);
 						return {1,std::move(ids)};
@@ -963,7 +1128,8 @@ private:
 		int care(double t,double idle,time_t now,bool skip,bool busy) {
 				auto& h=health;
 				if (!prefs.water && !prefs.stretch) {h.suspend();return 0;}
-				if (h.sample>=0 && t-h.sample<0.39) return 0;
+				// Process privacy and away transitions even between ordinary samples.
+				if (!skip && idle<180 && h.sample>=0 && t-h.sample<0.39) return 0;
 				double prev=h.sample<0?t:h.sample;
 				h.sample=t;
 				double pulse=t-idle;

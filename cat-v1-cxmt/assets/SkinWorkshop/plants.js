@@ -82,6 +82,7 @@
 		reopen:['请从小猫右键重新打开工坊。','Reopen the workshop from Cat.'],
 		note:['布置独立于皮肤，换肤后保留。改名只保存在当前浏览器。','The layout stays across skins. Nicknames stay in this browser.'],
 		save:['请保存到系统「下载」文件夹，Cat 会自动读取。若未生效，把 .catdesk 文件拖到小猫身上。','Save to Downloads for Cat to apply. If nothing changes, drag the .catdesk file onto Cat.'],
+		expired:['自动接收已到期。把下载的 .catdesk 文件拖到小猫身上即可应用。','Auto-receive expired. Drag the saved .catdesk file onto Cat to apply.'],
 		stale:['已打开新的工坊。要应用本页改动，请把下载的 .catdesk 文件拖到小猫身上。','A newer workshop is open. Drag this .catdesk file onto Cat to apply these changes.'],
 		drop:['将下载的 .catdesk 文件拖到小猫身上即可应用。','Drag the saved .catdesk file onto Cat to apply.'],
 		grown:['小鱼已经长大啦','Fully grown'],pause:['收起时暂停生长','Growth pauses while stored'],
@@ -205,7 +206,7 @@
 		send.querySelector('span').textContent=t(!swap&&!port.dirty&&port.sent?'again':'apply');
 		$('desk-progress').textContent=swap?t('selecting'):port.dirty?t('pending'):port.sent?t('sent'):'';
 		$('desk-instruction').textContent=t(locked?'locked':busy?'reopen':swap?'swapHelp':
-			port.stale?'stale':port.dirty||port.sent?port.live?'save':'drop':'note');
+			port.stale?'stale':port.dirty||port.sent?port.live?'save':port.expired?'expired':'drop':'note');
 		button.classList.toggle('desk-pending',port.dirty);
 	}
 	function message(key){
@@ -254,7 +255,7 @@
 		const kind=[p.name?label(entries[selected]):t(group),p.desk?t('on'):p.kept?t('off'):''];
 		if(p.kept&&group==='plant')kind.push(t('stages')[p.stage]);
 		if(p.kept&&group==='fish')kind.push(text('成长 ','Growth ')+Math.floor(100*p.age/180)+'%');
-		$('desk-kind').textContent=kind.filter(Boolean).join(' · ');
+		if(editing)showLength();else $('desk-kind').textContent=kind.filter(Boolean).join(' · ');
 		describe(p);
 		$('desk-glaze-label').textContent=t(group==='plant'?'color':group==='fish'?'base':'cup');
 		swatches.forEach((el,i)=>{
@@ -309,19 +310,26 @@
 			'Replace '+from+' with '+to+'. Click Apply to desktop to finish.');
 		$('desk-send').focus({preventScroll:true});
 	});
-	function commitName(save=true){
+	function showLength(){
+		const n=port.nicknameParts(nick.value).length,max=port.nicknameLimit;
+		const hint=n>max?text('将保留前 '+max+' 字','First '+max+' only'):text('留空恢复原名','Clear to reset');
+		$('desk-kind').textContent=n+'/'+max+' · '+hint;
+	}
+	nick.addEventListener('input',showLength);
+	function commitName(save=true,refocus=false){
 		if(!editing)return;
 		editing=false;
 		if(save)port.remember(selected,nick.value);
 		nick.hidden=true;$('desk-name').hidden=$('desk-pencil').hidden=false;
 		render();
+		if(refocus)$('desk-pencil').focus({preventScroll:true});
 	}
 	$('desk-pencil').addEventListener('click',()=>{
 		if(port.state.readOnly)return;
 		editing=true;nick.hidden=false;
 		$('desk-name').hidden=$('desk-pencil').hidden=true;
 		nick.value=item(selected).name;nick.placeholder=label(entries[selected]);
-		nick.focus();nick.select();
+		showLength();nick.focus();nick.select();
 	});
 	nick.addEventListener('blur',()=>commitName());
 	function resize(){
@@ -404,10 +412,31 @@
 	document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
 	button.addEventListener('click',()=>openPlants());
 	$('desk-back').addEventListener('click',editSkin);
+	// Browsers sometimes regard a focused button under the sticky header
+	// as already visible. Correct keyboard navigation without moving a
+	// slider under the pointer, even at a different zoom or language.
+	let navigating=false;
+	page.addEventListener('pointerdown',()=>{navigating=false;},true);
+	page.addEventListener('focusin',e=>{
+		if(!active||!navigating||e.target.closest('.desk-bar'))return;
+		const header=page.querySelector('.desk-bar').getBoundingClientRect();
+		const r=e.target.getBoundingClientRect(),top=header.bottom+8;
+		const bottom=page.getBoundingClientRect().top+page.clientHeight-8;
+		if(!r.height)return;
+		if(r.top<top)page.scrollTop+=Math.floor(r.top-top);
+		else if(r.bottom>bottom)page.scrollTop+=Math.ceil(Math.min(r.top-top,r.bottom-bottom));
+	});
 	window.addEventListener('keydown',e=>{
 		if (!active) return;
+		navigating=true;
 		e.stopImmediatePropagation();
 		if (e.isComposing||e.keyCode===229) return;
+		// With key repeat the next occupant can inherit the same focused
+		// rack button. One physical key press gets one confirmation only.
+		// Native select/range controls still get their repeating arrows.
+		if(e.repeat&&((e.key==='Enter'&&e.target.tagName==='BUTTON')||e.key==='Escape')){
+			e.preventDefault();return;
+		}
 		const pos=groups.indexOf(e.target);
 		if (pos!==-1&&['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) {
 			e.preventDefault();
@@ -416,10 +445,10 @@
 		}
 		if (e.key==='Escape') {
 			e.preventDefault();
-			if (editing) commitName(false);
+			if (editing) commitName(false,true);
 			else if (swap) cancelSwap();
 			else editSkin();
-		} else if (editing&&e.key==='Enter') {e.preventDefault();commitName();}
+		} else if (editing&&e.key==='Enter') {e.preventDefault();commitName(true,true);}
 	},true);
 	window.addEventListener('kurocat:langchange',language);
 	window.addEventListener('DOMContentLoaded',language);

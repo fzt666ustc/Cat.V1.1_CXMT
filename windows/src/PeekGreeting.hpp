@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include "WindowsScreenshotAvoidance.hpp"
+#include "PawPanelInk.hpp"
 
 class PeekGreeting {
 public:
@@ -24,7 +25,7 @@ public:
     if (maxWidth < 1.0f) return;
 
     using namespace Gdiplus;
-    Font font(L"Microsoft YaHei UI", 14.0f * dpi, FontStyleBold, UnitPixel);
+    Font font(paw::paper::speechFace(), 14.0f * dpi, FontStyleBold, UnitPixel);
     StringFormat centered;
     centered.SetAlignment(StringAlignmentCenter);
     centered.SetLineAlignment(StringAlignmentCenter);
@@ -37,7 +38,7 @@ public:
     const POINT target = origin(cat, work, width, height, dpi);
 
     HWND bubble = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
-      L"STATIC", text, WS_POPUP, target.x, target.y, width, height, pet, nullptr,
+      L"STATIC", L"", WS_POPUP, target.x, target.y, width, height, pet, nullptr,
       GetModuleHandleW(nullptr), nullptr);
     if (!bubble) return;
 

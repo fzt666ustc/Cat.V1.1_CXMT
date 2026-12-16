@@ -2086,7 +2086,7 @@ body.modal-open{overflow: hidden;}
 body.desk-open{overflow:hidden;}
 body.desk-open > :not(#plant-page){visibility:hidden!important;pointer-events:none!important;}
 #open-cat-garden.desk-pending::after{content:'';background:#307660;border-radius:50%;width:7px;height:7px;flex:none;}
-#plant-page{--jade:#24604e;--deep:#193f34;--muted:#5b7068;--edge:#dae4de;--paper:#fff;--tint:#edf5ee;--wash:#f5f8f4;
+#plant-page{scroll-padding-block:76px 8px;--jade:#24604e;--deep:#193f34;--muted:#5b7068;--edge:#dae4de;--paper:#fff;--tint:#edf5ee;--wash:#f5f8f4;
   position:fixed;inset:0;z-index:100000;overflow:auto;overscroll-behavior:contain;user-select:none;
   background:#f6f7f4;color:#223a32;caret-color:var(--jade);color-scheme:light;font-size:14px;line-height:1.45;}
 #plant-page[data-group="fish"]{--tint:#e9f4f7;--wash:#f3f8fa;}

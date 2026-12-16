@@ -127,6 +127,94 @@ inline void text(Graphics& g,const std::wstring& value,Box box,float size,Color 
     g.Restore(state);
 }
 
+// Greetings, the clock and paper reminders share the same geometry, ink
+// and entrance/exit curves. Reminder text stays out of greeting history.
+inline float speechAlpha(double age,double duration) {
+    return float(std::clamp(std::min(age/.4,(duration-age)/.4),0.,1.));
+}
+struct SpeechBubble {
+    std::wstring label;
+    RectF measured{};
+    float width=0,height=0;
+    bool showClock=false,fullText=false;
+    float scaleX=0,scaleY=0;
+    static constexpr float clockSize=12,clockGap=8;
+    float iconSpace=0;
+
+    static void center(StringFormat& format) {
+        format.SetAlignment(StringAlignmentCenter);
+        format.SetLineAlignment(StringAlignmentCenter);
+    }
+    bool empty() const {return label.empty();}
+    void clear() {*this={};}
+    void start(std::wstring value,bool clock,bool keepAll) {
+        label=std::move(value);
+        showClock=clock;fullText=keepAll;
+        iconSpace=showClock?clockSize+clockGap:0;
+        scaleX=scaleY=0;
+    }
+    void measureAt(float sx,float sy) {
+        // Glyph metrics depend on the pixel grid at the current pet scale.
+        // Measure again on resize, not on every frame of the 40 second hold.
+        if(empty() || (sx==scaleX && sy==scaleY))return;
+        scaleX=sx;scaleY=sy;
+        Bitmap probe(1,1,PixelFormat32bppPARGB);
+        Graphics g(&probe);
+        g.ScaleTransform(sx,sy);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        Font font(paper::speechFace(),18,FontStyleBold,UnitPixel);
+        StringFormat format;center(format);
+        // Retain the greeting width and padding. Long notes can exceed the
+        // old three-line height; measure all their rows before sizing the pill.
+        measured={};
+        g.MeasureString(label.c_str(),-1,&font,RectF(0,0,294.f-iconSpace,fullText?512.f:70.f),&format,&measured);
+        width=std::clamp(measured.Width+iconSpace+40.f,95.f,340.f);
+        height=std::clamp(measured.Height+26.f,32.f,fullText?538.f:96.f);
+    }
+    float left(float headX,float canvasWidth) const {
+        return std::clamp(headX-width/2,10.f,canvasWidth-width-10.f);
+    }
+    float top(float headY,float headScale) const {
+        return std::max(3.f,headY-38.f*headScale-height-16.f);
+    }
+    void drawGreeting(Graphics& g,float x,float top,double age,double duration) const {
+        const float alpha=speechAlpha(age,duration);
+        if(label.empty()||alpha<.01f)return;
+        const float y=top+(1-alpha)*5.f;
+        Font font(paper::speechFace(),18,FontStyleBold,UnitPixel);
+        StringFormat format;center(format);
+        GraphicsPath pill;
+        constexpr float corner = 24.0f;
+        pill.AddArc(x, y, corner, corner, 180, 90);
+        pill.AddArc(x + width - corner, y, corner, corner, 270, 90);
+        pill.AddArc(x + width - corner, y + height - corner, corner, corner, 0, 90);
+        pill.AddArc(x, y + height - corner, corner, corner, 90, 90);
+        pill.CloseFigure();
+        SolidBrush backdrop(Color(static_cast<BYTE>(230 * alpha), 24, 24, 26));
+        SolidBrush foreground(Color(static_cast<BYTE>(255 * alpha), 255, 255, 255));
+        const auto state = g.Save();
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.FillPath(&backdrop, &pill);
+        if (showClock) {
+            const float iconX = x + (width - measured.Width - iconSpace) / 2.0f;
+            const float middleY = y + height / 2.0f;
+            const float iconY = middleY - clockSize / 2.0f;
+            const float middleX = iconX + clockSize / 2.0f;
+            Pen clock(Color(static_cast<BYTE>(255 * alpha), 255, 255, 255), 1.35f);
+            clock.SetStartCap(LineCapRound);
+            clock.SetEndCap(LineCapRound);
+            g.DrawEllipse(&clock, iconX, iconY, clockSize, clockSize);
+            g.DrawLine(&clock, middleX, middleY - 3.0f, middleX, middleY);
+            g.DrawLine(&clock, middleX, middleY, middleX + 2.5f, middleY + 1.5f);
+            g.DrawLine(&clock, iconX + 0.1f, iconY + 0.5f, iconX + 2.0f, iconY - 1.0f);
+            g.DrawLine(&clock, iconX + 10.0f, iconY - 1.0f, iconX + 11.9f, iconY + 0.5f);
+        }
+        g.DrawString(label.c_str(), -1, &font, RectF(x + 10 + iconSpace, y + 3, width - 20 - iconSpace, height - 6),
+            &format, &foreground);
+        g.Restore(state);
+    }
+};
+
 inline void pawprint(Graphics& g,float x,float y,float scale,Color c){
     auto state=g.Save();g.TranslateTransform(x,y);g.ScaleTransform(scale,scale);
     dot(g,0,2,4,2.8f,c);dot(g,0,.8f,2.4f,2,c);

@@ -254,7 +254,7 @@ struct RenderedPoseSnapshot {
 };
 
 #include "../../shared/CatInteraction.h"
-enum class ToastKind { OpeningGreeting, ScheduledGreeting, HourlyReport, Interaction };
+enum class ToastKind { OpeningGreeting, ScheduledGreeting, HourlyReport, Interaction, PawReminder };
 
 struct AppState {
 	paw::Book notes;
@@ -316,7 +316,7 @@ struct AppState {
 	bool restartRequested = false;
 	std::wstring launchArguments;
 	DWORD startupNotifyPid = 0;
-	std::wstring greeting;
+	paw::ink::SpeechBubble greeting;
 	std::wstring lastGreeting;
 	double toastStartedAt = -10.0;
 	sangou::greetings::HourlyAnnouncement hourlyReport;
@@ -1598,7 +1598,7 @@ void deskResult(AppState& app,catdesk::Result result,bool manual){
 		case R::Applied:text=en?L"Saved on this PC. Drag an item to move it.":L"已应用到本机，可在桌面拖动摆件。";break;
 		case R::NoRoom:text=en?L"Put away an item or move a skin prop and try again.":L"这里放不下，请先收起一件或移开皮肤上的摆件。";break;
 		case R::Storage:case R::Locked:text=en?L"Could not save. The previous arrangement is intact.":L"未能保存，原来的工位已保留。";break;
-		case R::Old:text=en?L"This change was already applied.":L"这次布置已经应用过了。";break;
+		case R::Old:text=en?L"Already applied or superseded. Your desk is unchanged.":L"已应用过或有更新的布置，工位保持原样。";break;
 		default:text=en?L"Reopen the local workshop to create a new .catdesk.":L"请从当前工坊重新生成 .catdesk 文件。";break;
 	}
 	if(!app.shielded()&&!app.sessionSuspended&&!app.screensAsleep&&!app.screenshotAvoidance.isAvoiding())
@@ -2855,6 +2855,12 @@ bool handleSettingsShortcutMessage(AppState& app, const MSG& message) {
 void selectPrivacy(AppState& app, KeyboardPrivacy mode) {
 	if (mode == app.settings.keyboardPrivacy) return;
 	pauseSecrets(app);
+	if (mode!=KeyboardPrivacy::Off) {
+		// Hide private pixels before a potentially slow settings write.
+		app.wall.hide();
+		if (!app.peekIds.empty()) {app.peekGreeting.dismiss();app.peekIds.clear();}
+		app.notePanel.close();
+	}
 	app.settings.keyboardPrivacy = mode;
 	app.physics.clearKeyPresentation();
 	app.physics.clearMouseBubbles();
@@ -2887,14 +2893,28 @@ void syncAutoStartControls(const AppState& app) {
 }
 
 constexpr double toastDuration(ToastKind kind) {
-	return kind == ToastKind::HourlyReport ? 5.0 : kind == ToastKind::Interaction ? 7.0 : 12.0;
+	return kind==ToastKind::PawReminder ? paw::Wall::personalSeconds :
+			kind==ToastKind::HourlyReport ? 5.0 : kind==ToastKind::Interaction ? 7.0 : 12.0;
 }
 
 void startGreeting(AppState& app, std::wstring text, ToastKind kind) {
 	if (text.empty()) return;
-	app.greeting = std::move(text);
-	app.toastKind = kind;
-	app.toastStartedAt = nowSeconds();
+	// Use the same announcement slot and renderer. Only the scheduled / opening
+	// producers write greeting history. A note must never be saved there.
+	if (kind!=ToastKind::PawReminder && (app.wall.reminding()||!app.peekIds.empty()))return;
+	if (app.isTucked) {
+		const auto until=nowSeconds()+toastDuration(kind);
+		app.peekGreeting.show(app.hwnd,text.c_str(),
+				monitorDpiScale(MonitorFromWindow(app.hwnd,MONITOR_DEFAULTTONEAREST)),until,app.settings.hideInScreenshots);
+		if(kind==ToastKind::PawReminder){
+			app.peekNoteEnd=until;
+			if(!app.peekGreeting.hwnd())app.peekIds.clear();
+		}
+		return;
+	}
+	app.greeting.start(std::move(text),kind==ToastKind::HourlyReport,kind==ToastKind::PawReminder);
+	app.toastKind=kind;
+	app.toastStartedAt=nowSeconds();
 	app.forceRedraw = true;
 	app.nextFrameTime = app.toastStartedAt;
 }
@@ -3204,7 +3224,7 @@ void showOpeningGreeting(AppState& app) {
 		return;
 	}
 	if (!app.isVisible || app.hiddenByFullscreen || app.isTucked || app.screensAsleep || app.sessionSuspended ||
-		(!app.greeting.empty() && app.toastKind != ToastKind::OpeningGreeting)) {
+		app.wall.reminding() || (!app.greeting.empty() && app.toastKind != ToastKind::OpeningGreeting)) {
 		app.pendingOpeningToast = true;
 		return;
 	}
@@ -3238,8 +3258,12 @@ std::wstring hourlyCaption(const SYSTEMTIME& time, bool english) {
 
 bool updateGreeting(AppState& app, double now) {
 	if(app.notes.suppressTimed()){
-		bool clear=!app.greeting.empty();
-		app.greeting.clear();app.hourlyReport.dismiss();app.pendingOpeningToast=false;
+		// The remainder of the release minute suppresses missed scheduled
+		// broadcasts, not the waiting note that has just become eligible.
+		const bool clear=!app.greeting.empty() && (app.notes.quiet() ||
+				app.toastKind!=ToastKind::PawReminder || !app.wall.reminding());
+		if(clear)app.greeting.clear();
+		app.hourlyReport.dismiss();app.pendingOpeningToast=false;
 		if(app.peekIds.empty())app.peekGreeting.dismiss();
 		pauseInteractions(app);return clear;
 	}
@@ -3250,21 +3274,23 @@ bool updateGreeting(AppState& app, double now) {
 	const auto period = app.settings.dailyGreetingEnabled
 		? sangou::greetings::scheduledPeriod(time.wHour, time.wMinute) : std::nullopt;
 	if (app.isTucked) {
-		app.peekGreeting.expire(now);
+		if(app.peekIds.empty())app.peekGreeting.expire(now);
 		if (period && app.peekIds.empty() && !app.peekGreeting.hwnd()) {
 			auto line = takeScheduledGreeting(app, time, *period);
 			if (!line.empty()) {
 				rememberGreeting(app, line);
-				const HMONITOR monitor = MonitorFromWindow(app.hwnd, MONITOR_DEFAULTTONEAREST);
-				app.peekGreeting.show(app.hwnd, line.c_str(), monitorDpiScale(monitor),
-									 now + toastDuration(ToastKind::ScheduledGreeting),
-									 app.settings.hideInScreenshots);
+				startGreeting(app,std::move(line),ToastKind::ScheduledGreeting);
 			}
 		}
 		return false;
 	}
 	if (app.settings.hourlyAnnouncement) app.hourlyReport.observe(localDay, time.wHour, time.wMinute, time.wSecond);
 	else app.hourlyReport.dismiss();
+	// Paper owns the clock for both the raised card and its greeting. Do not
+	// consume a scheduled line until that clock finishes, and never queue a
+	// stale period. This also reserves the slot for a redacted reminder.
+	if (app.wall.reminding()) return false;
+	if (app.toastKind==ToastKind::PawReminder) app.greeting.clear();
 	if (!app.greeting.empty() && now - app.toastStartedAt < toastDuration(app.toastKind)) return true;
 	const bool wasVisible = !app.greeting.empty();
 	app.greeting.clear();
@@ -3283,58 +3309,18 @@ bool updateGreeting(AppState& app, double now) {
 	return wasVisible || !app.greeting.empty();
 }
 
-void drawGreeting(Gdiplus::Graphics& g, const AppState& app, double now) {
-	using namespace Gdiplus;
-	if (app.greeting.empty()) return;
-	const auto age = now - app.toastStartedAt;
-	const float alpha = static_cast<float>(
-		std::clamp(std::min(age / 0.4, (toastDuration(app.toastKind) - age) / 0.4), 0.0, 1.0));
-	if (alpha < 0.01f) return;
-	Font font(paw::paper::cjkFace(), 18, FontStyleBold, UnitPixel);
-	StringFormat format;
-	format.SetAlignment(StringAlignmentCenter);
-	format.SetLineAlignment(StringAlignmentCenter);
-	const bool showClock = app.toastKind == ToastKind::HourlyReport;
-	constexpr float clockSize = 12.0f;
-	constexpr float clockGap = 8.0f;
-	const float iconSpace = showClock ? clockSize + clockGap : 0.0f;
-	RectF measured;
-	g.MeasureString(app.greeting.c_str(), -1, &font, RectF(0, 0, 294.0f - iconSpace, 70), &format, &measured);
-	const float width = std::clamp(measured.Width + iconSpace + 40.0f, 95.0f, 340.0f);
-	const float height = std::clamp(measured.Height + 26.0f, 32.0f, 96.0f);
-	const auto& skin = activeSkin(app);
-	const auto head = CatRenderer::headPosition(app.physics, skin);
-	const float x = std::clamp(head.x - width / 2.0f, 10.0f, CatPhysics::CanvasWidth - width - 10.0f);
-	const float y = std::max(3.0f, head.y - 38.0f * skin.shape.headScale - height - 16.0f) + (1.0f - alpha) * 5.0f;
-	GraphicsPath pill;
-	constexpr float corner = 24.0f;
-	pill.AddArc(x, y, corner, corner, 180, 90);
-	pill.AddArc(x + width - corner, y, corner, corner, 270, 90);
-	pill.AddArc(x + width - corner, y + height - corner, corner, corner, 0, 90);
-	pill.AddArc(x, y + height - corner, corner, corner, 90, 90);
-	pill.CloseFigure();
-	SolidBrush backdrop(Color(static_cast<BYTE>(230 * alpha), 24, 24, 26));
-	SolidBrush foreground(Color(static_cast<BYTE>(255 * alpha), 255, 255, 255));
-	const auto state = g.Save();
-	g.SetSmoothingMode(SmoothingModeAntiAlias);
-	g.FillPath(&backdrop, &pill);
-	if (showClock) {
-		const float iconX = x + (width - measured.Width - iconSpace) / 2.0f;
-		const float middleY = y + height / 2.0f;
-		const float iconY = middleY - clockSize / 2.0f;
-		const float middleX = iconX + clockSize / 2.0f;
-		Pen clock(Color(static_cast<BYTE>(255 * alpha), 255, 255, 255), 1.35f);
-		clock.SetStartCap(LineCapRound);
-		clock.SetEndCap(LineCapRound);
-		g.DrawEllipse(&clock, iconX, iconY, clockSize, clockSize);
-		g.DrawLine(&clock, middleX, middleY - 3.0f, middleX, middleY);
-		g.DrawLine(&clock, middleX, middleY, middleX + 2.5f, middleY + 1.5f);
-		g.DrawLine(&clock, iconX + 0.1f, iconY + 0.5f, iconX + 2.0f, iconY - 1.0f);
-		g.DrawLine(&clock, iconX + 10.0f, iconY - 1.0f, iconX + 11.9f, iconY + 0.5f);
-	}
-	g.DrawString(app.greeting.c_str(), -1, &font, RectF(x + 10 + iconSpace, y + 3, width - 20 - iconSpace, height - 6),
-				&format, &foreground);
-	g.Restore(state);
+void drawGreeting(Gdiplus::Graphics& g, AppState& app, double now) {
+	// The private paper layer paints this exact greeting for a reminder. Keep
+	// note contents out of the pet bitmap cached while a screen share ends.
+	if (app.greeting.empty() || app.toastKind==ToastKind::PawReminder) return;
+	const auto& skin=activeSkin(app);
+	const auto head=CatRenderer::headPosition(app.physics,skin);
+	auto& speech=app.greeting;
+	Gdiplus::Matrix transform;Gdiplus::REAL matrix[6]{};
+	g.GetTransform(&transform);transform.GetElements(matrix);
+	speech.measureAt(matrix[0],matrix[3]);
+	speech.drawGreeting(g,speech.left(head.x,CatPhysics::CanvasWidth),speech.top(head.y,skin.shape.headScale),
+			now-app.toastStartedAt,toastDuration(app.toastKind));
 }
 
 bool isWindowsDarkMode() {
@@ -5294,6 +5280,9 @@ void setupPawNotes(AppState& a){
 		if(d.countdown==DeskCountdown::Offwork){off=d.offworkMinutes;break;}
 	b.load(L"",off);
 	a.wall.bind(a.hwnd,b);
+	a.wall.liftEnded=[&a]{
+		if(a.toastKind==ToastKind::PawReminder){a.greeting.clear();a.forceRedraw=true;}
+	};
 	a.notePanel.bind(b);
 	a.notePanel.sample=paw::ink::sample;
 	a.notePanel.wallStatus=[&a](paw::Id id){return a.wall.status(id);};
@@ -5354,46 +5343,54 @@ void updatePawNotes(AppState& a,double now){
 	}
 	const bool visible=a.isVisible&&!away&&!screen&&!locked&&!a.hiddenByFullscreen&&!a.settings.isEditMode;
 	const bool on=visible&&a.notes.prefs.enabled;
-	if(!on||!a.isTucked||privacy||quiet||full){
+	if(!on||!a.isTucked||privacy||quiet||full||a.notePanel.visible()||
+			(!a.peekIds.empty()&&!a.notes.stillDue(a.peekIds))){
 		if(!a.peekIds.empty()){a.peekIds.clear();a.peekGreeting.dismiss();}
 	}else if(!a.peekIds.empty()&&now>=a.peekNoteEnd){
 		if(a.peekGreeting.hwnd())a.notes.presented(a.peekIds);
 		a.peekIds.clear();a.peekGreeting.dismiss();
 	}
-	if(a.wall.animating()&&(!on||a.isTucked||full||quiet||meeting||a.notePanel.visible()||(!a.greeting.empty()&&!a.wall.personal())))
+	if(a.wall.animating()&&(!on||a.isTucked||full||quiet||meeting||a.notePanel.visible()))
 		a.wall.interrupt();
 	if(now>=a.nextNoteCheck){
 		a.nextNoteCheck=now+.25;
 		paw::Scene scene{};
 		scene.meeting=meeting;scene.fullscreen=full;scene.screenshot=screen||!visible;
 		scene.locked=locked;scene.redacted=redacted;scene.tucked=a.isTucked;
-		scene.busy=(a.isTucked&&(redacted||a.peekGreeting.hwnd()))||a.wall.pressing()||a.wall.animating()||a.notePanel.visible()||a.inContextMenu||
-				a.desk.drag>=0||a.isDragging||a.peekDragging||
-				!a.peekIds.empty()||(!a.greeting.empty()&&a.toastKind!=ToastKind::Interaction)||a.settingsWnd||
-				a.pendingOpeningToast||a.demoActive||a.physics.scruffDrag.value>.005f;
-		// Only a due personal note can take priority over these activities.
+		scene.busy=(a.isTucked&&redacted)||a.wall.pressing()||(a.wall.animating()&&!a.wall.careActive())||
+				a.notePanel.visible()||a.inContextMenu||a.desk.drag>=0||a.isDragging||a.peekDragging||
+				!a.peekIds.empty()||a.settingsWnd||a.demoActive||a.physics.scruffDrag.value>.005f;
+		// Only a personal task may preempt an already playing greeting or break.
 		scene.ambientBusy=a.secrets.running()||a.desk.director.running()||!a.greeting.empty()||
+				a.pendingOpeningToast||a.peekGreeting.hwnd()||a.wall.careActive()||
 				a.physics.lieIntensity.value>.08f||a.physics.yawnAmount>.01f||a.physics.sleepiness>.1f;
 		auto offer=a.notes.tick(scene,double(GetTickCount64())/1000.,idle);
 		if(on&&offer.kind){
+			std::wstring line;
+			if(offer.kind==1){
+				pauseInteractions(a);
+				pauseSecrets(a);
+				if(a.desk.director.running())a.desk.pause();
+				if(a.physics.secret.id==catdesk::CarePose)a.physics.secret={};
+				if(!redacted&&!offer.ids.empty()){
+					if(auto* n=a.notes.get(offer.ids.front())){
+						line=n->title;
+						if(offer.ids.size()>1)line+=L"  +"+std::to_wstring(offer.ids.size()-1);
+					}
+				}
+			}
 			if(!a.isTucked){
-				if(offer.kind==1){
-					pauseInteractions(a);
-					pauseSecrets(a);
-					if(a.desk.director.running())a.desk.pause();
-					if(a.physics.secret.id==catdesk::CarePose)a.physics.secret={};
-				}
 				a.wall.offer(offer,redacted,en);
-			}
-			else if(offer.kind==1){
-				std::wstring msg=en?L"You have reminders":L"便签提醒";
-				if(!redacted&&offer.ids.size()==1){
-					if(auto* n=a.notes.get(offer.ids[0]))msg=(en?L"Due now · ":L"到点啦 · ")+paw::shortTitle(*n);
-				}
-				a.peekNoteEnd=now+paw::Wall::personalSeconds;a.peekIds=offer.ids;
-				a.peekGreeting.show(a.hwnd,msg.c_str(),monitorDpiScale(MonitorFromWindow(a.hwnd,MONITOR_DEFAULTTONEAREST)),a.peekNoteEnd,a.settings.hideInScreenshots);
-			}
+				if(offer.kind>1&&!redacted)line=a.wall.caption();
+			}else if(!line.empty())a.peekIds=offer.ids;
+			if(line.empty()){a.greeting.clear();a.forceRedraw=true;}
+			else settings_ui::startGreeting(a,std::move(line),ToastKind::PawReminder);
 		}
+	}
+	if(a.wall.reminding()&&a.toastKind==ToastKind::PawReminder&&on&&!privacy&&!quiet){
+		const auto& skin=activeSkin(a);
+		const auto head=CatRenderer::headPosition(a.physics,skin);
+		a.wall.followHead(a.greeting,head.x,head.y,skin.shape.headScale);
 	}
 	const bool fullPrivacy=full&&a.settings.hideInScreenshots;
 	a.wall.update(on&&!a.isTucked,en,redacted||meeting||quiet||fullPrivacy,
@@ -5764,6 +5761,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 	}
 	if (app && hwnd == app->hwnd && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) {
 		if (app->shielded() || app->screensAsleep || app->sessionSuspended) return 0;
+		// A desk drag owns the left button until release. A second button or
+		// wheel tick must not open a menu or change the coordinate scale.
+		if (app->desk.drag >= 0) {
+			if (msg == WM_MOUSEMOVE && !(wParam & MK_LBUTTON)) {
+				cancelPetGesture(*app); // missed button-up: discard the preview
+				return 0;
+			}
+			if (msg != WM_MOUSEMOVE && msg != WM_LBUTTONUP) return 0;
+		}
 		// Preserve a gesture which began on the cat. A new gesture belongs
 		// to the visible paper, including wheel input routed via focus.
 		if (msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_MOUSEWHEEL) {

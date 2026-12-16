@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Cat VERSION 1.15.2.0 LANGUAGES C CXX RC)
+project(Cat VERSION 1.16.0.0 LANGUAGES C CXX RC)
 
 add_executable(Cat WIN32 src/main.cpp ../shared/photo-head.c resource.rc)
 target_compile_features(Cat PRIVATE cxx_std_17 c_std_11)
