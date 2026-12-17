@@ -1147,9 +1147,9 @@ public:
 
 		// A proposal is not a delivery. The window must first publish the card
 		// and its speech bubble. Until then a transient failure may retry for 30 s.
-		void careShown(time_t now=std::time(nullptr)) {
+		bool careShown(time_t now=std::time(nullptr)) {
 				auto& h=health;
-				if (!h.pending) return;
+				if (!h.pending) return false;
 				if (h.pending==2 || h.pending==4) h.water=0;
 				h.pending=0;
 				h.last=lastTick;
@@ -1162,6 +1162,7 @@ public:
 						// We did show it. Also enforce the limit in memory on I/O failure.
 						lastCare=now;++reminders;
 				}
+				return true;
 		}
 
 private:
@@ -1184,10 +1185,11 @@ private:
 				double elapsed=std::max(0.,t-(resumed?std::max(prev,pulse):prev));
 				if (prefs.stretch) h.seated+=elapsed;
 				if (prefs.water) h.water+=elapsed;
+				// The schedule gates new offers. An entrance begun just before
+				// closing time still needs its first readable frame acknowledged.
+				// A privacy interruption still cancels that pending delivery.
+				if (showing && h.pending && !skip && reminders<6) return 0;
 				bool allowed=!skip && permitted(now) && reminders<6;
-				// Keep the offered kind until the first readable paint, even if
-				// a transient obstruction delayed the start to the expiry boundary.
-				if (allowed && showing && h.pending) return 0;
 				if (!allowed || t>h.expires) h.pending=0;
 				// Reading for 3–5 minutes: do not interrupt, but do not discard a
 				// newly due break until the user actually reaches the away threshold.

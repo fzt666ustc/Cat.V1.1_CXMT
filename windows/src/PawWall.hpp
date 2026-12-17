@@ -62,7 +62,6 @@ class Wall {
 		}
 		double nextBind=0;
 		double press=0,stampAt=0,liftAt=0,failUntil=0,nextDraw=0;
-		double duration=0;
 		P origin{},grip{},pointer{},tray{318,262};
 		float sx=1,sy=1;
 		Hit down;
@@ -357,7 +356,7 @@ class Wall {
 						g.ScaleTransform(noticeScale,noticeScale);
 						g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
 						g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
-						speech->drawGreeting(g,0,0,t-liftAt,duration);
+						speech->drawGreeting(g,0,0,t-liftAt,reminderSeconds,careActive());
 						g.Restore(s);
 				}
 				const Id moving=drag&&down.kind==Paper?down.id:0;
@@ -424,8 +423,9 @@ class Wall {
 public:
 		std::function<void(bool,Id)> open;
 		std::function<void()> changed,liftEnded;
+		std::function<void(int)> careDelivered;
 		void bind(HWND owner,Book& book){pet=owner;b=&book;}
-		static constexpr double personalSeconds=40.;
+		static constexpr double reminderSeconds=40.;
 		bool personal()const{return alert.kind==1;}
 		bool reminding()const{return alert.kind!=0;}
 		bool careActive()const{return alert.kind>1 && !stampAt;}
@@ -436,7 +436,6 @@ public:
 		void followHead(ink::SpeechBubble& current,float x,float y,float headScale){
 				speech=&current;anchor={x,y};headSize=headScale;
 		}
-		std::wstring caption()const{return lifted.title;}
 		void workAreaChanged(){checkWorkArea=true;}
 		void ownerPosition(const WINDOWPOS& pos){
 				if(!(pos.flags&SWP_NOZORDER))restack=true;
@@ -502,7 +501,7 @@ public:
 				// Choose once per presentation. Dragging the box across the cat
 				// during a 40 s hold should not make it switch hands mid-gesture.
 				raiseLeft=rightOccupied();
-				duration=personalSeconds;rev=~uint64_t{};
+				rev=~uint64_t{};
 				if(a.kind==1){
 						if(!redacted&&!a.ids.empty()){
 								if(auto* n=b->get(a.ids.front())) {
@@ -514,7 +513,6 @@ public:
 								lifted.time=english?L"Due now":L"到点啦";
 						}
 				} else {
-						duration=a.kind==2?10:11.15;
 						lifted.color=a.kind==2?1:3;
 						lifted.time=english?L"Break":L"休息一下";
 						lifted.title=a.kind==2?(english?L"Drink water":L"喝口水吧"):a.kind==3?(english?L"Stretch":L"起来走走"):(english?L"Stretch & sip":L"起来接杯水");
@@ -534,7 +532,7 @@ public:
 				const bool stamp=stampAt>0;
 				const float a=float(t-(stamp?stampAt:liftAt)),s=(stamp?stamped.pt.X<180:raiseLeft)?-1.f:1.f;
 				float reach=stamp?ramp(a,0,.16f)*(1-ramp(a,.48f,.83f)):
-						ramp(a,personal()?.40f:.10f,personal()?1.35f:1.06f)*(1-ramp(a,float(duration)-1,float(duration)));
+						ramp(a,personal()?.40f:.10f,personal()?1.35f:1.06f)*(1-ramp(a,float(reminderSeconds)-1,float(reminderSeconds)));
 				float nod=stamp?ramp(a,.16f,.27f)*(1-ramp(a,.3f,.67f)):0;
 				float y=stamp?156+22*nod:150+2*sinf(a*2);
 				Pt wrist=CatRenderer::canvasPointToCatSpace(Pt{184+s*67,y},flip,rotation);
@@ -608,11 +606,11 @@ public:
 				if(stampAt&&tick-stampAt>=1.38){stampAt=0;dirty=true;}
 				if(alert.kind) {
 						float u=float(tick-liftAt);
-						if(u>=duration) {
+						if(u>=reminderSeconds) {
 								if(alert.kind==1)b->presented(alert.ids);
 								endLift();
 						} else {
-								float k=ramp(u,personal()?.4f:0.f,personal()?1.35f:1.06f)*(1-ramp(u,float(duration)-1.f,float(duration)));
+								float k=ramp(u,personal()?.4f:0.f,personal()?1.35f:1.06f)*(1-ramp(u,float(reminderSeconds)-1.f,float(reminderSeconds)));
 								lifted.pt=mix(tray,liftTarget(144+2*sinf(u*2)),k);
 								lifted.scale=.22f+1.06f*k;
 								lifted.angle=-4*k;
@@ -633,7 +631,8 @@ public:
 				}
 				// The first frame of a greeting is transparent. A failed paint or
 				// a capture that interrupts its entrance must not consume a break.
-				if(careVisible()&&tick-liftAt>=.4)b->careShown();
+				if(careVisible()&&tick-liftAt>=.4&&b->careShown()&&careDelivered)
+						careDelivered(alert.kind);
 				dirty=false;
 		}
 };

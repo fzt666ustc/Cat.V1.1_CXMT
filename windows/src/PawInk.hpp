@@ -138,7 +138,7 @@ struct SpeechBubble {
     float width=0,height=0;
     bool showClock=false,fullText=false;
     float scaleX=0,scaleY=0;
-    static constexpr float clockSize=12,clockGap=8;
+    static constexpr float clockSize=12,clockGap=8,textLimit=294;
     float iconSpace=0;
 
     static void center(StringFormat& format) {
@@ -167,7 +167,7 @@ struct SpeechBubble {
         // Retain the greeting width and padding. Long notes can exceed the
         // old three-line height; measure all their rows before sizing the pill.
         measured={};
-        g.MeasureString(label.c_str(),-1,&font,RectF(0,0,294.f-iconSpace,fullText?512.f:70.f),&format,&measured);
+        g.MeasureString(label.c_str(),-1,&font,RectF(0,0,textLimit-iconSpace,fullText?512.f:70.f),&format,&measured);
         width=std::clamp(measured.Width+iconSpace+40.f,95.f,340.f);
         height=std::clamp(measured.Height+26.f,32.f,fullText?538.f:96.f);
     }
@@ -177,7 +177,13 @@ struct SpeechBubble {
     float top(float headY,float headScale) const {
         return std::max(3.f,headY-38.f*headScale-height-16.f);
     }
-    void drawGreeting(Graphics& g,float x,float top,double age,double duration) const {
+    RectF textBounds(float x,float y,bool health) const {
+        // Keep deliberately balanced health lines in the same centered layout
+        // width used by MeasureString. A tighter second pass can wrap them again.
+        if (health) return RectF(x+(width-textLimit)*.5f,y+3,textLimit,height-6);
+        return RectF(x+10+iconSpace,y+3,width-20-iconSpace,height-6);
+    }
+    void drawGreeting(Graphics& g,float x,float top,double age,double duration,bool health=false) const {
         const float alpha=speechAlpha(age,duration);
         if(label.empty()||alpha<.01f)return;
         const float y=top+(1-alpha)*5.f;
@@ -209,7 +215,7 @@ struct SpeechBubble {
             g.DrawLine(&clock, iconX + 0.1f, iconY + 0.5f, iconX + 2.0f, iconY - 1.0f);
             g.DrawLine(&clock, iconX + 10.0f, iconY - 1.0f, iconX + 11.9f, iconY + 0.5f);
         }
-        g.DrawString(label.c_str(), -1, &font, RectF(x + 10 + iconSpace, y + 3, width - 20 - iconSpace, height - 6),
+        g.DrawString(label.c_str(), -1, &font, textBounds(x,y,health),
             &format, &foreground);
         g.Restore(state);
     }

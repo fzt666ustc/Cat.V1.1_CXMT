@@ -38,6 +38,7 @@ using std::max;
 #include "DeskRuntime.hpp"
 #include "SkinLibrary.hpp"
 #include "SangouGreetings.hpp"
+#include "HealthGreetings.hpp"
 #include "SecretDirector.hpp"
 #include "PeekGreeting.hpp"
 #include "CimiWakeName.hpp"
@@ -258,6 +259,7 @@ enum class ToastKind { OpeningGreeting, ScheduledGreeting, HourlyReport, Interac
 
 struct AppState {
 	paw::Book notes;
+	paw::health::Rotation healthPhrases;
 	paw::Panel notePanel;
 	paw::Wall wall;
 	windows_shortcut::Chord noteKey{'N', MOD_CONTROL | MOD_ALT};
@@ -2907,7 +2909,7 @@ void syncAutoStartControls(const AppState& app) {
 }
 
 constexpr double toastDuration(ToastKind kind) {
-	return kind==ToastKind::PawReminder ? paw::Wall::personalSeconds :
+	return kind==ToastKind::PawReminder ? paw::Wall::reminderSeconds :
 			kind==ToastKind::HourlyReport ? 5.0 : kind==ToastKind::Interaction ? 7.0 : 12.0;
 }
 
@@ -5296,6 +5298,8 @@ void setupPawNotes(AppState& a){
 		if(d.countdown==DeskCountdown::Offwork){off=d.offworkMinutes;break;}
 	b.load(L"",off);
 	a.wall.bind(a.hwnd,b);
+	a.healthPhrases.load(settings_ui::greetingRegistryPath);
+	a.wall.careDelivered=[&a](int kind){a.healthPhrases.delivered(kind);};
 	a.wall.liftEnded=[&a]{
 		if(a.toastKind==ToastKind::PawReminder){a.greeting.clear();a.forceRedraw=true;}
 	};
@@ -5411,7 +5415,7 @@ void updatePawNotes(AppState& a,double now){
 			if(!a.isTucked){
 				a.wall.offer(offer,redacted,en);
 				if(offer.kind>1&&!redacted)
-					line=offer.kind==4&&!en?L"起来走走，喝口水吧":a.wall.caption();
+					line=a.healthPhrases.peek(offer.kind,en);
 			}else if(!line.empty())a.peekIds=offer.ids;
 			if(line.empty()){a.greeting.clear();a.forceRedraw=true;}
 			else settings_ui::startGreeting(a,std::move(line),ToastKind::PawReminder);

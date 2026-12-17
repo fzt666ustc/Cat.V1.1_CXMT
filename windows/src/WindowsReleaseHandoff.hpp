@@ -16,8 +16,8 @@ namespace windows_release {
 
 // Independent CXMT Windows package release version (separate from upstream KuroCat 1.7.1 skin engine version).
 // Pre-1.9 builds (V1.3–V1.8) do not handle WM_QUERY_CXMT_VERSION and return 0 from DefWindowProcW.
-constexpr uint32_t kCxmtReleaseCode = 11602u; // Windows V1.16.2, paw notes and local workspace
-constexpr const wchar_t* kCxmtReleaseLabel = L"Cat.V1.16.2_CXMT (11602)";
+constexpr uint32_t kCxmtReleaseCode = 11603u; // Windows V1.16.3, paw notes and local workspace
+constexpr const wchar_t* kCxmtReleaseLabel = L"Cat.V1.16.3_CXMT (11603)";
 constexpr const wchar_t* kOfflineWorkshopVersion = L"20261216f";
 
 #ifdef _WIN32
