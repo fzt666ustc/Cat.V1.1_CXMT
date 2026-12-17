@@ -430,6 +430,9 @@ public:
 		bool reminding()const{return alert.kind!=0;}
 		bool careActive()const{return alert.kind>1 && !stampAt;}
 		bool hasSpeech()const{return alert.kind&&speech&&!speech->empty();}
+		bool careVisible()const{
+				return careActive()&&visible&&IsWindowVisible(h)&&hasSpeech()&&!IsRectEmpty(&noticeRect);
+		}
 		void followHead(ink::SpeechBubble& current,float x,float y,float headScale){
 				speech=&current;anchor={x,y};headSize=headScale;
 		}
@@ -628,6 +631,9 @@ public:
 						if(bindRetries)exclude(protect);
 						visible=true;ensureOrder();
 				}
+				// The first frame of a greeting is transparent. A failed paint or
+				// a capture that interrupts its entrance must not consume a break.
+				if(careVisible()&&tick-liftAt>=.4)b->careShown();
 				dirty=false;
 		}
 };

@@ -49,7 +49,7 @@ struct NotePreview : Prefs {
 };
 struct Scene {
 		bool meeting = false, fullscreen = false, tucked = false, redacted = false;
-		bool screenshot = false, locked = false, busy = false, ambientBusy = false;
+		bool screenshot = false, locked = false, busy = false, ambientBusy = false, showingCare = false;
 };
 struct Alert {
 		int kind = 0; // 0 none, 1 notes, 2 drink, 3 stretch, 4 both
@@ -604,6 +604,7 @@ class Book : public detail::State {
 				void resetSeat() {seated=follow=0; stretched=false; pending=0;}
 				void suspend() {resetSeat(); input=sample=-1;}
 		} health;
+		Scene currentScene{};
 		std::wstring dir,file;
 		bool usePrivate=false;
 		time_t nextRefresh=0, lastNow=0;
@@ -1103,15 +1104,16 @@ public:
 				if (t<0 || idle<0 || !std::isfinite(t) || !std::isfinite(idle) || !refresh(now)) return {};
 				if (t<lastTick) {health.suspend();health.last=-1;nextOffer=coolUntil=0;}
 				lastTick=t;
+				currentScene=scene;
 				if (!prefs.enabled || scene.locked) {health.suspend();return {};}
 				bool suppress=scene.screenshot || scene.meeting || scene.fullscreen || quiet(now);
 				if (wasSuppressed && !suppress) coolUntil=t+1.5;
 				wasSuppressed=suppress;
-				suppress=suppress || idle>=180 || t<coolUntil;
+				suppress=suppress || t<coolUntil;
 				bool busy=scene.busy || canUndo(now) || t<nextOffer;
 				auto ids=due(now);
-				int kind=care(t,idle,now,suppress || scene.redacted || scene.tucked,busy || scene.ambientBusy || !ids.empty());
-				if (!busy && !suppress && !ids.empty()) {
+				int kind=care(t,idle,now,suppress || scene.redacted || scene.tucked,busy || scene.ambientBusy || !ids.empty(),scene.showingCare);
+				if (!busy && !suppress && idle<180 && !ids.empty()) {
 						// The pending break would expire under the full personal card.
 						// Closing that card early should not instantly summon another.
 						health.pending=0;
@@ -1122,10 +1124,49 @@ public:
 				return {kind,{}};
 		}
 
+		// For the health page only. Both timers share a minimum delivery gap.
+		struct BreakStatus {
+				Scene scene;
+				bool inHours, nextInHours;
+				double drink, stretch; // seconds until eligible, -1 if not armed
+		};
+		BreakStatus breakStatus(time_t now=std::time(nullptr))const {
+				const auto& h=health;
+				double gap=h.last>=0 ? 1800-(lastTick-h.last) :
+						(lastCare ? 1800-std::difftime(now,lastCare) : 0);
+				auto wait=[gap](double s){return std::max({s,gap,0.});};
+				double drink=prefs.water?wait(prefs.water*60-h.water):-1;
+				double stretch=-1;
+				if (prefs.stretch && !h.stretched) stretch=wait(prefs.stretch*60-h.seated);
+				else if (h.follow) stretch=wait(h.follow-h.seated);
+				if (h.pending==2 || h.pending==4) drink=0;
+				if (h.pending==3 || h.pending==4) stretch=0;
+				const double left=stretch<0?drink:drink<0?stretch:std::min(drink,stretch);
+				return {currentScene,permitted(now),left<=0||permitted(now+time_t(std::ceil(left))),drink,stretch};
+		}
+
+		// A proposal is not a delivery. The window must first publish the card
+		// and its speech bubble. Until then a transient failure may retry for 30 s.
+		void careShown(time_t now=std::time(nullptr)) {
+				auto& h=health;
+				if (!h.pending) return;
+				if (h.pending==2 || h.pending==4) h.water=0;
+				h.pending=0;
+				h.last=lastTick;
+				if (h.first) {
+						h.stretched=true;
+						if (prefs.followUp) h.follow=h.seated+900;
+				}
+				State s=*this;s.lastCare=now;++s.reminders;
+				if (!commit(s,now)) {
+						// We did show it. Also enforce the limit in memory on I/O failure.
+						lastCare=now;++reminders;
+				}
+		}
+
 private:
-		// Count elapsed active time, never frames. Meetings suppress presentation
-		// even throughout continuous input. Missed health prompts are consumed.
-		int care(double t,double idle,time_t now,bool skip,bool busy) {
+		// Keep presentation gates separate from the five-minute inactivity rule.
+		int care(double t,double idle,time_t now,bool skip,bool busy,bool showing) {
 				auto& h=health;
 				if (!prefs.water && !prefs.stretch) {h.suspend();return 0;}
 				// Process privacy and away transitions even between ordinary samples.
@@ -1135,38 +1176,41 @@ private:
 				double pulse=t-idle;
 				bool resumed=h.input<0 || pulse-h.input>=300;
 				h.input=pulse;
-				if (idle>=300) {h.resetSeat(); return 0;}
-				if (resumed) h.resetSeat();
+				if (idle>=300 || resumed) {
+						h.resetSeat();
+						if (h.water>=prefs.water*60) h.water=0;
+						if (idle>=300) return 0;
+				}
 				double elapsed=std::max(0.,t-(resumed?std::max(prev,pulse):prev));
 				if (prefs.stretch) h.seated+=elapsed;
 				if (prefs.water) h.water+=elapsed;
+				bool allowed=!skip && permitted(now) && reminders<6;
+				// Keep the offered kind until the first readable paint, even if
+				// a transient obstruction delayed the start to the expiry boundary.
+				if (allowed && showing && h.pending) return 0;
+				if (!allowed || t>h.expires) h.pending=0;
+				// Reading for 3–5 minutes: do not interrupt, but do not discard a
+				// newly due break until the user actually reaches the away threshold.
+				if (allowed && idle>=180) return 0;
 				bool first=prefs.stretch && !h.stretched && h.seated>=prefs.stretch*60;
 				bool water=prefs.water && h.water>=prefs.water*60;
 				bool spaced=h.last>=0?t-h.last>=1800:(!lastCare || now-lastCare>=1800);
-				bool allowed=!skip && idle<180 && permitted(now);
-				if (!allowed) {h.pending=0;h.follow=0;}
-				if (h.pending && t>h.expires) h.pending=0;
 				bool follow=h.follow && h.seated>=h.follow && spaced;
 				if (first || water || follow) {
-						if (allowed && !spaced && reminders<6) return 0;
-						if (first) h.stretched=true;
+						if (!spaced) return 0;
+						// A skipped/expired first attempt starts a fresh interval. It must
+						// not exhaust the entire sitting session or earn a follow-up.
+						if (first) h.seated=0;
 						if (follow) h.follow=0;
 						if (water) h.water=0;
-						if (!allowed || reminders>=6 || !spaced) {h.pending=0;return 0;}
+						if (!allowed) return 0;
 						bool wantsWater=water || h.pending==2 || h.pending==4;
 						bool wantsStretch=first || follow || h.pending==3 || h.pending==4;
 						h.first=first || (h.pending && h.first);
 						h.pending=wantsStretch?(wantsWater?4:3):2;
 						h.expires=t+30;
 				}
-				if (!h.pending || busy) return 0;
-				int response=h.pending;
-				h.pending=0;
-				State s=*this;s.lastCare=now;++s.reminders;
-				if (!commit(s,now)) return 0;
-				h.last=t;
-				if (h.first && prefs.followUp) h.follow=h.seated+900;
-				return response;
+				return busy?0:h.pending;
 		}
 };
 

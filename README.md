@@ -1,10 +1,10 @@
-# Cat V1.16.1 · Windows x64
+# Cat V1.16.2 · Windows x64
 
-**[下载 V1.16.1 Windows 完整包](https://github.com/fzt666ustc/Cat.V1.1_CXMT/releases/download/Cat.V1.16.1_CXMT/Cat.V1.16.1_CXMT.zip)**　·　[最新版发布页](https://github.com/fzt666ustc/Cat.V1.1_CXMT/releases/latest)
+**[下载 V1.16.2 Windows 完整包](https://github.com/fzt666ustc/Cat.V1.1_CXMT/releases/download/Cat.V1.16.2_CXMT/Cat.V1.16.2_CXMT.zip)**　·　[最新版发布页](https://github.com/fzt666ustc/Cat.V1.1_CXMT/releases/latest)
 
-构建 11601 · 程序 1.16.1.0 · 离线工坊 20261216f
+构建 11602 · 程序 1.16.2.0 · 离线工坊 20261216f
 
-退出旧版，完整解压 ZIP，打开 Cat.V1.16.1_CXMT 文件夹，双击 [run.bat](run.bat)。可独立运行，也可通过包内的 [CIMI 技能](cat-v1-cxmt/SKILL.md) 启动。
+退出旧版，完整解压 ZIP，打开 Cat.V1.16.2_CXMT 文件夹，双击 [run.bat](run.bat)。可独立运行，也可通过包内的 [CIMI 技能](cat-v1-cxmt/SKILL.md) 启动。
 
 适用于 Windows 10/11 x64。当前目录包含桌宠、离线皮肤工坊、CIMI 技能目录和源码。可在 `cat-v1-cxmt\assets\Cat.exe` 的「属性 → 详细信息」核对文件版本。
 
@@ -13,6 +13,13 @@
 1. 如有旧版，先右键小猫退出。把整个目录放在固定位置。如果拿到的是 ZIP，请先完整解压，保留原有文件结构。请勿在压缩包内运行、混用旧版文件或单独移动 `Cat.exe`。
 2. 双击根目录的 [run.bat](run.bat) 即可启动，无需安装 CIMI。升级沿用本机设置、皮肤和桌宠名字。首次使用默认随 Windows 登录启动，在「Cat 设置 → 系统」可以关闭。
 3. 右键小猫，选择「猫咪皮肤 → 皮肤离线工厂」。打开顶栏「工位布置」，也可以从「模板库」挑选小猫。退出程序时，右键选择「退出 Cat」。
+
+## V1.16.2 喝水和久坐提醒
+
+- 打开键盘旁的纸盒，进入「健康设置」。右上角显示今天已提醒的次数，底部显示下次预计提醒时间或暂不提醒的原因。改完请点「保存」。也可以在纸盒首页直接选分钟数，选中即保存。
+- 修复设置退到后台、阅读时小猫睡着、短暂停手后恢复操作等情况下漏掉提醒的问题。两项同时到点时合并为一句「起来走走，喝口水吧」。错过一次久坐提示后，继续办公仍有下一轮机会。
+- 调整普通最大化窗口和真正全屏的判断。远程会话中系统空闲时间异常时，可使用已有键鼠活动时间辅助判断，不读取输入内容。会议、共享、静默、防窥、全屏和侧趴时跳过健康提醒，结束后不补发旧提醒。
+- 默认每天 08:30–12:00、13:00–20:30 提醒，按电脑本地时间计算。45、60、90、120、150 分钟可分别设置，两项也可单独关闭。重启会保留设置和当天次数，重新计算当前间隔。
 
 ## V1.16.1 虚拟桌面动画修复
 
@@ -186,7 +193,7 @@ Cat 在本机运行。键鼠事件只用于即时互动，Windows 会保存本�
 
 ## 来源与许可
 
-Cat.V1.16.1_CXMT 基于 chanke17 的 KuroCat 二次开发，当前目录已合并上游 Windows v1.7.1 的皮肤解析、绘制和音效代码，保留 CXMT 的原生界面与唤醒方式。项目最初为长鑫存储（CXMT）员工的桌面场景制作，也欢迎其他人使用。个人独立维护，依 MIT 许可开放使用、修改和分发。分发时请保留原始版权声明和许可文本。[上游版本](https://github.com/chanke17/KuroCat/releases/tag/v1.7.1) · [MIT 许可](LICENSE)
+Cat.V1.16.2_CXMT 基于 chanke17 的 KuroCat 二次开发，当前目录已合并上游 Windows v1.7.1 的皮肤解析、绘制和音效代码，保留 CXMT 的原生界面与唤醒方式。项目最初为长鑫存储（CXMT）员工的桌面场景制作，也欢迎其他人使用。个人独立维护，依 MIT 许可开放使用、修改和分发。分发时请保留原始版权声明和许可文本。[上游版本](https://github.com/chanke17/KuroCat/releases/tag/v1.7.1) · [MIT 许可](LICENSE)
 
 工坊使用的 OpenCV 猫脸检测数据保留了[原作者声明和分发条款](cat-v1-cxmt/assets/SkinWorkshop/assets/cat-face-cascade.js)。
 

@@ -523,6 +523,12 @@ bool isForegroundFullscreen(HWND selfHwnd) {
 	MONITORINFO mi = {};
 	mi.cbSize = sizeof(mi);
 	if (!GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mi)) return false;
+	// A maximized, captioned document can extend past the monitor edge
+	// when the taskbar auto-hides. Only exempt a real non-client title bar.
+	if (IsZoomed(fg) && (GetWindowLongPtrW(fg,GWL_STYLE)&WS_CAPTION)==WS_CAPTION) {
+		POINT client{};
+		if (ClientToScreen(fg,&client) && client.y>mi.rcMonitor.top+2) return false;
+	}
 	return wr.left <= mi.rcMonitor.left + 2 && wr.top <= mi.rcMonitor.top + 2 &&
 		 wr.right >= mi.rcMonitor.right - 2 && wr.bottom >= mi.rcMonitor.bottom - 2;
 }
@@ -935,9 +941,16 @@ bool shouldCatBeTopmost(const AppState& app) {
 	return app.settings.alwaysOnTop;
 }
 
+// A settings window left behind an office application is not an active edit.
+bool workingIn(HWND window) {
+	if (!window || !IsWindowVisible(window) || IsIconic(window)) return false;
+	HWND fg=GetForegroundWindow();
+	return fg==window || (fg && GetAncestor(fg,GA_ROOTOWNER)==window);
+}
+
 void assertTopmost(AppState& app) {
 	if (!app.hwnd || !app.isVisible || app.hiddenByFullscreen || app.shielded() || app.inContextMenu) return;
-	if (!shouldCatBeTopmost(app) || app.notePanel.visible() || app.settingsWnd) return;
+	if (!shouldCatBeTopmost(app) || app.notePanel.visible() || workingIn(app.settingsWnd)) return;
 	SetWindowPos(app.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
 				SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
 }
@@ -5327,6 +5340,14 @@ void updatePawNotes(AppState& a,double now){
 	// Keep user-opened notes available. Timed reminders still skip full-screen.
 	LASTINPUTINFO li{sizeof(li),0};
 	double idle=GetLastInputInfo(&li)?double(DWORD(GetTickCount()-li.dwTime))/1000.:300;
+	// Some remote sessions report a stale or unavailable last-input tick.
+	// Count only observed key/button/wheel activity. Cursor motion is also
+	// initialized on startup and restore and cannot serve as a fallback.
+	if(idle>=180){
+		const auto& in=a.input;
+		const double seen=std::max({in.lastKeyActivityTime,in.lastMouseClickTime,in.lastMouseWheelTime});
+		if(seen>0 && seen<=now)idle=std::min(idle,now-seen);
+	}
 	const bool away=idle>=180;
 	unsigned state=unsigned(meeting)|(unsigned(away)<<1)|(unsigned(full&&a.settings.hideInScreenshots&&!screen)<<2)
 								 |(unsigned(a.settings.keyboardPrivacy)<<3);
@@ -5344,8 +5365,9 @@ void updatePawNotes(AppState& a,double now){
 		}
 		a.keySound.setMeetingMuted(quiet||(a.settings.autoMuteInMeeting&&meeting));
 	}
-	const bool visible=a.isVisible&&!away&&!screen&&!locked&&!a.hiddenByFullscreen&&!a.settings.isEditMode;
-	const bool on=visible&&a.notes.prefs.enabled;
+	const bool unavailable=screen||!a.isVisible||a.hiddenByFullscreen||a.settings.isEditMode;
+	const bool on=!unavailable&&!locked&&!away&&a.notes.prefs.enabled;
+	const bool usingPanel=a.isTucked?a.notePanel.visible():workingIn(a.notePanel.hwnd());
 	if(!on||!a.isTucked||privacy||quiet||full||a.notePanel.visible()||
 			(!a.peekIds.empty()&&!a.notes.stillDue(a.peekIds))){
 		if(!a.peekIds.empty()){a.peekIds.clear();a.peekGreeting.dismiss();}
@@ -5353,23 +5375,27 @@ void updatePawNotes(AppState& a,double now){
 		if(a.peekGreeting.hwnd())a.notes.presented(a.peekIds);
 		a.peekIds.clear();a.peekGreeting.dismiss();
 	}
-	if(a.wall.animating()&&(!on||a.isTucked||full||quiet||meeting||a.notePanel.visible()))
+	if(a.wall.animating()&&(!on||a.isTucked||full||quiet||meeting||usingPanel))
 		a.wall.interrupt();
+	bool offeredCare=false;
 	if(now>=a.nextNoteCheck){
 		a.nextNoteCheck=now+.25;
 		paw::Scene scene{};
-		scene.meeting=meeting;scene.fullscreen=full;scene.screenshot=screen||!visible;
+		scene.meeting=meeting;scene.fullscreen=full;scene.screenshot=unavailable;
 		scene.locked=locked;scene.redacted=redacted;scene.tucked=a.isTucked;
 		scene.busy=(a.isTucked&&redacted)||a.wall.pressing()||(a.wall.animating()&&!a.wall.careActive())||
-				a.notePanel.visible()||a.inContextMenu||a.desk.drag>=0||a.isDragging||a.peekDragging||
-				!a.peekIds.empty()||a.settingsWnd||a.demoActive||a.physics.scruffDrag.value>.005f;
+				usingPanel||a.inContextMenu||a.desk.drag>=0||a.isDragging||a.peekDragging||
+				!a.peekIds.empty()||workingIn(a.settingsWnd)||a.demoActive||a.physics.scruffDrag.value>.005f;
 		// Only a personal task may preempt an already playing greeting or break.
-		scene.ambientBusy=a.secrets.running()||a.desk.director.running()||!a.greeting.empty()||
-				a.pendingOpeningToast||a.peekGreeting.hwnd()||a.wall.careActive()||
-				a.physics.lieIntensity.value>.08f||a.physics.yawnAmount>.01f||a.physics.sleepiness>.1f;
+		// A sleeping pet is not evidence the user left. Use the same wake-up
+		// springs as a personal note, without synthesizing activity or input.
+		scene.showingCare=a.wall.careActive();
+		scene.ambientBusy=(a.secrets.running()&&!a.secrets.dreaming())||a.desk.director.running()||
+				!a.greeting.empty()||a.pendingOpeningToast||a.peekGreeting.hwnd()||scene.showingCare;
 		auto offer=a.notes.tick(scene,double(GetTickCount64())/1000.,idle);
 		if(on&&offer.kind){
 			std::wstring line;
+			offeredCare=offer.kind>1;
 			if(offer.kind==1){
 				pauseInteractions(a);
 				pauseSecrets(a);
@@ -5384,7 +5410,8 @@ void updatePawNotes(AppState& a,double now){
 			}
 			if(!a.isTucked){
 				a.wall.offer(offer,redacted,en);
-				if(offer.kind>1&&!redacted)line=a.wall.caption();
+				if(offer.kind>1&&!redacted)
+					line=offer.kind==4&&!en?L"起来走走，喝口水吧":a.wall.caption();
 			}else if(!line.empty())a.peekIds=offer.ids;
 			if(line.empty()){a.greeting.clear();a.forceRedraw=true;}
 			else settings_ui::startGreeting(a,std::move(line),ToastKind::PawReminder);
@@ -5400,6 +5427,7 @@ void updatePawNotes(AppState& a,double now){
 			a.settings.keyboardPrivacy==KeyboardPrivacy::High||meeting||quiet||fullPrivacy,
 			a.settings.fullClickThrough&&!(GetAsyncKeyState(VK_MENU)&0x8000),
 			a.settings.hideInScreenshots,!a.greeting.empty()||a.notePanel.visible(),a.settings.flipHorizontal,a.settings.rotationDeg);
+	if(offeredCare&&!a.wall.careVisible())a.wall.interrupt();
 }
 
 
@@ -5454,7 +5482,7 @@ void tickAndRender(AppState& app) {
 					curSkin.typingStyle == SkinTypingStyle::Douni,
 					curSkin.renderStyle == SkinRenderStyle::Douni,
 					isClassicBuiltIn,
-					curSkin.renderStyle == SkinRenderStyle::Beagle, app.isTucked, hasPeekPointer ? &peekPointer : nullptr, app.wall.personal());
+					curSkin.renderStyle == SkinRenderStyle::Beagle, app.isTucked, hasPeekPointer ? &peekPointer : nullptr, app.wall.reminding());
 	if (!physicsLooksSane(app.physics)) {
 		int pets = app.physics.totalPetSessions;
 		app.physics = CatPhysics();

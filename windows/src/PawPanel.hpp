@@ -50,7 +50,8 @@ class Panel {
 		int height=353,scroll=0,content=0,view=118;
 		float scale=1;
 		uint64_t revision=0;
-		time_t updateAt=0;
+		time_t updateAt=0,healthChecked=0;
+		Text lastHealthHint;
 		Id deleting=0,editing=0;
 		Menu menu;
 		Text error;
@@ -655,7 +656,35 @@ class Panel {
 				if(value)a.mark(Mark::check,tick.x+8,tick.y+8,c.onAccent,13);
 				a.label(text,{r.x+23,r.y,r.w-23,r.h},fg,12.5f);
 		}
+		Text healthHint(time_t now)const{
+				const auto& p=book->prefs;
+				if(!p.enabled)return tr(L"请先开启猫爪便签",L"Enable Paw Notes first");
+				if(options.stretch!=p.stretch||options.water!=p.water||options.followUp!=p.followUp||
+				   options.schedule!=p.schedule||options.weekdays!=p.weekdays||
+				   options.start1!=p.start1||options.end1!=p.end1||
+				   (second?options.start2:0)!=p.start2||(second?options.end2:0)!=p.end2)
+						return tr(L"保存后生效",L"Save to apply changes");
+				if(!p.water&&!p.stretch)return tr(L"两项提醒已关闭",L"Both reminders are off");
+				if(book->reminders>=6)return tr(L"今日已提醒 6 次，明天继续",L"Daily limit reached");
+				if(book->quiet(now))return tr(L"会议静默中，暂不提醒",L"Quiet time is on");
+				auto st=book->breakStatus(now);
+				if(!st.inHours)return tr(L"当前不在提醒时段",L"Outside reminder hours");
+				if(st.scene.meeting)return tr(L"检测到外部声音或会议，暂不提醒",L"Audio or meeting active");
+				if(st.scene.redacted)return tr(L"防窥模式中，暂不提醒",L"Privacy mode is on");
+				if(st.scene.tucked)return tr(L"桌宠侧趴中，暂不提醒",L"Cat is tucked away");
+				if(st.scene.fullscreen||st.scene.screenshot||st.scene.locked)
+						return tr(L"全屏或桌宠隐藏中，暂不提醒",L"Full screen or Cat hidden");
+				if(st.drink<0&&st.stretch<0)return tr(L"离开键鼠 5 分钟后重计久坐",L"Resets after 5 min away");
+				if(!st.drink||!st.stretch)return tr(L"已到提醒时间，请收起窗口",L"Due now · close this panel");
+				if(!st.nextInHours)return tr(L"预计到点时不在提醒时段",L"Next due outside reminder hours");
+				double seconds=st.stretch<0?st.drink:st.drink<0?st.stretch:std::min(st.drink,st.stretch);
+				int left=int(std::ceil(seconds/60));
+				Text what=st.drink==st.stretch?tr(L"起身喝水",L"Stretch & sip"):
+						  st.drink==seconds?tr(L"喝水",L"Water"):tr(L"起身活动",L"Stretch");
+				return english?what+L" in ~"+num(left)+L" min":L"约 "+num(left)+L" 分钟后提醒"+what;
+		}
 		void drawHealth(Canvas& a){
+				a.label(tr(L"今日提醒 ",L"Today ")+num(book->reminders)+L" / 6",{227,10,124,34},c.detail,12.5f,false,DT_RIGHT);
 				bool custom=options.schedule==2;
 				int dy=custom?42:0;
 				a.box({17,55,370,132},c.card,12,c.rule,1);
@@ -686,7 +715,9 @@ class Panel {
 				timeBox(a,{265,381+dy,106,28},4,options.offwork);
 				auto invalid=warning();
 				auto hint=invalid.empty()?error:invalid;
-				a.label(hint.empty()?tr(L"会议中不提醒，结束后不补发",L"No health prompts during meetings"):hint,
+				healthChecked=time(nullptr);
+				lastHealthHint=healthHint(healthChecked);
+				a.label(hint.empty()?lastHealthHint:hint,
 								{19,430+dy,269,34},hint.empty()?c.detail:c.danger,12.5f);
 				button(a,Save,{296,430+dy,92,34},tr(L"保存",L"Save"),Primary,0,0,13,-1,invalid.empty());
 		}
@@ -1302,6 +1333,10 @@ public:
 				if(!visible())return;
 				if(relabel&&!composing)fit();
 				auto now=time(nullptr);
+				if(page==Health&&now!=healthChecked){
+						healthChecked=now;
+						if(lastHealthHint!=healthHint(now))invalidate();
+				}
 				if(page==List&&(revision!=book->revision||undo!=book->canUndo()||lastQuiet!=book->quiet()||now>=updateAt))refresh();
 		}
 		void quickEntry(RECT at){
