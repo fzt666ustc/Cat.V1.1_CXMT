@@ -112,7 +112,7 @@ struct Scene {
 	Layout layout{};
 	Director director{};
 	Plates plates{};
-	float time=0;
+	double time=0;
 	bool night=false,gold=false,moving=false;
 	int hit(Pos at)const{
 		for(int i=layout.count-1;i>=0;i--){
@@ -205,7 +205,8 @@ struct Scene {
 		});
 	}
 	void aquarium(G& g,int k,int age,float attention){
-		const Swim f(time,k,attention,age);
+		const float phaseTime=swimPhase(time);
+		const Swim f(phaseTime,k,attention,age);
 		// Bank with the body in depth. The tail turns independently. The three
 		// tetras orbit in formation and pass in front of one another.
 		int yaw=int(std::lround(std::abs(f.yaw)*14)),row=f.young>=.5f?5:0;
@@ -231,7 +232,7 @@ struct Scene {
 		g.SetClip(&water,Gdiplus::CombineModeIntersect);
 		g.SetClip(Gdiplus::RectF(-30,surf+.15f,60,41),Gdiplus::CombineModeIntersect);
 		if(k==Neon){
-			float shift=-7.8f*f.yaw,lift=std::sin(time*1.42f)*.84f;
+			float shift=-7.8f*f.yaw,lift=std::sin(phaseTime*1.42f)*.84f;
 			draw(f.pt.x+shift,f.pt.y-5.8f+lift,.56f,f.flick*.81f);
 			draw(f.pt.x+shift*.79f,f.pt.y+6.1f-lift,.6f,-f.flick);
 		}

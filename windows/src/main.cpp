@@ -1307,6 +1307,7 @@ void recoverAfterSystemEvent(AppState& app, bool resume = false) {
 	app.destroyBuffer();
 	app.ulwFailures = 0;
 	cancelPetGesture(app);
+	if (resume) app.desk.readMotion();
 	if (resume || app.hiddenByShare) {
 		app.awaitShareCheck = true;
 		app.shareMonitor.recheck();
@@ -3080,7 +3081,9 @@ void updateDeskMotion(AppState& app,double now,const SkinSpec& skin){
 	auto& cat=app.physics;
 	if(!d.layout.count&&!d.director.running()&&cat.secret.id!=catdesk::CarePose)return;
 	const auto& input=app.input;
-	const bool allowed=d.motionAllowed&&!d.locked&&!app.secrets.running()&&!app.wall.animating()&&app.greeting.empty()&&
+	// Desk care follows its own preference and the same privacy gates as
+	// other cat actions. A remote client's UI effects setting is not an opt-out.
+	const bool allowed=!d.locked&&!app.secrets.running()&&!app.wall.animating()&&app.greeting.empty()&&
 		!blocksAmbientReactions(app)&&supportsSecretMoves(skin)&&!app.pendingMenuAfterAlt&&!app.peekDragging&&
 		d.drag<0&&cat.lieIntensity.value<.03f&&cat.sleepiness<.08f&&!cat.isYawning_;
 	const double latest=std::max({input.lastKeyActivityTime,input.lastMouseMoveTime,app.lastShortcutActivity,

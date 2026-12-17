@@ -185,7 +185,7 @@ struct Runtime : Scene {
     recent[0]={t.session,t.seq};
   }
   int today=0;
-  bool motionAllowed=true;
+  bool reducedMotion=false;
   bool ready=false,locked=false,pending=false,redraw=false,needsLayout=true;
   double lastStep=-1,lastSave=0,fraction=0,lastMotion=-1,lastTrim=0;
   int drag=-1,parked=-1;
@@ -196,8 +196,12 @@ struct Runtime : Scene {
 
   void readMotion(){
     BOOL active=TRUE;
-    motionAllowed=!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&active,0)||active;
-    lastMotion=-1;redraw=true;
+    const bool reduced=SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&active,0)&&!active;
+    // WM_SETTINGCHANGE is also sent for unrelated changes. Never restart a
+    // running clock on every notification from a remote session.
+    if(reduced==reducedMotion)return;
+    reducedMotion=reduced;
+    redraw=true;
   }
   void load(){
     if(ready)return;
@@ -227,6 +231,7 @@ struct Runtime : Scene {
     layout=book.layout(obstacles,reach);
     moving=false;
     for(int j=0;j<layout.count;j++)moving|=!plant(layout.items[j].id);
+    if(!moving)lastMotion=-1;
     needsLayout=false;redraw=true;
   }
   void useSkin(const SkinSpec& cat){
@@ -252,13 +257,23 @@ struct Runtime : Scene {
     }
     if(!book.any())return;
     if(now-lastTrim>=15){plates.trim();lastTrim=now;}
-    animate=animate&&motionAllowed;
-    if(moving&&animate){
-      double dt=now-lastMotion;
-      if(lastMotion>=0&&dt>0&&dt<.25)time+=float(dt);
+    // Virtual desktops can disable Windows UI effects without reporting
+    // a remote session. Limit ambient motion to 10 Hz there, keeping fish,
+    // drinks and the cat's tracking gaze on the same visible-time clock.
+    if(!animate||!moving){
+      lastMotion=-1;
+    }else if(lastMotion<0||now<lastMotion){
+      lastMotion=now;
       redraw=true;
+    }else{
+      const double elapsed=now-lastMotion;
+      if(elapsed>0&&(!reducedMotion||elapsed>=.1-1e-6)){
+        // Slow visible frames still advance. Never replay a long stall.
+        time+=std::min(elapsed,.5);
+        lastMotion=now;
+        redraw=true;
+      }
     }
-    lastMotion=animate?now:-1;
     double dt=now-lastStep;
     if(lastStep>=0&&dt>=0&&dt<1)return;
     if(lastStep<0)dt=0;

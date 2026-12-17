@@ -1,10 +1,10 @@
-# Cat V1.16 · Windows x64
+# Cat V1.16.1 · Windows x64
 
-**[下载 V1.16 Windows 完整包](https://github.com/fzt666ustc/Cat.V1.1_CXMT/releases/download/Cat.V1.16_CXMT/Cat.V1.16_CXMT.zip)**　·　[最新版发布页](https://github.com/fzt666ustc/Cat.V1.1_CXMT/releases/latest)
+**[下载 V1.16.1 Windows 完整包](https://github.com/fzt666ustc/Cat.V1.1_CXMT/releases/download/Cat.V1.16.1_CXMT/Cat.V1.16.1_CXMT.zip)**　·　[最新版发布页](https://github.com/fzt666ustc/Cat.V1.1_CXMT/releases/latest)
 
-构建 11600 · 程序 1.16.0.0 · 离线工坊 20261216f
+构建 11601 · 程序 1.16.1.0 · 离线工坊 20261216f
 
-退出旧版，完整解压 ZIP，打开 Cat.V1.16_CXMT 文件夹，双击 [run.bat](run.bat)。可独立运行，也可通过包内的 [CIMI 技能](cat-v1-cxmt/SKILL.md) 启动。
+退出旧版，完整解压 ZIP，打开 Cat.V1.16.1_CXMT 文件夹，双击 [run.bat](run.bat)。可独立运行，也可通过包内的 [CIMI 技能](cat-v1-cxmt/SKILL.md) 启动。
 
 适用于 Windows 10/11 x64。当前目录包含桌宠、离线皮肤工坊、CIMI 技能目录和源码。可在 `cat-v1-cxmt\assets\Cat.exe` 的「属性 → 详细信息」核对文件版本。
 
@@ -13,6 +13,12 @@
 1. 如有旧版，先右键小猫退出。把整个目录放在固定位置。如果拿到的是 ZIP，请先完整解压，保留原有文件结构。请勿在压缩包内运行、混用旧版文件或单独移动 `Cat.exe`。
 2. 双击根目录的 [run.bat](run.bat) 即可启动，无需安装 CIMI。升级沿用本机设置、皮肤和桌宠名字。首次使用默认随 Windows 登录启动，在「Cat 设置 → 系统」可以关闭。
 3. 右键小猫，选择「猫咪皮肤 → 皮肤离线工厂」。打开顶栏「工位布置」，也可以从「模板库」挑选小猫。退出程序时，右键选择「退出 Cat」。
+
+## V1.16.1 虚拟桌面动画修复
+
+- 修复部分虚拟桌面关闭窗口动画后，鱼缸、热饮蒸汽、冷饮水珠静止以及小猫停止照料工位的问题。系统关闭动画时，工位物件以每秒最多 10 次的节奏更新。普通模式保持原刷新策略。无需改 Windows 设置。
+- 修复连续慢帧、反复收到设置通知或长时间运行时小鱼可能停住的问题。锁屏或断开会话期间暂停，回来后继续游动，保留原有工位和成长进度。
+- 在隔离 Wine 环境测试过以上条件，实际 VDI 的画面传输帧率仍取决于远程环境。验证时看桌面上的鱼缸，工坊列表里的缩略图是静态的。
 
 ## V1.16 更新
 
@@ -174,13 +180,13 @@ Cat 在本机运行。键鼠事件只用于即时互动，Windows 会保存本�
 
 ## 验证范围
 
-构建 11600 保留原帧率，沿用原先的键盘和眼睛绘制方式。实际功耗和风扇表现待 Windows 实测。共享隐身仅通过模拟窗口压力测试和本地逻辑检查，飞书、钉钉的真实接收端尚未验证。无法保证隐藏共享首帧，请勿依赖它保护机密信息。
+常规模式保留原帧率，沿用原先的键盘和眼睛绘制方式。实际功耗和风扇表现待 Windows 实测。共享隐身仅通过模拟窗口压力测试和本地逻辑检查，飞书、钉钉的真实接收端尚未验证。无法保证隐藏共享首帧，请勿依赖它保护机密信息。
 
 通过隔离 Wine 环境检查从完整包启动、便签操作、气泡、唤醒和工坊入口。健康提醒使用受控时间检查，工坊另在离线浏览器验证。Windows 实机的滚动观感、截图工具、登录自启、会议音频和多屏显示仍需复核，企业 CIMI 客户端未测。
 
 ## 来源与许可
 
-Cat.V1.16_CXMT 基于 chanke17 的 KuroCat 二次开发，当前目录已合并上游 Windows v1.7.1 的皮肤解析、绘制和音效代码，保留 CXMT 的原生界面与唤醒方式。项目最初为长鑫存储（CXMT）员工的桌面场景制作，也欢迎其他人使用。个人独立维护，依 MIT 许可开放使用、修改和分发。分发时请保留原始版权声明和许可文本。[上游版本](https://github.com/chanke17/KuroCat/releases/tag/v1.7.1) · [MIT 许可](LICENSE)
+Cat.V1.16.1_CXMT 基于 chanke17 的 KuroCat 二次开发，当前目录已合并上游 Windows v1.7.1 的皮肤解析、绘制和音效代码，保留 CXMT 的原生界面与唤醒方式。项目最初为长鑫存储（CXMT）员工的桌面场景制作，也欢迎其他人使用。个人独立维护，依 MIT 许可开放使用、修改和分发。分发时请保留原始版权声明和许可文本。[上游版本](https://github.com/chanke17/KuroCat/releases/tag/v1.7.1) · [MIT 许可](LICENSE)
 
 工坊使用的 OpenCV 猫脸检测数据保留了[原作者声明和分发条款](cat-v1-cxmt/assets/SkinWorkshop/assets/cat-face-cascade.js)。
 

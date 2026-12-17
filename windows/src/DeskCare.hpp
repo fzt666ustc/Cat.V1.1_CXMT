@@ -81,7 +81,11 @@ inline Visit choose(const Book& b,const Layout& shown,int day,std::int64_t now,b
 }
 inline float saturate(float v){return std::clamp(v,0.f,1.f);}
 inline float ease(float v){v=saturate(v);return v*v*(3-2*v);}
-inline float fract(float v){return v-std::floor(v);}
+inline float fract(double v){return float(v-std::floor(v));}
+// All swim frequencies (including the neon school) repeat over 200*pi
+// seconds. Reduce only at the point of use, keeping the same pose after
+// days of uptime and the same phase for the fish and the cat's gaze.
+inline float swimPhase(double seconds){return float(std::fmod(seconds,200.0*3.141592653589793));}
 inline Pos mix(Pos a,Pos b,float f){return {a.x+(b.x-a.x)*f,a.y+(b.y-a.y)*f};}
 struct Swim {
   Pos pt;float yaw,tilt,size,flick,young;
@@ -105,7 +109,7 @@ struct Swim {
 };
 struct Dew {
   Pos pt; float alpha;
-  Dew(float time,int j=0){
+  Dew(double time,int j=0){
     float phase=fract(time/8.6f+j*.397f+.134f),v=ease((phase-.21f)/.64f);
     pt={(j?6.3f:-10.f)*(1-.16f*v)+.52f*std::sin(10*v),(j?-20.f:-15.f)+30*v};
     alpha=saturate(std::min(phase*6,(1-phase)*7));
@@ -115,7 +119,8 @@ struct Dew {
 // id 70 uses the existing skeleton only. It never indexes the 70 secret tracks.
 constexpr int CarePose=70;
 struct Moment : Visit {
-  float t=0,blend=1,clock=0;
+  float t=0,blend=1;
+  double clock=0;
   float rise(float a,float b)const{return ease((t-a)/(b-a));}
   float hold(float a,float b,float c,float d)const{return rise(a,b)*(1-rise(c,d));}
   float beat(float a,float b,float d)const{return hold(a,b,b,d);}
@@ -182,7 +187,7 @@ struct Moment : Visit {
         lean=.8f*a;bow=5*a-5.3f*b;roll=.23f*a-.14f*b;
         v.pupil=.39f*a;v.closure=beat(3.28,3.56,3.96);v.tailY=-19*b;
         if(fish(target.id)){
-          auto pt=Swim(clock,target.id,attention(),fishAge).pt;
+          auto pt=Swim(swimPhase(clock),target.id,attention(),fishAge).pt;
           focus=target.p.world(pt);float look=hold(.52,1.48,3.31,4.32);
           lean=.93f*look;roll=(.16f+pt.x*.016f)*look;bow=(6+pt.y*.45f)*look;
           v.pupil=.42f*look;v.closure=.81f*beat(3.66,3.94,4.27);v.tailY=-12*look;v.tailX=pt.x*.66f*look;
@@ -298,7 +303,7 @@ struct Director {
   // Exactly one look per natural rest. An aborted approach does not spend
   // a slot. Losing focus, entering a meeting, etc. does not queue a visit.
   bool step(Book& b,const Layout& shown,double now,int day,std::int64_t stamp,
-            bool dark,Reach reach,bool allowed,bool busy,float clock){
+            bool dark,Reach reach,bool allowed,bool busy,double clock){
     if(!allowed||!b.enabled||!b.care||!shown.count||day!=b.day||
         (lastTick>=0&&(now<lastTick||now-lastTick>=1.5))){pause();return false;}
     lastTick=now;
