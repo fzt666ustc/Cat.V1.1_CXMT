@@ -27,6 +27,7 @@ inline std::string wideToUtf8(const std::wstring& w) {
 
 struct SkinLibrary {
   std::vector<SkinSpec> skins;
+  DWORD storageError = 0;
 
   static std::wstring baseDir() {
     wchar_t path[MAX_PATH] = {0};
@@ -36,7 +37,7 @@ struct SkinLibrary {
     return (n > 0 && n < MAX_PATH ? std::wstring(env) : std::wstring(L".")) + L"\\KuroCat";
   }
   static std::wstring& customDir() {
-    static std::wstring d;
+    static thread_local std::wstring d;
     return d;
   }
   static std::wstring trimmedDir(std::wstring d) {
@@ -57,8 +58,7 @@ struct SkinLibrary {
     return !custom.empty() && _wcsicmp(custom.c_str(), defaultDir().c_str()) != 0;
   }
 
-  static bool ensureDir() {
-    std::wstring d = dir();
+  static bool ensureDir(const std::wstring& d = dir()) {
     int rc = SHCreateDirectoryExW(nullptr, d.c_str(), nullptr);
     if (rc == ERROR_SUCCESS || rc == ERROR_ALREADY_EXISTS || rc == ERROR_FILE_EXISTS) return true;
     DWORD attrs = GetFileAttributesW(d.c_str());
@@ -85,7 +85,9 @@ struct SkinLibrary {
   void reload() {
     skins.clear();
     bundledPaths.clear();
+    storageError = 0;
     const auto storage = dir();
+    bool checked = false, writable = false;
     for (const auto& preset : bundled_cat_skins::presets) {
       const auto path = storage + L"\\" + preset.fileName;
       std::string bytes, error;
@@ -93,8 +95,18 @@ struct SkinLibrary {
       if (!readFile(path, bytes, error) || !SkinSpec::parse(bytes, skin, error)) {
         std::string presetBytes = bundled_cat_skins::presetJson(preset);
         if (!SkinSpec::parse(presetBytes, skin, error)) continue;
-        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && ensureDir()) {
-          writeSkinFile(path, presetBytes, false);
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+          const DWORD error = GetLastError();
+          if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
+            storageError = error;
+          } else {
+            if (!checked) {
+              checked = true;
+              writable = ensureDir(storage);
+              if (!writable) storageError = GetLastError();
+            }
+            if (writable && !writeSkinFile(path, presetBytes, false)) storageError = GetLastError();
+          }
         }
       }
       if (!preset.displayName.empty() && skin.name == preset.oldDefaultName) {
@@ -106,7 +118,10 @@ struct SkinLibrary {
     const auto bundledCount = skins.size();
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((storage + L"\\*.kurocat").c_str(), &fd);
-    if (h != INVALID_HANDLE_VALUE) {
+    if (h == INVALID_HANDLE_VALUE) {
+      const DWORD error = GetLastError();
+      if (error != ERROR_FILE_NOT_FOUND) storageError = error;
+    } else {
       do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         if (std::any_of(std::begin(bundled_cat_skins::presets), std::end(bundled_cat_skins::presets),
@@ -293,7 +308,9 @@ private:
     BOOL ok = WriteFile(h, bytes.data(), (DWORD)bytes.size(), &written, nullptr) && written == bytes.size();
     ok = CloseHandle(h) && ok;
     if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0)) {
+      const DWORD error = ok ? GetLastError() : ERROR_WRITE_FAULT;
       DeleteFileW(tmp.c_str());
+      SetLastError(error);
       return false;
     }
     return true;
@@ -302,6 +319,7 @@ private:
 
 struct KeyboardSkinLibrary {
   std::vector<KeyboardSkinSpec> skins; // sorted by name
+  DWORD storageError = 0;
 
   static std::wstring directory() { return SkinLibrary::baseDir() + L"\\keyboards"; }
 
@@ -350,15 +368,21 @@ struct KeyboardSkinLibrary {
 
   void reload() {
     skins.clear();
+    storageError = 0;
+    const auto storage = directory();
     auto loadPattern = [&](const wchar_t* pattern) {
       WIN32_FIND_DATAW fd;
-      HANDLE h = FindFirstFileW((directory() + pattern).c_str(), &fd);
-      if (h == INVALID_HANDLE_VALUE) return;
+      HANDLE h = FindFirstFileW((storage + pattern).c_str(), &fd);
+      if (h == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) storageError = error;
+        return;
+      }
       do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         std::string bytes, err;
         KeyboardSkinSpec s;
-        if (readFile(directory() + L"\\" + fd.cFileName, bytes, err) && KeyboardSkinSpec::parse(bytes, s, err)) {
+        if (readFile(storage + L"\\" + fd.cFileName, bytes, err) && KeyboardSkinSpec::parse(bytes, s, err)) {
           bool dup = false;
           for (const auto& existing : skins) {
             if (existing.id == s.id) { dup = true; break; }

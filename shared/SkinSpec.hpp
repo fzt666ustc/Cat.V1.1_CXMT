@@ -187,7 +187,7 @@ struct SkinSpec {
   static constexpr size_t MaxFileBytes = 2 * 1024 * 1024;
   static constexpr int FormatVersion = 2;
   static constexpr size_t MaxMarks = 1024; // 256 up to 1.5.2
-  static inline std::string appVersion;
+  static inline thread_local std::string appVersion;
   static int compareVersions(const std::string& a, const std::string& b) {
     size_t i = 0, j = 0;
     while (i < a.size() || j < b.size()) {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Cat VERSION 1.16.3.0 LANGUAGES C CXX RC)
+project(Cat VERSION 1.16.5.0 LANGUAGES C CXX RC)
 
 add_executable(Cat WIN32 src/main.cpp ../shared/photo-head.c resource.rc)
 target_compile_features(Cat PRIVATE cxx_std_17 c_std_11)
@@ -10,7 +10,7 @@ if(MSVC)
     target_link_options(Cat PRIVATE /MANIFEST:NO /OPT:REF /OPT:ICF)
 else()
     target_compile_options(Cat PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Oz;-fno-exceptions;-fno-rtti;-ffunction-sections;-fdata-sections>")
-    target_link_options(Cat PRIVATE -municode -static -Wl,--gc-sections -s)
+    target_link_options(Cat PRIVATE -municode -Wl,--subsystem,windows -static -Wl,--gc-sections -s)
 endif()
 target_link_libraries(Cat PRIVATE user32 gdi32 gdiplus shell32 advapi32 wtsapi32 ole32 oleaut32 comctl32 uuid winmm dwmapi imm32)
 

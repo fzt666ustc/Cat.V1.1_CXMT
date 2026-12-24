@@ -50,7 +50,7 @@ using std::max;
 #include "WindowSurface.hpp"
 #include "PawWall.hpp"
 #include "PawPanel.hpp"
-#include "WindowsStartup.hpp"
+#include "StartupTasks.hpp"
 #include "WindowsScreenshotAvoidance.hpp"
 #include "SharingPrivacy.hpp"
 #include <dwmapi.h>
@@ -257,7 +257,38 @@ struct RenderedPoseSnapshot {
 #include "../../shared/CatInteraction.h"
 enum class ToastKind { OpeningGreeting, ScheduledGreeting, HourlyReport, Interaction, PawReminder };
 
+// The audio provider can still be inside COM after the last window closes.
+// No background callback owns or reads the stack-allocated AppState.
+struct AudioMonitor {
+	std::atomic<bool> audioPollingEnabled{false};
+	std::atomic<uint32_t> audioGeneration{1};
+	std::atomic<uint64_t> audioObservation{0};
+	std::atomic<bool> audioThreadStop{false};
+	SRWLOCK audioThreadMu = SRWLOCK_INIT;
+	CONDITION_VARIABLE audioThreadCv = CONDITION_VARIABLE_INIT;
+	KeySoundPlayer keySound;
+};
+using AudioRef = std::shared_ptr<AudioMonitor>;
+
+// The shell may take time to accept a tray icon. Give it a private icon
+// copy and no pointer to the UI. A busy shell must not delay the pet either.
+struct TrayRequest {
+	NOTIFYICONDATAW icon{};
+	bool registered = false;
+	void run() {
+		DWORD process = 0;
+		GetWindowThreadProcessId(icon.hWnd, &process);
+		if (process == GetCurrentProcessId())
+			registered = Shell_NotifyIconW(NIM_ADD, &icon) || Shell_NotifyIconW(NIM_MODIFY, &icon);
+		if (icon.hIcon) DestroyIcon(icon.hIcon);
+	}
+};
+
 struct AppState {
+	bool preparing = false, cancelStartup = false;
+	boot::Job<TrayRequest> trayRequest;
+	boot::Job<boot::Login> login;
+	boot::Job<boot::Libraries> libraries;
 	paw::Book notes;
 	paw::health::Rotation healthPhrases;
 	paw::Panel notePanel;
@@ -305,7 +336,8 @@ struct AppState {
 	bool isVisible = true;
 	bool isTucked = false;
 	MeetingVisibility meetingVisibility;
-	KeySoundPlayer keySound;
+	AudioRef audio = std::make_shared<AudioMonitor>();
+	KeySoundPlayer& keySound = audio->keySound;
 	bool peekDragging = false;
 	bool peekPlaced = false;
 	bool peekPositionChosen = false;
@@ -419,12 +451,6 @@ struct AppState {
 
 	bool forceRedraw = true;
 	RenderedPoseSnapshot lastRenderedPose;
-	std::atomic<bool> audioPollingEnabled{false};
-	std::atomic<uint32_t> audioGeneration{1};
-	std::atomic<uint64_t> audioObservation{0};
-	std::atomic<bool> audioThreadStop{false};
-	SRWLOCK audioThreadMu = SRWLOCK_INIT;
-	CONDITION_VARIABLE audioThreadCv = CONDITION_VARIABLE_INIT;
 	HANDLE audioThread = nullptr;
 	bool sessionNotifyRegistered = false;
 
@@ -504,7 +530,7 @@ void skipCurrentHour(AppState& app) {
 }
 
 void showTrayBalloon(AppState& app, const wchar_t* title, const wchar_t* body) {
-	if (app.hiddenByShare) return;
+	if (app.hiddenByShare || app.trayRequest.pending()) return;
 	NOTIFYICONDATAW b = app.nid;
 	b.uFlags = NIF_INFO;
 	b.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
@@ -681,7 +707,15 @@ void fillTrayTipText(wchar_t* buffer, size_t capacity, bool english = false) {
 			 _TRUNCATE);
 }
 
+void collectTrayIcon(AppState& app, DWORD wait = 0) {
+	if (auto result = app.trayRequest.take(wait)) {
+		app.trayIconRegistered = result->registered;
+		if (app.preparing) boot::mark(result->registered ? "tray.ok" : "tray.failed");
+	}
+}
+
 void registerTrayIcon(AppState& app) {
+	if (app.trayRequest.pending()) return;
 	if (!app.trayIcon) app.trayIcon = createCatTrayIcon();
 	app.nid = {};
 	app.nid.cbSize = sizeof(app.nid);
@@ -691,11 +725,17 @@ void registerTrayIcon(AppState& app) {
 	app.nid.uCallbackMessage = WM_TRAYICON;
 	app.nid.hIcon = app.trayIcon;
 	fillTrayTipText(app.nid.szTip, sizeof(app.nid.szTip) / sizeof(app.nid.szTip[0]), app.settings.isEnglish);
-	app.trayIconRegistered = (Shell_NotifyIconW(NIM_ADD, &app.nid) != FALSE)
-		|| (Shell_NotifyIconW(NIM_MODIFY, &app.nid) != FALSE);
+	TrayRequest work{app.nid};
+	work.icon.hIcon = CopyIcon(app.trayIcon);
+	if (!app.trayRequest.start(work)) {
+		if (work.icon.hIcon) DestroyIcon(work.icon.hIcon);
+		return;
+	}
+	collectTrayIcon(app, app.preparing ? 60 : 0);
 }
 
 void updateTrayTip(AppState& app) {
+	if (app.trayRequest.pending()) return;
 	if (!app.nid.hWnd || !IsWindow(app.nid.hWnd)) return;
 	NOTIFYICONDATAW tipNid = app.nid;
 	tipNid.uFlags = NIF_TIP;
@@ -708,6 +748,7 @@ void updateTrayTip(AppState& app) {
 }
 
 void ensureTrayIcon(AppState& app) {
+	if (app.trayRequest.pending()) return;
 	if (!app.nid.hWnd || !IsWindow(app.nid.hWnd)) {
 		registerTrayIcon(app);
 		return;
@@ -1301,8 +1342,8 @@ enum MeetingFlag : unsigned {
 };
 
 unsigned currentMeetingFlags(const AppState& app) {
-	const uint64_t status = app.audioObservation.load();
-	return app.audioPollingEnabled.load() && (status >> 32) == app.audioGeneration.load()
+	const uint64_t status = app.audio->audioObservation.load();
+	return app.audio->audioPollingEnabled.load() && (status >> 32) == app.audio->audioGeneration.load()
 		? static_cast<unsigned>(status) : 0;
 }
 
@@ -1361,11 +1402,11 @@ void updateMeetingAudioPolling(AppState& app) {
 	const bool enabled = !app.screensAsleep && !app.sessionSuspended &&
 		(app.settings.autoHeadphonesOnMusic || app.settings.autoTuckInMeeting || app.settings.autoMuteInMeeting ||
 		 app.settings.interactionMode > 0 || app.settings.secretMoments || app.notes.prefs.enabled || app.desk.layout.count > 0);
-	AcquireSRWLockExclusive(&app.audioThreadMu);
-	const bool unchanged = app.audioPollingEnabled.exchange(enabled) == enabled;
-	if (!unchanged) app.audioGeneration.fetch_add(1);
-	ReleaseSRWLockExclusive(&app.audioThreadMu);
-	if (!unchanged) WakeAllConditionVariable(&app.audioThreadCv);
+	AcquireSRWLockExclusive(&app.audio->audioThreadMu);
+	const bool unchanged = app.audio->audioPollingEnabled.exchange(enabled) == enabled;
+	if (!unchanged) app.audio->audioGeneration.fetch_add(1);
+	ReleaseSRWLockExclusive(&app.audio->audioThreadMu);
+	if (!unchanged) WakeAllConditionVariable(&app.audio->audioThreadCv);
 }
 
 void updateMeetingPresentation(AppState& app, double now) {
@@ -1398,7 +1439,8 @@ void updateMeetingPresentation(AppState& app, double now) {
 }
 
 DWORD WINAPI pollMeetingAudioThread(LPVOID param) {
-	AppState& app = *static_cast<AppState*>(param);
+	std::unique_ptr<AudioRef> owner(static_cast<AudioRef*>(param));
+	AudioMonitor& app = **owner;
 	const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 	const bool comReady = SUCCEEDED(comResult) || comResult == RPC_E_CHANGED_MODE;
 	MeetingAudioTimeline timeline;
@@ -1640,6 +1682,9 @@ void importDroppedFiles(AppState& app, HDROP drop) {
 	for (const auto& f : files) {
 		if (hasExtensionIgnoreCase(f,L"catdesk")) {
 			importDesk(app,f);
+		} else if (app.libraries.pending()) {
+			showTrayBalloon(app, L"Cat", app.settings.isEnglish ? L"Skins are loading. Try importing again shortly." : L"皮肤正在加载，请稍后再导入。");
+			break;
 		} else if (KeyboardSkinLibrary::looksLikeKeyboardFile(f)) {
 			imported = importKeyboardSkinFile(app, f) || imported;
 		} else if (hasExtensionIgnoreCase(f, L"kurocat")) {
@@ -2887,6 +2932,7 @@ void selectPrivacy(AppState& app, KeyboardPrivacy mode) {
 }
 
 void refreshAutoStartStatus(AppState& app) {
+	if (app.login.pending()) return;
 	const auto live = windows_startup::queryStatus(windows_startup::currentExecutablePath());
 	if (!(app.settings.launchAtStartup != live.isEffectivelyEnabled() &&
 		 (app.startupStatus.status == windows_startup::Status::BlockedByPolicy ||
@@ -2898,11 +2944,14 @@ void refreshAutoStartStatus(AppState& app) {
 void syncAutoStartControls(const AppState& app) {
 	if (!app.settingsWnd || !IsWindow(app.settingsWnd)) return;
 	if (HWND chk = GetDlgItem(app.settingsWnd, ID_CHK_AUTOSTART)) {
+		EnableWindow(chk, !app.login.pending());
 		SendMessageW(chk, BM_SETCHECK, app.settings.launchAtStartup ? BST_CHECKED : BST_UNCHECKED, 0);
 		InvalidateRect(chk, nullptr, FALSE);
 	}
 	if (HWND note = GetDlgItem(app.settingsWnd, ID_AUTOSTART_NOTE)) {
-		const std::wstring desc = windows_startup::statusDescription(app.startupStatus, app.settings.isEnglish);
+		const std::wstring desc = app.login.pending()
+			? (app.settings.isEnglish ? L"Checking sign-in settings…" : L"正在检查登录启动设置…")
+			: windows_startup::statusDescription(app.startupStatus, app.settings.isEnglish);
 		SetWindowTextW(note, desc.c_str());
 		InvalidateRect(note, nullptr, TRUE);
 	}
@@ -3382,7 +3431,7 @@ void syncSoundSettings(HWND hwnd, const CatSettings& settings) {
 	sync(ID_PURR_MODE, ID_PURR_VOLUME, ID_PURR_VALUE, settings.purrMode, settings.purrVolume);
 }
 
-void rebuildCombosAndSync(AppState& app, bool skipLangCombo = false);
+void rebuildCombosAndSync(AppState& app, bool skipLangCombo = false, bool reloadKeyboard = true);
 
 void repopulateCombo(HWND combo, std::initializer_list<const wchar_t*> options, int sel) {
 	if (!combo) return;
@@ -3580,7 +3629,7 @@ void refreshSettingsLanguage(AppState& app, bool fromLangCombo = false) {
 	}
 }
 
-void rebuildCombosAndSync(AppState& app, bool skipLangCombo) {
+void rebuildCombosAndSync(AppState& app, bool skipLangCombo, bool reloadKeyboard) {
 	HWND hwnd = app.settingsWnd;
 	if (!hwnd) return;
 	app.settingsUpdating = true;
@@ -3638,7 +3687,7 @@ void rebuildCombosAndSync(AppState& app, bool skipLangCombo) {
 		SendMessageW(eyeCb, CB_SETCURSEL, (WPARAM)(int)app.settings.eyeTheme, 0);
 	}
 
-	app.kbLibrary.reload();
+	if (reloadKeyboard && !app.libraries.pending()) app.kbLibrary.reload();
 	HWND kbCb = GetDlgItem(hwnd, ID_KB_COMBO);
 	if (kbCb) {
 		SendMessageW(kbCb, CB_RESETCONTENT, 0, 0);
@@ -4577,6 +4626,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						app->nextFrameTime = 0.0;
 						break;
 					case ID_CHK_AUTOSTART: {
+						if (app->login.pending()) break;
 						const bool want = isChk(id);
 						const auto path = windows_startup::currentExecutablePath();
 						const windows_startup::RegistryBackend registry;
@@ -5111,7 +5161,9 @@ void showContextMenu(AppState& app, POINT screenPt, bool tray = false) {
 	}
 	AppendMenuW(coatMenu, MF_SEPARATOR, 0, nullptr);
 	AppendMenuW(coatMenu, MF_STRING, CMD_OPEN_WORKSHOP, tr(L"皮肤离线工厂", L"Offline Skin Workshop"));
-	AppendMenuW(coatMenu, MF_STRING, CMD_IMPORT_SKIN, tr(L"导入皮肤…", L"Import Skin…"));
+	if (app.libraries.pending())
+		AppendMenuW(coatMenu, MF_STRING | MF_GRAYED, CMD_IMPORT_SKIN, tr(L"正在加载皮肤…", L"Loading skins…"));
+	else AppendMenuW(coatMenu, MF_STRING, CMD_IMPORT_SKIN, tr(L"导入皮肤…", L"Import Skin…"));
 	AppendMenuW(menu, MF_POPUP, (UINT_PTR)coatMenu, tr(L"猫咪皮肤", L"Cat Skin"));
 
 	privacy = CreatePopupMenu();
@@ -5249,7 +5301,7 @@ void showContextMenu(AppState& app, POINT screenPt, bool tray = false) {
 			openOfflineSkinWorkshop(app);
 			break;
 		case CMD_IMPORT_SKIN:
-			chooseSkinFile(app);
+			if (!app.libraries.pending()) chooseSkinFile(app);
 			break;
 		case CMD_OPEN_SETTINGS:
 			showSettingsWindow(app);
@@ -5290,13 +5342,45 @@ bool physicsLooksSane(const CatPhysics& p) {
 	return true;
 }
 
-void setupPawNotes(AppState& a){
+int defaultOffwork(const AppState& a) {
+	for (const auto& d : activeSkin(a).decorations)
+		if (d.countdown == DeskCountdown::Offwork) return d.offworkMinutes;
+	return 1050;
+}
+
+void collectStartup(AppState& a, DWORD headStart = 0) {
+	collectTrayIcon(a);
+	if (auto login = a.login.take()) {
+		a.startupStatus = login->status;
+		settings_ui::syncAutoStartControls(a);
+	}
+	if (a.inContextMenu || a.desk.drag >= 0) return;
+	if (auto result = a.libraries.take(headStart)) {
+		a.skins = std::move(result->skins);
+		a.kbLibrary = std::move(result->keyboard);
+		if (a.notes.fresh && !a.notes.revision) a.notes.prefs.offwork = defaultOffwork(a);
+		a.forceRedraw = true;
+		a.nextFrameTime = 0;
+		if (a.settingsWnd && IsWindow(a.settingsWnd)) settings_ui::rebuildCombosAndSync(a, false, false);
+	}
+}
+
+struct LoadNotes {
+	int off;
+	paw::Book b{};
+	void run() {
+		boot::mark("notes.begin");
+		const auto hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+		b.workday=[](time_t t){auto c=paw::local(t);return catdesk::noteWorkday({c.tm_year+1900,c.tm_mon+1,c.tm_mday});};
+		b.load(L"",off);
+		if (SUCCEEDED(hr)) CoUninitialize();
+		boot::mark(b.readOnly ? "notes.read_only" : "notes.end");
+	}
+};
+
+void setupPawNotes(AppState& a, paw::Book&& loaded){
+	a.notes = std::move(loaded);
 	auto& b=a.notes;
-	b.workday=[](time_t t){auto c=paw::local(t);return catdesk::noteWorkday({c.tm_year+1900,c.tm_mon+1,c.tm_mday});};
-	int off=1050;
-	for(auto& d:activeSkin(a).decorations)
-		if(d.countdown==DeskCountdown::Offwork){off=d.offworkMinutes;break;}
-	b.load(L"",off);
 	a.wall.bind(a.hwnd,b);
 	a.healthPhrases.load(settings_ui::greetingRegistryPath);
 	a.wall.careDelivered=[&a](int kind){a.healthPhrases.delivered(kind);};
@@ -5787,8 +5871,62 @@ bool beginDeskDrag(AppState& app,LPARAM pos){
 	return true;
 }
 
+// Until the private note book (including quiet mode) is ready, keep the
+// pet hidden. Pump only version, wake and exit on the two Cat windows.
+LRESULT preparingMessage(AppState& app, HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+	if (msg == windows_release::kMsgQueryCxmtVersion) return windows_release::kCxmtReleaseCode;
+	if (msg == WM_WAKE_EXISTING) return app.cancelStartup ? 0 : 1;
+	if (msg == WM_REQUEST_QUIT || msg == WM_CLOSE) {
+		app.cancelStartup = true;
+		EndMenu();
+		return 1;
+	}
+	if (msg == WM_TRAYICON && (l == WM_RBUTTONUP || l == WM_CONTEXTMENU || l == WM_LBUTTONUP)) {
+		auto menu = CreatePopupMenu();
+		if (!menu) return 0;
+		AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, app.settings.isEnglish ? L"Starting Cat…" : L"正在启动 Cat…");
+		AppendMenuW(menu, MF_STRING, CMD_QUIT, app.settings.isEnglish ? L"Quit Cat" : L"退出 Cat");
+		POINT point{};
+		GetCursorPos(&point);
+		if (hwnd == app.menuOwnerHwnd) ShowWindow(hwnd, SW_SHOWNA);
+		SetForegroundWindow(hwnd);
+		if (TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, hwnd, nullptr) == CMD_QUIT)
+			app.cancelStartup = true;
+		DestroyMenu(menu);
+		if (hwnd == app.menuOwnerHwnd) ShowWindow(hwnd, SW_HIDE);
+		PostMessageW(hwnd, WM_NULL, 0, 0);
+		return 0;
+	}
+	return DefWindowProcW(hwnd, msg, w, l);
+}
+
+bool prepareNotes(AppState& app) {
+	boot::Job<LoadNotes> job;
+	if (app.cancelStartup || !job.start({defaultOffwork(app)})) return false;
+	boot::mark("tray.begin");
+	registerTrayIcon(app);
+	const auto end = GetTickCount64() + 8000;
+	while (!app.cancelStartup && GetTickCount64() < end) {
+		collectTrayIcon(app);
+		if (auto notes = job.take()) {
+			setupPawNotes(app, std::move(notes->b));
+			return true;
+		}
+		MSG msg{};
+		for (int count = 0; count < 32 && !app.cancelStartup && PeekMessageW(&msg,nullptr,0,0,PM_REMOVE); ++count) {
+			if (msg.message == WM_QUIT) app.cancelStartup = true;
+			else DispatchMessageW(&msg);
+		}
+		if (!app.cancelStartup) MsgWaitForMultipleObjectsEx(0,nullptr,20,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+	}
+	boot::mark(app.cancelStartup ? "startup.cancel" : "notes.timeout", app.cancelStartup ? 0 : ERROR_TIMEOUT);
+	return false;
+}
+
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 	AppState* app = g_app;
+	if (app && app->preparing && (hwnd == app->hwnd || hwnd == app->menuOwnerHwnd))
+		return preparingMessage(*app, hwnd, msg, wParam, lParam);
 	if(app && hwnd==app->hwnd) {
 		if(msg==WM_WINDOWPOSCHANGED && lParam)app->wall.ownerPosition(*reinterpret_cast<const WINDOWPOS*>(lParam));
 		if(msg==WM_NCHITTEST && !app->isDragging && app->desk.drag<0 &&
@@ -6429,7 +6567,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 						UnhookWinEvent(app->foregroundHook);
 						app->foregroundHook = nullptr;
 					}
-					Shell_NotifyIconW(NIM_DELETE, &app->nid);
+					collectTrayIcon(*app);
+					if (!app->trayRequest.pending()) Shell_NotifyIconW(NIM_DELETE, &app->nid);
 					app->nid.hWnd = nullptr;
 					if (app->trayIcon) { DestroyIcon(app->trayIcon); app->trayIcon = nullptr; }
 					if (app->menuOwnerHwnd) {
@@ -6482,6 +6621,8 @@ bool isCursorOverCatForWheelZoom(const AppState& app, UINT mods) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
+	boot::begin();
+	boot::mark("entry");
 	{ // skins carrying a newer minAppVersion are refused with an upgrade hint
 		std::wstring v = APP_VERSION;
 		SkinSpec::appVersion.assign(v.begin(), v.end());
@@ -6489,7 +6630,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	enableBestDpiAwareness();
 
 	const auto launch = parseLaunchArguments();
-	if (!launch.valid) return launch.failureCode;
+	if (!launch.valid) { boot::mark("arguments.failed", launch.failureCode); return launch.failureCode; }
 	if (launch.isLauncher) return startCatForSkill();
 	const bool autoStarted = launch.arguments == windows_startup::kAutoStartFlag;
 	const auto exePath = windows_startup::currentExecutablePath();
@@ -6498,6 +6639,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	const std::wstring ownerClass = std::wstring(TRAY_OWNER_CLASS) + std::to_wstring(launch.hostPid);
 	const std::wstring sharedOwnerClass = std::wstring(TRAY_OWNER_CLASS) + L"0";
 
+	ULONGLONG handoffDeadline = 0;
 	const auto findRunningCatWindow = [&]() -> HWND {
 		const wchar_t* targets[] = { OVERLAY_CLASS, ownerClass.c_str(), sharedOwnerClass.c_str() };
 		for (int attempt = 0; attempt < 20; ++attempt) {
@@ -6509,31 +6651,24 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 		return nullptr;
 	};
 
+	// Owner and overlay normally share a thread. A single budget bounds all
+	// probes even when a window exists but the UI is no longer pumping.
+	const auto request = [&](HWND target, UINT message, DWORD_PTR& result) {
+		const auto now = GetTickCount64();
+		if (!target || now >= handoffDeadline) return false;
+		const auto wait = static_cast<DWORD>(std::min<ULONGLONG>(250, handoffDeadline - now));
+		SetLastError(ERROR_SUCCESS);
+		return SendMessageTimeoutW(target, message, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, wait, &result) != 0;
+	};
 	const auto wakeRunningInstance = [&]() -> bool {
-		const wchar_t* targets[] = { ownerClass.c_str(), sharedOwnerClass.c_str(), OVERLAY_CLASS };
-		for (int attempt = 0; attempt < 30; ++attempt) {
-			for (const wchar_t* cls : targets) {
-				if (HWND target = FindWindowW(cls, nullptr)) {
-					DWORD_PTR response = 0;
-					if (SendMessageTimeoutW(target, WM_WAKE_EXISTING, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK,
-											250, &response) != 0 && response == 1) {
-						return true;
-					}
-				}
+		while (GetTickCount64() < handoffDeadline) {
+			DWORD_PTR response = 0;
+			for (const auto cls : {ownerClass.c_str(), sharedOwnerClass.c_str(), OVERLAY_CLASS}) {
+				if (request(FindWindowW(cls, nullptr), WM_WAKE_EXISTING, response) && response == 1) return true;
 			}
 			Sleep(50);
 		}
 		return false;
-	};
-
-	const auto queryRunningVersion = [&](HWND target) -> uint32_t {
-		if (!target || !IsWindow(target)) return 0;
-		DWORD_PTR ver = 0;
-		if (SendMessageTimeoutW(target, windows_release::kMsgQueryCxmtVersion, 0, 0,
-								SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, &ver) != 0) {
-			return static_cast<uint32_t>(ver);
-		}
-		return 0;
 	};
 
 	const auto readRegistryEnglish = []() -> bool {
@@ -6544,13 +6679,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
 	const auto handleExistingInstance = [&]() -> int {
 		if (autoStarted) return 1;
+		boot::mark("handoff.begin");
+		handoffDeadline = GetTickCount64() + 2500;
 		HWND runningWnd = findRunningCatWindow();
-		if (!runningWnd) {
+		DWORD_PTR runningVer = 0;
+		// A genuine pre-1.9 window returns zero successfully. A timeout
+		// provides no version and must never offer to close that process.
+		if (!request(runningWnd, windows_release::kMsgQueryCxmtVersion, runningVer)) {
+			boot::mark(runningWnd ? "handoff.no_reply" : "handoff.no_window", runningWnd ? GetLastError() : 0);
 			return wakeRunningInstance() ? 1 : -1;
 		}
-		const uint32_t runningVer = queryRunningVersion(runningWnd);
 		const auto decision = windows_release::decideExistingInstanceAction(
-			runningVer, windows_release::kCxmtReleaseCode, autoStarted);
+			static_cast<uint32_t>(runningVer), windows_release::kCxmtReleaseCode, autoStarted);
 		if (decision == windows_release::ExistingInstanceAction::ReuseExisting) {
 			return wakeRunningInstance() ? 1 : -1;
 		}
@@ -6564,6 +6704,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 			MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
 		signalStartupEvent(launch.startupNotifyPid, L".Answered");
 		if (choice != IDYES) {
+			handoffDeadline = GetTickCount64() + 2500;
 			return wakeRunningInstance() ? 1 : -1;
 		}
 
@@ -6580,7 +6721,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 			exited = (WaitForSingleObject(oldProc, 5000) == WAIT_OBJECT_0);
 			CloseHandle(oldProc);
 		}
-		for (int waitStep = 0; waitStep < 40; ++waitStep) {
+		for (int waitStep = 0; !oldProc && waitStep < 40; ++waitStep) {
 			if (!FindWindowW(OVERLAY_CLASS, nullptr) && !FindWindowW(sharedOwnerClass.c_str(), nullptr)) {
 				exited = true;
 				break;
@@ -6598,9 +6739,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 		return 0;
 	};
 
+	boot::mark("instance.begin");
 	HANDLE hSessionMutex = CreateMutexW(nullptr, FALSE, L"Local\\Cat.V1_CXMT.DesktopInstance");
 	const DWORD sessionMutexStatus = GetLastError();
 	if (!hSessionMutex) {
+		boot::mark("instance.failed", GetLastError());
 		if (launch.hostProcess) CloseHandle(launch.hostProcess);
 		return 3;
 	}
@@ -6610,6 +6753,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 			CloseHandle(hSessionMutex);
 			if (launch.hostProcess) CloseHandle(launch.hostProcess);
 			if (outcome == 1) signalStartupEvent(launch.startupNotifyPid);
+			boot::mark(outcome == 1 ? "handoff.ok" : "handoff.failed", outcome == 1 ? 0 : 3);
 			return outcome == 1 ? 0 : 3;
 		}
 	}
@@ -6617,6 +6761,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	HANDLE hMutex = CreateMutexW(nullptr, FALSE, (L"Local\\SangouCIMI-" + std::to_wstring(launch.hostPid)).c_str());
 	const DWORD mutexStatus = GetLastError();
 	if (!hMutex) {
+		boot::mark("host_mutex.failed", GetLastError());
 		CloseHandle(hSessionMutex);
 		if (launch.hostProcess) CloseHandle(launch.hostProcess);
 		return 3;
@@ -6628,10 +6773,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 			CloseHandle(hSessionMutex);
 			if (launch.hostProcess) CloseHandle(launch.hostProcess);
 			if (outcome == 1) signalStartupEvent(launch.startupNotifyPid);
+			boot::mark(outcome == 1 ? "handoff.ok" : "handoff.failed", outcome == 1 ? 0 : 3);
 			return outcome == 1 ? 0 : 3;
 		}
 	}
 
+	boot::mark("settings.begin");
 	AppState app;
 	app.hostProcess = launch.hostProcess;
 	app.launchArguments = autoStarted ? L"--preview" : launch.arguments;
@@ -6643,16 +6790,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	const LONG startupPreferenceRead = startupRegistry.readPreference(startupPreference);
 	if (startupPreferenceRead == ERROR_SUCCESS) app.settings.launchAtStartup = startupPreference != 0;
 	if (startupPreferenceRead == ERROR_SUCCESS || startupPreferenceRead == ERROR_FILE_NOT_FOUND) {
-		app.startupStatus = autoStarted ? windows_startup::queryStatus(exePath, startupRegistry)
-			: windows_startup::applyPreference(app.settings.launchAtStartup, exePath, startupRegistry);
+		if (!app.login.start({exePath, autoStarted, app.settings.launchAtStartup}))
+			app.startupStatus = {windows_startup::Status::Failed, GetLastError(), false};
 	} else {
 		app.startupStatus = {windows_startup::Status::Failed, static_cast<DWORD>(startupPreferenceRead), false};
 	}
 	kuro_i18n::currentLanguage() = app.settings.isEnglish ? kuro_i18n::LANG_EN : kuro_i18n::LANG_ZH;
+	boot::mark("settings.end", startupPreferenceRead == ERROR_FILE_NOT_FOUND ? 0 : startupPreferenceRead);
 	app.keySound.configure(app.settings.keySoundProfile, app.settings.keySoundVolume);
 	app.keySound.configurePurr(app.settings.purrMode, app.settings.purrVolume);
 	if (app.settings.petName != CatSettings::defaultPetName) {
+		boot::mark("skill.begin");
 		cimi::syncInstalledSkillName(app.settings.petName, CatSettings::defaultPetName);
+		boot::mark("skill.end");
 	}
 	app.settings.enableDragAnimation = true;
 	app.settings.enableAnger = true;
@@ -6662,8 +6812,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	KeyboardLayout::levelKeyboard() = app.settings.levelKeyboard;
 	CatSettings::loadStatsFromRegistry(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
 	app.lastSavedPetSessions = app.physics.totalPetSessions;
-	app.skins.reload();
-	app.kbLibrary.reload();
+	app.libraries.start({SkinLibrary::customDir(), SkinSpec::appVersion, kuro_i18n::currentLanguage()});
+	boot::mark("graphics.begin");
 	app.settings.obsCaptureMode = 0;
 	app.settings.obsHideDesktop = false;
 	app.settings.runAsAdmin = false;
@@ -6674,7 +6824,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
 	Gdiplus::GdiplusStartupInput gdipInput;
 	ULONG_PTR gdipToken = 0;
-	Gdiplus::GdiplusStartup(&gdipToken, &gdipInput, nullptr);
+	const auto graphics = Gdiplus::GdiplusStartup(&gdipToken, &gdipInput, nullptr);
+	boot::mark("graphics.end", graphics);
+	if (graphics != Gdiplus::Ok) {
+		if (SUCCEEDED(comHr)) CoUninitialize();
+		if (app.hostProcess) CloseHandle(app.hostProcess);
+		CloseHandle(hMutex);
+		CloseHandle(hSessionMutex);
+		return 1;
+	}
 
 	app.input.onKeyDown = [&](PhysicalKey k) {
 		std::string today = CatSettings::todayDateString();
@@ -6749,6 +6907,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	trayWc.lpszClassName = ownerClass.c_str();
 	RegisterClassExW(&trayWc);
 
+	app.preparing = true;
+	boot::mark("window.begin");
 	app.menuOwnerHwnd = CreateWindowExW(
 		WS_EX_TOOLWINDOW | WS_EX_LAYERED,
 		trayWc.lpszClassName,
@@ -6782,6 +6942,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 		nullptr, nullptr, hInst, nullptr
 	);
 	if (!app.hwnd) {
+		app.preparing = false;
+		boot::mark("window.failed", GetLastError());
 		if (app.menuOwnerHwnd) DestroyWindow(app.menuOwnerHwnd);
 		Gdiplus::GdiplusShutdown(gdipToken);
 		if (app.hostProcess) CloseHandle(app.hostProcess);
@@ -6793,17 +6955,36 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
 	applyWindowScaleAndPosition(app, false);
 	applyScreenshotCaptureExclusion(app);
-	setupPawNotes(app);
+	boot::mark("window.ok");
+	// Preserve the usual first frame on fast local disks. On a redirected
+	// or slow profile, keep the saved skin IDs and use built-ins temporarily.
+	collectStartup(app, 120);
+	const bool prepared = prepareNotes(app);
+	app.preparing = false;
+	if (!prepared) {
+		quitApp(app);
+		g_app = nullptr;
+		Gdiplus::GdiplusShutdown(gdipToken);
+		if (SUCCEEDED(comHr)) CoUninitialize();
+		if (app.hostProcess) CloseHandle(app.hostProcess);
+		CloseHandle(hMutex);
+		CloseHandle(hSessionMutex);
+		return app.cancelStartup ? 0 : 1;
+	}
+	if (app.trayRequest.pending()) boot::mark("tray.pending");
 	DragAcceptFiles(app.hwnd, TRUE);   // import local .kurocat or .catdesk files
-	app.input.registerRawInput(app.hwnd);
-	registerTrayIcon(app);
+	boot::mark("input.begin");
+	boot::mark(app.input.registerRawInput(app.hwnd) ? "input.ok" : "input.failed");
 	configureSharing(app, true);
+	boot::mark(app.awaitShareCheck ? "share.pending" : "share.checked");
 	if(app.notes.readOnly&&app.notes.prefs.enabled)
 		showTrayBalloon(app,app.settings.isEnglish?L"Paw Notes":L"猫爪便签",
 				app.settings.isEnglish?L"Notes could not be loaded. Check your local Notes folder. No files were replaced.":
 				L"便签暂时无法读取，请检查本机便签目录。原有文件已保留。");
 
+	boot::mark("session.begin");
 	app.sessionNotifyRegistered = WTSRegisterSessionNotification(app.hwnd, NOTIFY_FOR_THIS_SESSION) != FALSE;
+	boot::mark("session.end", app.sessionNotifyRegistered ? 0 : GetLastError());
 	app.foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
 										onForegroundChanged, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
@@ -6820,6 +7001,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 				: L"升级检测到截图避让快捷键与隐藏桌宠冲突，已先保留隐藏桌宠键，请在「设置 → 系统」重选截图避让键。");
 	}
 
+	boot::mark("first_frame.begin");
 	app.lastTickTime = nowSeconds();
 	// A sign-in launch can go straight to idle without a single mouse packet.
 	// Seed the same sleep clock used after resume so the dream window is reachable.
@@ -6839,12 +7021,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	bool renderTimerReady = SetTimer(app.hwnd, TIMER_RENDER, 16, nullptr) != 0;
 
 	updateMeetingAudioPolling(app);
-	app.audioThread = CreateThread(nullptr, 0, pollMeetingAudioThread, &app, 0, nullptr);
+	auto audioOwner = new AudioRef(app.audio);
+	app.audioThread = CreateThread(nullptr, 0, pollMeetingAudioThread, audioOwner, 0, nullptr);
+	if (!app.audioThread) delete audioOwner;
 
 	MSG msg = {};
 	int exitCode = 0;
 	bool running = true;
+	boot::mark(app.shielded() ? "loop.hidden" : app.ulwFailures ? "loop.render_failed" :
+		IsWindowVisible(app.hwnd) ? "loop.visible" : "loop.no_window");
 	while (running) {
+		collectStartup(app);
 		double now = nowSeconds();
 		// In the outer pump the next frame is our clock. The 16 ms timer
 		// keeps menus, native dialogs and window drags animating while
@@ -6896,12 +7083,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 		housekeeping(app);
 	}
 
-	AcquireSRWLockExclusive(&app.audioThreadMu);
-	app.audioThreadStop.store(true);
-	ReleaseSRWLockExclusive(&app.audioThreadMu);
-	WakeAllConditionVariable(&app.audioThreadCv);
+	AcquireSRWLockExclusive(&app.audio->audioThreadMu);
+	app.audio->audioThreadStop.store(true);
+	ReleaseSRWLockExclusive(&app.audio->audioThreadMu);
+	WakeAllConditionVariable(&app.audio->audioThreadCv);
 	if (app.audioThread) {
-		WaitForSingleObject(app.audioThread, INFINITE);
+		WaitForSingleObject(app.audioThread, 500);
 		CloseHandle(app.audioThread);
 		app.audioThread = nullptr;
 	}

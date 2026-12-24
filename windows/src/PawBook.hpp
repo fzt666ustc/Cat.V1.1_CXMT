@@ -752,7 +752,7 @@ class Book : public detail::State {
 
 public:
 		bool (*workday)(time_t)=nullptr;
-		bool readOnly=false,recovered=false;
+		bool readOnly=false,recovered=false,fresh=false;
 		uint64_t revision=0;
 		Id lastId=0;
 
@@ -780,7 +780,7 @@ public:
 						parsed=State{};
 						auto fallback=detail::read(file+L".bak",bytes,parsed);
 						if (result==detail::Read::missing && fallback==detail::Read::missing) {
-								day=dayKey(now); plan(now); return true;
+								fresh=true; day=dayKey(now); plan(now); return true;
 						}
 						if (fallback!=detail::Read::good) {readOnly=true;return fail();}
 						recovered=true;

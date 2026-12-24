@@ -2233,7 +2233,7 @@
 		body.decorations=unique.slice(0,8);
 		return true;
 	}
-	// Only the eight built-in painted templates require ink in every supplied
+	// Only the built-in painted templates require ink in every supplied
 	// layer. A browser can drop the contents of long-lived offscreen canvases.
 	function encodePreset(papers) {
 		try {
@@ -2256,7 +2256,7 @@
 
 		const kittens=document.getElementById('kitten-template-grid');
 		kittens.replaceChildren(...window.KuroKittenPresets.build().map(
-			({spec,tag,papers,redraw})=>createTemplateCard(spec,tag,papers,redraw)));
+			({spec,tag,papers,redraw,id})=>createTemplateCard(spec,tag,papers,redraw,id)));
 		const templates=window.KuroOfflineTemplates||{};
 		for (const tpl of Spec.OFFICIAL_TEMPLATES) {
 			const specObj=templates[tpl.file]||tpl.fallback;
@@ -2271,10 +2271,11 @@
 		if (demo) presetGrid.appendChild(createTemplateCard(demo,'官方曲线示例'));
 	}
 
-	function createTemplateCard(specObj,tag,papers,redraw) {
+	function createTemplateCard(specObj,tag,papers,redraw,id) {
 		const btn=document.createElement('button');
 		btn.type='button';
 		btn.className='tpl-card';
+		if (id) btn.dataset.presetId=id;
 
 		const thumbWrap=document.createElement('div');
 		thumbWrap.className='tpl-thumb';

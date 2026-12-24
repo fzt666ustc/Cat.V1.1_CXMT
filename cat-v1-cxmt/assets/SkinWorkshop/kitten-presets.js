@@ -1,4 +1,4 @@
-/* Eight editable portrait coats for the offline workshop (4 new flagship + 4 classic). MIT.
+/* Editable portrait coats for the offline workshop. MIT.
  * Coordinates are the usual KuroSpec part spaces. Only the paper layers are
  * painted here. The desktop rig owns the silhouette, blinks, gaze and poses.
  */
@@ -792,19 +792,20 @@
 				whiskers:'#D4CBDDB3',outline:'#12112594',crease:'#87859798',tail:'#3A374B'}}
 	];
 
+	const series=global.KuroPortraitSeries({both,fur,plushEar,pawClefts,eye,eyeSpectacles,muzzle});
 	function build(d) {
 		const papers={
 			head:brush('head',d.face),
-			body:brush('body',b=>coat(b,d.id)),
-			tail:brush('tail',b=>tail(b,d.id))
+			body:brush('body',d.body||(b=>coat(b,d.id))),
+			tail:brush('tail',d.tail||(b=>tail(b,d.id)))
 		};
 		if (d.flagship) {
-			papers.hindLeg=brush('hindLeg',b=>limb(b,d.id,1));
+			papers.hindLeg=brush('hindLeg',b=>d.arm?d.arm(b,0):limb(b,d.id,1));
 			both(side=>{
 				const prefix=side<0?'left':'right';
-				papers[prefix+'Iris']=brush(prefix+'Iris',b=>jewelEye(b,d.jewel,side));
-				papers[prefix+'Ear']=brush(prefix+'Ear',b=>plushEar(b,side<0?d.earLeft:d.earRight));
-				papers[prefix+'Arm']=brush(prefix+'Arm',b=>limb(b,d.id,side));
+				papers[prefix+'Iris']=brush(prefix+'Iris',b=>d.iris?d.iris(b,side):jewelEye(b,d.jewel,side));
+				papers[prefix+'Ear']=brush(prefix+'Ear',b=>d.ear?d.ear(b,side):plushEar(b,side<0?d.earLeft:d.earRight));
+				papers[prefix+'Arm']=brush(prefix+'Arm',b=>d.arm?d.arm(b,side):limb(b,d.id,side));
 			});
 		} else {
 			both(side=>{
@@ -821,7 +822,10 @@
 			palette:basePalette,
 			partTextureOptions:{hideDefaultPupil:false,hideDefaultNose:false,hideDefaultMouth:false},
 			regions:[],marks:[]};
-		return {spec,tag:d.tag,papers,redraw:()=>build(d).papers};
+		return {id:d.id,spec,tag:d.tag,papers,redraw:()=>build(d).papers};
 	}
-	global.KuroKittenPresets={build:()=>designs.map(build)};
+	global.KuroKittenPresets={build() {
+		const original=designs.map(build);
+		return [...series.map(build),...original];
+	}};
 })(window);

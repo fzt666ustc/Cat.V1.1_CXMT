@@ -7,7 +7,7 @@ enum : int { LANG_ZH = 0, LANG_EN = 1, LANG_RU = 2, LANG_COUNT = 3 };
 inline int clampLanguage(int lang) { return (lang >= 0 && lang < LANG_COUNT) ? lang : LANG_ZH; }
 
 inline int& currentLanguage() {
-  static int lang = LANG_ZH;
+  static thread_local int lang = LANG_ZH;
   return lang;
 }
 
