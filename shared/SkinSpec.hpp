@@ -187,7 +187,12 @@ struct SkinSpec {
   static constexpr size_t MaxFileBytes = 2 * 1024 * 1024;
   static constexpr int FormatVersion = 2;
   static constexpr size_t MaxMarks = 1024; // 256 up to 1.5.2
-  static inline thread_local std::string appVersion;
+  // Construct lazily per thread, including the background library loader.
+  // A function-local TLS object also links on MinGW Clang with ThinLTO.
+  static std::string& appVersion() {
+    static thread_local std::string value;
+    return value;
+  }
   static int compareVersions(const std::string& a, const std::string& b) {
     size_t i = 0, j = 0;
     while (i < a.size() || j < b.size()) {
@@ -535,8 +540,8 @@ inline bool SkinSpec::parse(const std::string& bytes, SkinSpec& out, std::string
   if (ver->n < 1) { error = kuro_i18n::tr("formatVersion 无效", "formatVersion is invalid", "Недопустимое значение formatVersion"); return false; }
   if (const Value* minApp = root.get("minAppVersion")) {
     if (minApp->type != Value::JString || !isVersionString(minApp->s)) { error = kuro_i18n::tr("minAppVersion 必须是形如 \"1.5.3\" 的版本号", "minAppVersion must be a version number like \"1.5.3\"", "minAppVersion должно быть номером версии вида \"1.5.3\""); return false; }
-    if (!appVersion.empty() && compareVersions(minApp->s, appVersion) > 0) {
-      error = kuro_i18n::tr("这个皮肤需要 KuroCat ", "This skin needs KuroCat ", "Для этого скина нужен KuroCat ") + minApp->s + kuro_i18n::tr(" 或更新版本（当前 ", " or newer (you have ", " или новее (у вас ") + appVersion + kuro_i18n::tr("），请先升级 KuroCat", "). Please update KuroCat first", "). Сначала обновите KuroCat");
+    if (!appVersion().empty() && compareVersions(minApp->s, appVersion()) > 0) {
+      error = kuro_i18n::tr("这个皮肤需要 KuroCat ", "This skin needs KuroCat ", "Для этого скина нужен KuroCat ") + minApp->s + kuro_i18n::tr(" 或更新版本（当前 ", " or newer (you have ", " или новее (у вас ") + appVersion() + kuro_i18n::tr("），请先升级 KuroCat", "). Please update KuroCat first", "). Сначала обновите KuroCat");
       return false;
     }
   }

@@ -44,7 +44,6 @@ using std::max;
 #include "CimiWakeName.hpp"
 #include "MeetingVisibility.hpp"
 #include "MeetingAudio.hpp"
-#include "KeySoundPlayer.hpp"
 #include "SettingsAppearance.hpp"
 #include "CatPopupMenu.hpp"
 #include "WindowSurface.hpp"
@@ -57,6 +56,12 @@ using std::max;
 #include "WindowsShortcutLogic.hpp"
 #include "WindowsReleaseHandoff.hpp"
 #include <limits>
+#include "DogStore.hpp"
+#include "DogArt.hpp"
+#include "DogPreview.hpp"
+#include "DogFetch.hpp"
+#include "DogDelivery.hpp"
+#include "UserCountdown.hpp"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -81,6 +86,7 @@ constexpr const wchar_t* TRAY_OWNER_CLASS = L"SangouCIMITrayOwner-";
 constexpr const wchar_t* OVERLAY_CLASS = L"SangouCIMIOverlayWindowClass";
 constexpr double FRAME_INTERVAL = 1.0 / 60.0;
 constexpr UINT WM_TRAYICON = WM_APP + 1;
+constexpr UINT WM_PLAYBACK_CHANGED = WM_APP + 30;
 constexpr UINT WM_WAKE_EXISTING = WM_APP + 2;
 constexpr UINT WM_REQUEST_QUIT = WM_APP + 5;
 constexpr UINT_PTR TIMER_RENDER = 1;
@@ -160,19 +166,31 @@ enum MenuCmd : UINT {
 struct BuiltInCoatOption {
 	const wchar_t* chineseName;
 	const wchar_t* englishName;
-	EyeColorTheme menuIris;
-	EyeColorTheme settingsIris;
+	EyeColorTheme iris;
 };
 
 constexpr BuiltInCoatOption builtInCoatOptions[] = {
-	{L"经典小黑猫 (原版)", L"Classic Black Cat", EyeColorTheme::NeonChartreuse, EyeColorTheme::NeonChartreuse},
-	{L"挖煤暹罗猫", L"Siamese Cat", EyeColorTheme::SiameseBlue, EyeColorTheme::SiameseBlue},
-	{L"美短（银虎斑加白）", L"Silver Tabby Shorthair", EyeColorTheme::ReferenceHazel, EyeColorTheme::SoftAmber},
-	{L"橘白猫", L"Orange & White Cat", EyeColorTheme::WarmAmber, EyeColorTheme::ReferenceHazel},
+	{L"经典小黑猫 (原版)", L"Classic Black Cat", EyeColorTheme::NeonChartreuse},
+	{L"挖煤暹罗猫", L"Siamese Cat", EyeColorTheme::SiameseBlue},
+	{L"美短（银虎斑加白）", L"Silver Tabby Shorthair", EyeColorTheme::ReferenceHazel},
+	{L"橘白猫", L"Orange & White Cat", EyeColorTheme::WarmAmber},
 };
 constexpr int builtInCoatCount = static_cast<int>(ARRAYSIZE(builtInCoatOptions));
 static_assert(builtInCoatCount == CMD_COAT_ORANGE_WHITE - CMD_COAT_BLACK + 1);
 static_assert(builtInCoatCount == static_cast<int>(CatCoatTheme::OrangeWhite) + 1);
+
+const wchar_t* eyeName(EyeColorTheme choice,bool english){
+	static constexpr const wchar_t* names[][2]={
+		{L"\u8367\u5149\u9EC4\u7EFF",L"Neon Chartreuse"},
+		{L"\u66B9\u7F57\u5B9D\u77F3\u84DD",L"Siamese Ice Blue"},
+		{L"\u7425\u73C0\u91D1\u77B3",L"Warm Amber"},
+		{L"\u51B0\u6676\u6D45\u84DD",L"Ice Cyan"},
+		{L"\u67D4\u548C\u7425\u73C0",L"Soft Amber"},
+		{L"\u6DE1\u91D1\u9752\u7EFF",L"Golden Hazel"},
+		{L"\u6A44\u6984\u91D1",L"Olive Gold"},
+	};
+	return names[std::clamp(int(choice),0,6)][english];
+}
 
 void selectBuiltInCoat(CatSettings& settings, int index, EyeColorTheme iris) {
 	settings.overrideSkinIris = false;
@@ -264,9 +282,9 @@ struct AudioMonitor {
 	std::atomic<uint32_t> audioGeneration{1};
 	std::atomic<uint64_t> audioObservation{0};
 	std::atomic<bool> audioThreadStop{false};
+	std::atomic<HWND> target{nullptr};
 	SRWLOCK audioThreadMu = SRWLOCK_INIT;
 	CONDITION_VARIABLE audioThreadCv = CONDITION_VARIABLE_INIT;
-	KeySoundPlayer keySound;
 };
 using AudioRef = std::shared_ptr<AudioMonitor>;
 
@@ -279,32 +297,70 @@ struct TrayRequest {
 		DWORD process = 0;
 		GetWindowThreadProcessId(icon.hWnd, &process);
 		if (process == GetCurrentProcessId())
-			registered = Shell_NotifyIconW(NIM_ADD, &icon) || Shell_NotifyIconW(NIM_MODIFY, &icon);
+			registered = (icon.uFlags!=NIF_TIP&&Shell_NotifyIconW(NIM_ADD, &icon)) || Shell_NotifyIconW(NIM_MODIFY, &icon);
 		if (icon.hIcon) DestroyIcon(icon.hIcon);
 	}
 };
 
+struct Outfit {
+	bool dog=false;
+	int breed=0, keyboard=0;
+	std::string skin, keys;
+	// -1 leaves the previous component untouched. A custom file is held
+	// by library ID so an intervening import cannot change its target.
+	int catCoat=-1,catKeyboard=-1;
+	EyeColorTheme iris{};
+	std::string catSkinId,catKeyId;
+	bool setIris=false;
+};
+
+enum class WorkspaceIssue { None, Retry, Locked };
 struct AppState {
+	dogstore::Library dogs;
+	dogstore::Delivery studio;
+	catdesk::UserCountdown countdown;
+	dogart::Renderer art;
+	dogfetch::Game fetch;
+	Outfit queuedOutfit;
+	dogstore::Entry queuedWork;
+	WorkspaceIssue storageWarned=WorkspaceIssue::None;
+	bool waiting=false, dogOutfitError=false, dogsLoaded=false;
+	bool dogLeft=false, pendingPetDrag=false;
+	int dogHeight=-1;
+	double interactUntil=0, idleBegin=0, idleDue=0;
+	std::time_t nextDogMotion=0;
+	int dogMove=1;
+	bool dogRetry=false;
+	bool passing() const { return settings.fullClickThrough && nowSeconds()>=interactUntil; }
 	bool preparing = false, cancelStartup = false;
 	boot::Job<TrayRequest> trayRequest;
 	boot::Job<boot::Login> login;
 	boot::Job<boot::Libraries> libraries;
+	bool reloadingCat=false;
 	paw::Book notes;
 	paw::health::Rotation healthPhrases;
 	paw::Panel notePanel;
 	paw::Wall wall;
 	windows_shortcut::Chord noteKey{'N', MOD_CONTROL | MOD_ALT};
 	int noteKeyId=0;
-	bool recordingNote=false, noteUnavailable=false, noteQuiet=false;
+	bool recordingNote=false, noteUnavailable=false, noteQuiet=false, noteKeyError=false;
+	time_t menuQuietEnd=0;
 	unsigned notePrivate=0;
 	double pendingNoteKeyUntil=0;
-	double nextNoteCheck=0, peekNoteEnd=0;
+	double nextNoteCheck=0, peekNoteEnd=0, retryPeekSpeechAt=0, retryPeekNoteAt=0;
 	std::vector<paw::Id> peekIds;
 	HWND hwnd = nullptr;
-	HWND menuOwnerHwnd = nullptr; // Non-NOACTIVATE helper window so TrackPopupMenu from tray NEVER fails!
+	HWND menuOwnerHwnd = nullptr;
+	// The optional focusable tray host may not be created on a busy desktop.
+	// A hotkey registered with a null HWND goes to the thread, not wndProc.
+	HWND hotkeyOwner() const {return menuOwnerHwnd?menuOwnerHwnd:hwnd;}
 	HICON trayIcon = nullptr;
+	bool trayDog=false;
 	NOTIFYICONDATAW nid = {};
 	bool trayIconRegistered = false;
+	bool renewTray=false;
+	double trayRetryAt=0;
+	unsigned trayFailures=0;
 
 	CatSettings settings;
 	windows_startup::Result startupStatus;
@@ -313,11 +369,14 @@ struct AppState {
 	catdesk::Runtime desk;
 	SkinLibrary skins;
 	KeyboardSkinLibrary kbLibrary;
+	bool nameComposing=false, nameSyncFailed=false, nameChangedElsewhere=false;
+	int shownClickSeconds=-1;
 	HWND settingsWnd = nullptr;     // unified native Settings window (nullptr when closed)
 	HFONT settingsFont = nullptr;
 	HFONT settingsBoldFont = nullptr;
 	HFONT settingsTitleFont = nullptr;
 	HFONT settingsSubFont = nullptr;
+	HFONT nameFont=nullptr, nameSubFont=nullptr;
 	settings_appearance::Colors settingsColors{};
 	bool settingsDark = false;
 	bool settingsUpdating = false;
@@ -337,7 +396,6 @@ struct AppState {
 	bool isTucked = false;
 	MeetingVisibility meetingVisibility;
 	AudioRef audio = std::make_shared<AudioMonitor>();
-	KeySoundPlayer& keySound = audio->keySound;
 	bool peekDragging = false;
 	bool peekPlaced = false;
 	bool peekPositionChosen = false;
@@ -369,9 +427,13 @@ struct AppState {
 
 	bool pendingOpeningToast = false;
 	bool sessionSuspended = false;
+	bool workstationLocked = false, sessionDisconnected = false;
 	bool screensAsleep = false;
 	bool inputWarningShown = false;
-	bool audioWarningShown = false;
+	double retryInputAt=0, inputRetryDelay=0;
+	bool audioWarningShown = false,notesWarningShown=false,dogWarningShown=false,shortcutWarningShown=false;
+	double nextServiceIssue=0;
+	bool clickThroughRegistered=false;
 	int peekHotkeyId = 0;
 	UINT peekHotkeyModifiers = 0;
 	UINT peekHotkeyKey = 0;
@@ -385,7 +447,11 @@ struct AppState {
 	bool hiddenByFullscreen = false;
 	bool hiddenByScreenshot = false;
 	bool hiddenByShare = false;
+	bool importing=false;
+	unsigned textDialogDepth=0;
+	unsigned protectionEpoch=0;
 	bool awaitShareCheck = false;
+	double shareRetryAt=0;
 	shareprivacy::Monitor shareMonitor;
 	HWINEVENTHOOK shareHook = nullptr;
 	bool shielded() const { return hiddenByScreenshot || hiddenByShare; }
@@ -421,6 +487,7 @@ struct AppState {
 	float dragScruffDeltaY = 0.0f;
 	CatHitZone lastPetZone = CatHitZone::None;
 	Pt lastHoverCanvas = {};
+	bool stroking=false;
 	std::string statsDay;
 	int lastSavedPetSessions = 0;
 
@@ -452,6 +519,7 @@ struct AppState {
 	bool forceRedraw = true;
 	RenderedPoseSnapshot lastRenderedPose;
 	HANDLE audioThread = nullptr;
+	double audioProbeUntil=0, retryPlaybackAt=0, audioHealthySince=0;
 	bool sessionNotifyRegistered = false;
 
 	void destroyBuffer() {
@@ -489,7 +557,64 @@ struct AppState {
 
 AppState* g_app = nullptr;
 
-HICON createCatTrayIcon();
+HICON createCatTrayIcon(bool dog=false);
+
+bool editingPetName(const AppState&);
+// Daily typing totals use local calendar days. KPM keeps its rolling
+// window, while the pet count spans days and both forms.
+void syncDayStats(AppState& a,bool key=false,bool flush=false){
+	const auto today=CatSettings::todayDateString();
+	const bool changed=a.statsDay!=today;
+	if(changed){
+		a.statsDay=today;
+		a.input.totalKeystrokesToday=key?1:0;
+	}
+	const auto total=a.input.totalKeystrokesToday;
+	if(flush||changed||(key&&(total==1||total%10==0)))
+		CatSettings::saveStatsToRegistry(today,total,a.physics.totalPetSessions);
+}
+
+void syncInputVisibility(AppState& app){
+	const bool hidden=!app.isVisible||app.textDialogDepth||app.notePanel.visible()||app.shortcutGuard.isActionsSuspended()||
+		editingPetName(app)||
+		app.shielded()||app.isTucked||app.sessionSuspended||app.screensAsleep||
+		app.hiddenByFullscreen||app.screenshotAvoidance.isAvoiding();
+	if(hidden&&!app.input.presentationSuppressed()){
+		app.physics.clearKeyPresentation();app.physics.clearMouseBubbles();app.forceRedraw=true;
+	}
+	app.input.suppressPresentation(hidden);
+}
+
+namespace settings_ui {
+	void suspendGlobalPeekHotkey(AppState&);
+	void resumeGlobalPeekHotkey(AppState&);
+	void refreshShortcutAvailability(AppState&);
+}
+// These dialogs pump WM_INPUT on the UI thread. Never paint a path,
+// project name or date on the desktop or steal editing shortcuts.
+class TextDialog {
+	AppState& a;
+public:
+	const unsigned epoch;
+	explicit TextDialog(AppState& app):a(app),epoch(app.protectionEpoch){
+		if(!a.textDialogDepth++){
+			a.pendingNoteKeyUntil=0;
+			settings_ui::suspendGlobalPeekHotkey(a);
+			syncInputVisibility(a);
+		}
+	}
+	TextDialog(const TextDialog&)=delete;
+	bool interrupted()const{return epoch!=a.protectionEpoch||a.hiddenByShare||(a.hiddenByScreenshot&&!a.screenshotAvoidance.prepared())||a.sessionSuspended||a.screensAsleep;}
+	~TextDialog(){
+		if(!--a.textDialogDepth){
+			syncInputVisibility(a);
+			if(a.menuOwnerHwnd&&IsWindow(a.menuOwnerHwnd)){
+				settings_ui::resumeGlobalPeekHotkey(a);
+				settings_ui::refreshShortcutAvailability(a);
+			}
+		}
+	}
+};
 
 void pauseInteractions(AppState& app) {
 	ct_pause(&app.interactionLive);
@@ -499,7 +624,20 @@ void pauseInteractions(AppState& app) {
 	}
 }
 
+// Retire only public speech when its speaker, language or setting changes.
+// The visible note and a tucked reminder have their own delivery clocks.
+void retireSpeech(AppState& a, bool greetings=true, bool hourly=true, bool interaction=true) {
+	if(greetings&&a.peekIds.empty())a.peekGreeting.dismiss();
+	if(a.greeting.empty()||a.toastKind==ToastKind::PawReminder)return;
+	const bool clear=a.toastKind==ToastKind::HourlyReport ? hourly :
+		a.toastKind==ToastKind::Interaction ? interaction : greetings;
+	if(!clear)return;
+	a.greeting.clear();a.forceRedraw=true;a.nextFrameTime=0;
+}
+
 void pauseSecrets(AppState& app) {
+	if(app.art.idle) { app.art.idle=0;app.forceRedraw=true; }
+	app.idleDue=0;
 	if (app.secrets.running()) {
 		app.physics.secret = {};
 		app.forceRedraw = true;
@@ -509,6 +647,8 @@ void pauseSecrets(AppState& app) {
 }
 
 void dismissAnnouncements(AppState& app) {
+	app.countdown.cancel();
+	if(app.fetch.active())app.fetch.stop();
 	if (app.desk.drag>=0) {
 		app.desk.finishDrag(false);
 		if(GetCapture()==app.hwnd)ReleaseCapture();
@@ -529,14 +669,16 @@ void skipCurrentHour(AppState& app) {
 	app.hourlyReport.skipOnRestore({time.wYear, time.wMonth, time.wDay}, time.wHour, time.wMinute);
 }
 
-void showTrayBalloon(AppState& app, const wchar_t* title, const wchar_t* body) {
-	if (app.hiddenByShare || app.trayRequest.pending()) return;
+bool showTrayBalloon(AppState& app, const wchar_t* title, const wchar_t* body) {
+	if (!app.trayIconRegistered || app.trayRequest.pending() || app.shielded() || app.hiddenByFullscreen ||
+		app.sessionSuspended || app.screensAsleep || app.settings.manualPrivacy || app.screenshotAvoidance.isAvoiding() ||
+		(app.settings.hideWhenSharing&&(app.awaitShareCheck||app.shareMonitor.pending()||app.shareMonitor.hidden())))return false;
 	NOTIFYICONDATAW b = app.nid;
 	b.uFlags = NIF_INFO;
 	b.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
 	wcsncpy_s(b.szInfoTitle, title, _TRUNCATE);
 	wcsncpy_s(b.szInfo, body, _TRUNCATE);
-	Shell_NotifyIconW(NIM_MODIFY, &b);
+	return Shell_NotifyIconW(NIM_MODIFY, &b);
 }
 
 bool isForegroundFullscreen(HWND selfHwnd) {
@@ -701,22 +843,63 @@ int startCatForSkill() {
 	return static_cast<int>(exitCode);
 }
 
-void fillTrayTipText(wchar_t* buffer, size_t capacity, bool english = false) {
-	wcsncpy_s(buffer, capacity,
-			 english ? L"Cat-CXMT \u00B7 Desktop Pet" : L"Cat-CXMT \u00B7 \u684C\u9762\u5BA0\u7269",
-			 _TRUNCATE);
+const wchar_t* trayTipText(const AppState& a) {
+	const bool en=a.settings.isEnglish;
+	// Keep private names and the kind of protected activity out of Explorer.
+	if(a.screensAsleep||a.sessionSuspended||a.hiddenByScreenshot||a.screenshotAvoidance.isAvoiding()||
+	   a.hiddenByFullscreen||(a.hiddenByShare&&!a.settings.manualPrivacy)||
+	   (a.settings.hideWhenSharing&&(a.awaitShareCheck||a.shareMonitor.hidden())))
+		return en?L"Cat-CXMT · Hidden for protection · Right-click for status":L"Cat-CXMT · 保护中，已隐身 · 右键查看状态";
+	if(a.settings.manualPrivacy)
+		return en?L"Cat-CXMT · Manual Hide · Right-click to end":L"Cat-CXMT · 手动隐身中 · 右键结束";
+	if(!a.isVisible)return en?L"Cat-CXMT · Hidden · Click to show":L"Cat-CXMT · 已隐藏 · 单击显示";
+	if(a.isTucked)return en?L"Cat-CXMT · Side Rest Mode":L"Cat-CXMT · 侧趴模式";
+	return en?L"Cat-CXMT · Desktop Pet":L"Cat-CXMT · 桌面宠物";
+}
+
+void registerTrayIcon(AppState& app);
+
+void trayAvailability(AppState& app,bool ready){
+	app.trayIconRegistered=ready;
+	if(ready){
+		app.trayRetryAt=0;
+		app.trayFailures=0;
+	}else{
+		// Some desktops start the shell late or disable it for a session.
+		// Back off until a new taskbar explicitly announces itself.
+		app.trayRetryAt=nowSeconds()+.5*double(1u<<std::min(app.trayFailures,5u));
+		app.trayFailures=std::min(app.trayFailures+1,5u);
+	}
 }
 
 void collectTrayIcon(AppState& app, DWORD wait = 0) {
 	if (auto result = app.trayRequest.take(wait)) {
-		app.trayIconRegistered = result->registered;
+		if(app.renewTray){
+			// The old shell (or language) is no longer authoritative.
+			app.renewTray=false;
+			app.trayRetryAt=0;
+			registerTrayIcon(app);
+			return;
+		}
+		trayAvailability(app,result->registered);
 		if (app.preparing) boot::mark(result->registered ? "tray.ok" : "tray.failed");
 	}
 }
 
+bool selectTrayArt(AppState& app){
+	if(app.trayIcon&&app.trayDog==app.settings.dog)return true;
+	HICON next=createCatTrayIcon(app.settings.dog);
+	if(!next)return false;
+	// An in-flight shell request owns its own CopyIcon.
+	if(app.trayIcon)DestroyIcon(app.trayIcon);
+	app.trayIcon=app.nid.hIcon=next;
+	app.trayDog=app.settings.dog;
+	return true;
+}
+
 void registerTrayIcon(AppState& app) {
-	if (app.trayRequest.pending()) return;
-	if (!app.trayIcon) app.trayIcon = createCatTrayIcon();
+	if (app.trayRequest.pending()||nowSeconds()<app.trayRetryAt) return;
+	if(!selectTrayArt(app)){trayAvailability(app,false);return;}
 	app.nid = {};
 	app.nid.cbSize = sizeof(app.nid);
 	app.nid.hWnd = app.menuOwnerHwnd ? app.menuOwnerHwnd : app.hwnd;
@@ -724,10 +907,11 @@ void registerTrayIcon(AppState& app) {
 	app.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
 	app.nid.uCallbackMessage = WM_TRAYICON;
 	app.nid.hIcon = app.trayIcon;
-	fillTrayTipText(app.nid.szTip, sizeof(app.nid.szTip) / sizeof(app.nid.szTip[0]), app.settings.isEnglish);
+	wcscpy_s(app.nid.szTip,trayTipText(app));
 	TrayRequest work{app.nid};
 	work.icon.hIcon = CopyIcon(app.trayIcon);
-	if (!app.trayRequest.start(work)) {
+	if (!work.icon.hIcon || !app.trayRequest.start(work)) {
+		trayAvailability(app,false);
 		if (work.icon.hIcon) DestroyIcon(work.icon.hIcon);
 		return;
 	}
@@ -735,35 +919,39 @@ void registerTrayIcon(AppState& app) {
 }
 
 void updateTrayTip(AppState& app) {
-	if (app.trayRequest.pending()) return;
-	if (!app.nid.hWnd || !IsWindow(app.nid.hWnd)) return;
-	NOTIFYICONDATAW tipNid = app.nid;
-	tipNid.uFlags = NIF_TIP;
-	fillTrayTipText(tipNid.szTip, sizeof(tipNid.szTip) / sizeof(tipNid.szTip[0]), app.settings.isEnglish);
-	if (!Shell_NotifyIconW(NIM_MODIFY, &tipNid)) {
-		registerTrayIcon(app);
-	} else {
-		wcscpy_s(app.nid.szTip, tipNid.szTip);
-	}
+	const auto text=trayTipText(app);
+	if(!app.nid.hWnd||!wcscmp(text,app.nid.szTip))return;
+	if(app.trayRequest.pending()){app.renewTray=true;return;}
+	if(!app.trayIconRegistered||!IsWindow(app.nid.hWnd))return;
+	TrayRequest work{app.nid};
+	work.icon.uFlags=NIF_TIP;
+	work.icon.hIcon=nullptr;
+	wcscpy_s(work.icon.szTip,text);
+	if(app.trayRequest.start(work))wcscpy_s(app.nid.szTip,text);
 }
 
 void ensureTrayIcon(AppState& app) {
-	if (app.trayRequest.pending()) return;
+	if (app.trayRequest.pending()){
+		if(app.trayDog!=app.settings.dog)app.renewTray=true;
+		return;
+	}
+	if(!selectTrayArt(app)){trayAvailability(app,false);return;}
 	if (!app.nid.hWnd || !IsWindow(app.nid.hWnd)) {
 		registerTrayIcon(app);
 		return;
 	}
 	NOTIFYICONDATAW mod = app.nid;
 	mod.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-	fillTrayTipText(mod.szTip, sizeof(mod.szTip) / sizeof(mod.szTip[0]), app.settings.isEnglish);
+	wcscpy_s(mod.szTip,trayTipText(app));
 	if (!Shell_NotifyIconW(NIM_MODIFY, &mod)) {
 		registerTrayIcon(app);
 	} else {
+		trayAvailability(app,true);
 		wcscpy_s(app.nid.szTip, mod.szTip);
 	}
 }
 
-HICON createCatTrayIcon() {
+HICON createCatTrayIcon(bool dog) {
 	using namespace Gdiplus;
 	constexpr int sz = 32;
 	Bitmap bmp(sz, sz, PixelFormat32bppPARGB);
@@ -771,30 +959,84 @@ HICON createCatTrayIcon() {
 	g.SetSmoothingMode(SmoothingModeAntiAlias);
 	g.Clear(Color(0, 0, 0, 0));
 
-	SolidBrush black(Color(255, 22, 22, 26));
-	PointF lEar[3] = { {4, 15}, {6, 3}, {14, 11} };
-	PointF rEar[3] = { {28, 15}, {26, 3}, {18, 11} };
-	g.FillPolygon(&black, lEar, 3);
-	g.FillPolygon(&black, rEar, 3);
-	g.FillEllipse(&black, 4.0f, 8.0f, 24.0f, 21.0f);
+	if(dog){
+		g.ScaleTransform(1.f,1.12f);
+		paw::paper::puppy(g);
+	}else{
+		SolidBrush black(Color(255, 22, 22, 26));
+		PointF lEar[3] = { {4, 15}, {6, 3}, {14, 11} };
+		PointF rEar[3] = { {28, 15}, {26, 3}, {18, 11} };
+		g.FillPolygon(&black, lEar, 3);
+		g.FillPolygon(&black, rEar, 3);
+		g.FillEllipse(&black, 4.0f, 8.0f, 24.0f, 21.0f);
 
-	SolidBrush lime(Color(255, 201, 242, 64));
-	g.FillEllipse(&lime, 8.5f, 14.5f, 6.0f, 5.2f);
-	g.FillEllipse(&lime, 17.5f, 14.5f, 6.0f, 5.2f);
-	g.FillEllipse(&black, 10.7f, 15.2f, 1.8f, 3.8f);
-	g.FillEllipse(&black, 19.7f, 15.2f, 1.8f, 3.8f);
-
+		SolidBrush lime(Color(255, 201, 242, 64));
+		g.FillEllipse(&lime, 8.5f, 14.5f, 6.0f, 5.2f);
+		g.FillEllipse(&lime, 17.5f, 14.5f, 6.0f, 5.2f);
+		g.FillEllipse(&black, 10.7f, 15.2f, 1.8f, 3.8f);
+		g.FillEllipse(&black, 19.7f, 15.2f, 1.8f, 3.8f);
+	}
 	HICON hIcon = nullptr;
 	bmp.GetHICON(&hIcon);
 	return hIcon;
 }
 
-void computeDefaultOrigin(int w, int h, int& outX, int& outY) {
-	RECT work = {};
-	SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-	outX = work.right - w - 24;
-	outY = work.bottom - h - 12;
+// The saved frame is a preference. Never turn an RDP work-area limit or
+// a temporarily disconnected display into the user's next saved position.
+namespace pet_area {
+struct Frame {
+ int x=0,y=0,w=1,h=1;
+ POINT preferred{};
+};
+RECT work(HMONITOR monitor){
+ MONITORINFO info{sizeof(info)};
+ if(monitor&&GetMonitorInfoW(monitor,&info)&&!IsRectEmpty(&info.rcWork))return info.rcWork;
+ RECT r{};
+ if(SystemParametersInfoW(SPI_GETWORKAREA,0,&r,0)&&!IsRectEmpty(&r))return r;
+ return {0,0,std::max(1,GetSystemMetrics(SM_CXSCREEN)),std::max(1,GetSystemMetrics(SM_CYSCREEN))};
 }
+float fit(float zoom,RECT area,float w,float h){
+ return std::min({zoom,(area.right-area.left)/w,(area.bottom-area.top)/h});
+}
+// An anchor is the current window while zooming. A home target is the
+// display used for an explicit reset. Windows on the left can have x < 0.
+Frame place(const CatSettings& s,const RECT* anchor=nullptr,const POINT* home=nullptr){
+ const int rw=int(std::lround(CatPhysics::CanvasWidth*s.scale));
+ const int rh=int(std::lround(CatPhysics::CanvasHeight*s.scale));
+ POINT p{s.posX,s.posY};
+ if(anchor)p={anchor->left+(anchor->right-anchor->left)/2-rw/2,anchor->bottom-rh};
+ bool fresh=home||p.x==-99999||p.y==-99999;
+ RECT desired{p.x,p.y,p.x+rw,p.y+rh};
+ HMONITOR target=fresh?nullptr:MonitorFromRect(anchor?anchor:&desired,MONITOR_DEFAULTTONULL);
+ const bool fallback=!target;
+ if(fallback){
+  POINT cursor{};
+  if(home)cursor=*home;else GetCursorPos(&cursor);
+  target=MonitorFromPoint(cursor,MONITOR_DEFAULTTONEAREST);
+ }
+ const RECT area=work(target);
+ const float scale=fit(s.scale,area,CatPhysics::CanvasWidth,CatPhysics::CanvasHeight);
+ Frame f;
+ f.w=std::max(1,int(std::lround(CatPhysics::CanvasWidth*scale)));
+ f.h=std::max(1,int(std::lround(CatPhysics::CanvasHeight*scale)));
+ f.x=p.x;f.y=p.y;
+ if(anchor){f.x+=rw/2-f.w/2;f.y+=rh-f.h;}
+ if(fallback){
+  f.x=area.right-f.w-24;f.y=area.bottom-f.h-12;
+ }
+ // Retain intentional edge placement when a central grab target is still
+ // on the screen. A remote desktop fit must leave the whole canvas usable.
+ const int grip=std::clamp(int(32*scale),16,45);
+ RECT safe=area;InflateRect(&safe,-grip,-grip);
+ if(fallback||f.w!=rw||f.h!=rh||!PtInRect(&safe,{f.x+f.w/2,f.y+f.h/2})){
+  f.x=std::clamp(f.x,int(area.left),int(area.right-f.w));
+  f.y=std::clamp(f.y,int(area.top),int(area.bottom-f.h));
+ }
+ f.preferred=fresh||anchor?POINT{f.x,f.y}:p;
+ return f;
+}
+}
+namespace settings_ui { void syncScaleHint(AppState&); }
 
 float monitorDpiScale(HMONITOR mon);
 
@@ -915,6 +1157,22 @@ LaunchRequest parseLaunchArguments() {
 	return result;
 }
 
+// Keep the cat's right-edge placement separate from each dog's monitor.
+void dogEdge(AppState& a,bool save) {
+	MONITORINFOEXW mi{};mi.cbSize=sizeof(mi);
+	if(!GetMonitorInfoW(a.peekMonitor,&mi))return;
+	const auto key=std::wstring(L"DogEdge.")+mi.szDevice;
+	DWORD data=(a.dogHeight<0?0:DWORD(a.dogHeight+1))|(a.dogLeft?0x80000000u:0);
+	const auto root=L"Software\\Cat.V1_CXMT";
+	if(save)RegSetKeyValueW(HKEY_CURRENT_USER,root,key.c_str(),REG_DWORD,&data,sizeof(data));
+	else{
+		DWORD cb=sizeof(data);
+		if(RegGetValueW(HKEY_CURRENT_USER,root,key.c_str(),RRF_RT_REG_DWORD,nullptr,&data,&cb)!=ERROR_SUCCESS)data=0;
+		a.dogLeft=(data>>31)!=0;
+		a.dogHeight=int(data&0xffff)-1;
+	}
+}
+
 void positionPeek(AppState& app, const int* requestedY = nullptr) {
 	MONITORINFO mi = {};
 	mi.cbSize = sizeof(mi);
@@ -922,62 +1180,60 @@ void positionPeek(AppState& app, const int* requestedY = nullptr) {
 		app.peekMonitor = MonitorFromWindow(app.hwnd, MONITOR_DEFAULTTONEAREST);
 		if (!GetMonitorInfoW(app.peekMonitor, &mi)) return;
 	}
-	const float factor = app.settings.scale * 0.94f / 0.92f;
+	if(IsRectEmpty(&mi.rcWork))return;
+ const float factor=pet_area::fit(app.settings.scale*.94f/.92f,mi.rcWork,130.f,139.f);
 	const int w = std::max(1, (int)std::lround(130.0f * factor));
 	const int h = std::max(1, (int)std::lround(139.0f * factor));
-	const int bottom = requestedY || app.peekPositionChosen ? mi.rcMonitor.bottom : mi.rcWork.bottom - 4;
+	const bool dog=app.settings.dog;
+	if(dog&&!requestedY)dogEdge(app,false);
+	const bool chosen=dog?app.dogHeight>=0:app.peekPositionChosen;
+	const int bottom=mi.rcWork.bottom - (requestedY||chosen?0:4);
 	const int minY = mi.rcWork.top;
 	const int maxY = std::max(minY, bottom - h);
 	const int preferred = requestedY ? *requestedY
-		: app.peekPositionChosen ? mi.rcMonitor.bottom - h - app.peekOffsetFromBottom : maxY;
+		: chosen ? mi.rcMonitor.bottom - h - (dog?app.dogHeight:app.peekOffsetFromBottom) : maxY;
 	const int y = std::clamp(preferred, minY, maxY);
-	if (requestedY) {
+	if(requestedY&&dog) {
+		app.dogHeight=mi.rcMonitor.bottom-y-h;
+	}else if (requestedY) {
 		app.peekPositionChosen = true;
 		app.peekOffsetFromBottom = mi.rcMonitor.bottom - y - h;
 	}
 	SetWindowPos(app.hwnd, app.settings.alwaysOnTop && !app.inContextMenu ? HWND_TOPMOST : HWND_NOTOPMOST,
-				mi.rcMonitor.right - w, y, w, h, SWP_NOACTIVATE);
-	app.peekGreeting.follow(app.hwnd);
+				dog&&app.dogLeft ? mi.rcWork.left : mi.rcWork.right - w, y, w, h, SWP_NOACTIVATE);
+ if(app.settingsWnd)settings_ui::syncScaleHint(app);
+	if(app.peekGreeting.hwnd())app.peekGreeting.follow(app.hwnd,monitorDpiScale(app.peekMonitor));
 	app.forceRedraw = true;
 }
 
-void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool persist = true) {
+void moveRestToPointer(AppState& app,POINT pt){
+	auto monitor=MonitorFromPoint(pt,MONITOR_DEFAULTTONEAREST);
+	MONITORINFO mi{};mi.cbSize=sizeof(mi);
+	if(!monitor||!GetMonitorInfoW(monitor,&mi))return;
+	app.peekMonitor=monitor;
+	if(app.settings.dog)app.dogLeft=pt.x<(mi.rcWork.left+mi.rcWork.right)/2;
+	int top=pt.y-app.peekDragOffsetY;
+	positionPeek(app,&top);
+}
+
+void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool persist = true, const POINT* home=nullptr) {
 	if (app.isTucked) {
 		positionPeek(app);
 		if (persist) app.settings.saveToRegistry();
 		return;
 	}
-	int newW = (int)std::round(CatPhysics::CanvasWidth * app.settings.scale);
-	int newH = (int)std::round(CatPhysics::CanvasHeight * app.settings.scale);
-
-	int x = app.settings.posX;
-	int y = app.settings.posY;
-	if (anchorBottomCenter && app.hwnd) {
-		RECT r = {};
-		GetWindowRect(app.hwnd, &r);
-		int oldMidX = r.left + (r.right-r.left)/2; // stable for odd widths on left-hand monitors
-		int oldBotY = r.bottom;
-		x = oldMidX - newW / 2;
-		y = oldBotY - newH;
-	} else if (x == -99999 || y == -99999) {
-		computeDefaultOrigin(newW, newH, x, y);
-	}
-
-	int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-	int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-	int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-	int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-	if (x + newW < vx + 40 || x > vx + vw - 40 || y + newH < vy + 40 || y > vy + vh - 40) {
-		computeDefaultOrigin(newW, newH, x, y);
-	}
-
-	HWND insertAfter = app.settings.alwaysOnTop && !app.inContextMenu ? HWND_TOPMOST : HWND_NOTOPMOST;
-	SetWindowPos(app.hwnd, insertAfter, x, y, newW, newH, SWP_NOACTIVATE);
-	if (persist) {
-		app.settings.posX = x;
-		app.settings.posY = y;
-		app.settings.saveToRegistry();
-	}
+ RECT current{};
+ const bool anchored=anchorBottomCenter&&app.hwnd&&GetWindowRect(app.hwnd,&current);
+ const auto frame=pet_area::place(app.settings,anchored?&current:nullptr,home);
+ HWND after=app.settings.alwaysOnTop&&!app.inContextMenu?HWND_TOPMOST:HWND_NOTOPMOST;
+ if(!SetWindowPos(app.hwnd,after,frame.x,frame.y,frame.w,frame.h,SWP_NOACTIVATE))return;
+ if(persist||anchored||home){
+  app.settings.posX=frame.preferred.x;
+  app.settings.posY=frame.preferred.y;
+ }
+ if(persist)app.settings.saveToRegistry();
+ app.forceRedraw=true;
+ if(app.settingsWnd)settings_ui::syncScaleHint(app);
 }
 
 bool shouldCatBeTopmost(const AppState& app) {
@@ -1012,6 +1268,8 @@ void applyScreenshotCaptureExclusion(AppState& app) {
 }
 
 void cancelPetGesture(AppState& app) {
+	app.countdown.cancel();
+	app.pendingPetDrag=false;
 	app.desk.finishDrag(false);
 	app.isRotating = app.peekDragging = app.rButtonDown = false;
 	app.activeResizeCorner = -1;
@@ -1023,9 +1281,37 @@ void cancelPetGesture(AppState& app) {
 	if (app.hwnd && GetCapture() == app.hwnd) ReleaseCapture();
 }
 
+void interruptDialogs(AppState&);
+// Before any reveal, check the current foreground window. The half-second
+// maintenance sample can predate a presentation, unlock or display change.
+bool concealForFullscreen(AppState& app){
+	bool fullscreenFg = isForegroundFullscreen(app.hwnd);
+	app.interactionFullscreen=fullscreenFg;
+	if (!app.isVisible || !app.settings.autoHideFullscreen || !fullscreenFg)return false;
+	if(!app.hiddenByFullscreen){
+		app.hiddenByFullscreen=true;
+		interruptDialogs(app);
+		cancelPetGesture(app);
+		app.wall.hide();
+		app.peekIds.clear();
+		app.pendingOpeningToast=false;
+		syncInputVisibility(app);
+		if(app.inContextMenu)EndMenu();
+		dismissAnnouncements(app);
+		ShowWindow(app.hwnd,SW_HIDE);
+	}
+	return true;
+}
+
 void presentShield(AppState& app, bool flush) {
 	const bool hidden = app.shielded();
 	if (hidden) {
+		if (app.hiddenByScreenshot && !app.hiddenByShare && app.screenshotAvoidance.prepared()) {
+			app.fetch.suspendForPrefix(nowSeconds());
+		} else {
+			if(app.fetch.active())app.fetch.stop();
+			app.interactUntil=0;
+		}
 		pauseSecrets(app);
 		pauseInteractions(app);
 	}
@@ -1039,7 +1325,7 @@ void presentShield(AppState& app, bool flush) {
 		app.wall.hide();
 		app.notePanel.sync(app.settings.isEnglish,app.settings.hideInScreenshots,true);
 		if (flush) DwmFlush(); // never wait on the compositor in an input callback
-	} else if (app.isVisible && !app.hiddenByFullscreen && !app.screensAsleep && !app.sessionSuspended) {
+	} else if (app.isVisible && !app.hiddenByFullscreen && !app.screensAsleep && !app.sessionSuspended && !concealForFullscreen(app)) {
 		const double now = nowSeconds();
 		app.lastTickTime = now;
 		app.lastRenderTime = now;
@@ -1048,11 +1334,33 @@ void presentShield(AppState& app, bool flush) {
 		ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
 		applyScreenshotCaptureExclusion(app);
 		assertTopmost(app);
+		if (app.fetch.suspended()) {
+			app.fetch.resumeAfterPrefix(now);
+			app.fetch.tick(now,false);
+		}
 	}
+}
+
+BOOL CALLBACK closePrivateModal(HWND,LPARAM);
+void interruptDialogs(AppState& app){
+	++app.protectionEpoch;
+	if(app.fetch.suspended())app.fetch.stop();
+	app.interactUntil=0;
+	// A confirmed capture can finish between two frames. Retire the draft
+	// now so restoring the pet cannot reveal it for even one frame. A bare
+	// Ctrl+Shift prefix uses reversible suspension instead.
+	app.pendingNoteKeyUntil=0;
+	app.pendingMenuAfterAlt=false;
+	app.notePanel.close();
+	if(app.textDialogDepth)EnumThreadWindows(GetCurrentThreadId(),closePrivateModal,0);
 }
 
 void setHiddenByScreenshot(AppState& app, bool hidden, bool flush = true) {
 	const bool before = app.shielded();
+	if (hidden && !app.hiddenByScreenshot && app.inContextMenu) EndMenu();
+	// Ctrl+Shift alone is also used for IME switching and selecting text.
+	// Keep the draft until a capture shortcut or overlay actually occurs.
+	if(hidden&&!app.hiddenByScreenshot&&!app.screenshotAvoidance.prepared())interruptDialogs(app);
 	app.hiddenByScreenshot = hidden;
 	if (before != app.shielded()) presentShield(app, flush);
 }
@@ -1071,12 +1379,14 @@ BOOL CALLBACK closePrivateModal(HWND w, LPARAM) {
 
 void syncSharing(AppState& app, DWORD initialWait = 0) {
 	if (initialWait) app.shareMonitor.waitForInitialScan(initialWait);
-	if (!app.shareMonitor.pending()) app.awaitShareCheck = false;
+	if(app.shareRetryAt&&app.settings.hideWhenSharing)app.awaitShareCheck=true;
+	else if (!app.shareMonitor.pending()) app.awaitShareCheck = false;
 	const bool detected = app.shareMonitor.hidden();
 	const bool hidden = app.settings.manualPrivacy ||
 		(app.settings.hideWhenSharing && (detected || app.awaitShareCheck));
 	if (hidden == app.hiddenByShare) return;
 	const bool before = app.shielded();
+	if(hidden){++app.protectionEpoch;app.interactUntil=0;}
 	app.hiddenByShare = hidden;
 	app.notePanel.setSharing(hidden);
 	app.physics.mousePressLeft.target = app.physics.mousePressMiddle.target = app.physics.mousePressRight.target = 0;
@@ -1090,7 +1400,6 @@ void syncSharing(AppState& app, DWORD initialWait = 0) {
 		app.peekIds.clear();
 		app.pendingOpeningToast = false;
 		dismissAnnouncements(app);
-		app.keySound.pause();
 		if (app.inContextMenu) EndMenu();
 		EnumThreadWindows(GetCurrentThreadId(), closePrivateModal, 0);
 		if (app.settingsWnd) {
@@ -1101,6 +1410,7 @@ void syncSharing(AppState& app, DWORD initialWait = 0) {
 		skipCurrentHour(app);
 	}
 	if (before != app.shielded()) presentShield(app, true);
+	updateTrayTip(app);
 }
 
 // A show event only schedules a fresh check. It is never evidence of sharing.
@@ -1121,11 +1431,11 @@ void CALLBACK sharingWindowAppeared(HWINEVENTHOOK, DWORD, HWND w, LONG object, L
 }
 
 void configureSharing(AppState& app, bool startup = false) {
+	app.shareRetryAt=0;
 	if (app.settings.hideWhenSharing) {
-		if (!app.shareMonitor.start(app.hwnd)) {
-			showTrayBalloon(app, app.settings.isEnglish ? L"Share detection unavailable" : L"共享检测不可用",
-				app.settings.isEnglish ? L"Right-click the tray icon to hide manually." : L"请在共享前右键托盘图标，选择手动隐身。");
-		}
+		// A failed worker is not a successful "not sharing" observation.
+		// Stay behind the shield until the first scan or an explicit exit.
+		if (!app.shareMonitor.start(app.hwnd))app.shareRetryAt=nowSeconds()+15;
 		if (!app.shareHook) app.shareHook = SetWinEventHook(EVENT_OBJECT_SHOW,EVENT_OBJECT_SHOW,
 			nullptr,sharingWindowAppeared,0,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
 	} else {
@@ -1175,9 +1485,11 @@ LRESULT CALLBACK onScreenshotModifier(int code, WPARAM msg, LPARAM param) {
 void beginScreenshot(AppState& app, double now, UINT vk, UINT mods, bool instant) {
 	if (instant) app.screenshotBaseline.cancel();
 	else app.screenshotBaseline.begin(now);
+	const bool wasPrepared = app.screenshotAvoidance.prepared();
 	const bool region = vk == 'A' && mods == (MOD_CONTROL | MOD_SHIFT);
 	if (app.screenshotAvoidance.triggerFromShortcut(now, GetClipboardSequenceNumber(), instant, region))
 		setHiddenByScreenshot(app, true);
+	else if(wasPrepared)interruptDialogs(app);
 }
 
 void handleScreenshotRawKeyDown(AppState& app, UINT vk, UINT mods) {
@@ -1267,6 +1579,7 @@ void updateScreenshotAvoidance(AppState& app, double now) {
 	// An inactive tracker with no overlay cannot consume a clipboard change.
 	// Keep preparation, capture retries and overlay detection above this guard.
 	if (!app.lastScreenshotOverlayVisible && !app.screenshotAvoidance.isAvoiding()) return;
+	if(app.lastScreenshotOverlayVisible && app.screenshotAvoidance.prepared())interruptDialogs(app);
 	const auto action = app.screenshotAvoidance.poll(
 		now, true, app.lastScreenshotOverlayVisible, GetClipboardSequenceNumber());
 	if (action == windows_screenshot::AvoidanceTracker::Action::HideNow) {
@@ -1280,14 +1593,16 @@ void updateScreenshotAvoidance(AppState& app, double now) {
 void setPetVisible(AppState& app, bool visible, bool showHintBalloon = false) {
 	if (!visible) {
 		dismissAnnouncements(app);
-		app.keySound.pause();
 	}
 	if (visible && (!app.isVisible || app.hiddenByFullscreen)) skipCurrentHour(app);
 	app.isVisible = visible;
-	app.hiddenByFullscreen = false;
+	if(!visible)app.hiddenByFullscreen=false;
+	const bool reveal=visible && !concealForFullscreen(app) && !app.hiddenByFullscreen &&
+		!app.shielded() && !app.sessionSuspended && !app.screensAsleep;
+	syncInputVisibility(app);
 	if (app.hwnd && IsWindow(app.hwnd)) {
-		ShowWindow(app.hwnd, (visible && !app.shielded() && !app.sessionSuspended && !app.screensAsleep) ? SW_SHOWNOACTIVATE : SW_HIDE);
-		if (visible && !app.shielded() && !app.sessionSuspended && !app.screensAsleep) {
+		ShowWindow(app.hwnd, reveal ? SW_SHOWNOACTIVATE : SW_HIDE);
+		if (reveal) {
 			double now = nowSeconds();
 			app.lastTickTime = now;
 			app.lastRenderTime = now;
@@ -1301,23 +1616,27 @@ void setPetVisible(AppState& app, bool visible, bool showHintBalloon = false) {
 		bool en = app.settings.isEnglish;
 		showTrayBalloon(app,
 			en ? L"Cat-CXMT is hidden in the system tray" : L"Cat-CXMT \u5DF2\u9690\u85CF\u5230\u7CFB\u7EDF\u6258\u76D8",
-			en ? L"Click the Cat-CXMT tray icon (check ^ hidden icons) to show the pet again."
-			 : L"\u70B9\u51FB\u53F3\u4E0B\u89D2\u6258\u76D8\uFF08\u6216 ^ \u6298\u53E0\u533A\u57DF\uFF09\u4E2D\u7684\u5C0F\u732B\u56FE\u6807\u5373\u53EF\u91CD\u65B0\u663E\u793A\u684C\u5BA0\u3002");
+			en ? L"Click the Cat-CXMT tray icon to show your pet. Check hidden icons if needed."
+			 : L"单击系统托盘的 Cat-CXMT 图标即可重新显示桌宠。找不到时请查看隐藏的图标。");
 	}
 }
 
 void setPeek(AppState& app, bool tucked) {
 	if (!app.hwnd || app.isTucked == tucked) return;
 	if (GetCapture() == app.hwnd) ReleaseCapture();
-	app.peekDragging = app.isDragging = app.isRotating = app.rButtonDown = false;
+	app.pendingPetDrag = app.peekDragging = app.isDragging = app.isRotating = app.rButtonDown = false;
 	app.activeResizeCorner = -1;
 	app.dragMouseButton = 0;
 	app.lastPetZone = CatHitZone::None;
 	app.settings.isEditMode = false;
 	app.physics.setDragging(false);
-	app.input.resetAllState();
+	// Keep physical holds until the actual key-up. In particular, a
+	// repeating shortcut must not become a new press on return from rest.
+	app.input.resetPointerMotion();
 	app.quietInput.resetAllState();
 	app.isTucked = tucked;
+	updateTrayTip(app);
+	syncInputVisibility(app);
 	if (app.isTucked) {
 		dismissAnnouncements(app);
 		app.peekMonitor = MonitorFromWindow(app.hwnd, MONITOR_DEFAULTTONEAREST);
@@ -1339,6 +1658,7 @@ enum MeetingFlag : unsigned {
 	MeetingOvertime = 1u << 3,
 	MeetingAccessDenied = 1u << 4,
 	MeetingSound = 1u << 5,
+	MeetingPlaybackFailed = 1u << 6,
 };
 
 unsigned currentMeetingFlags(const AppState& app) {
@@ -1347,23 +1667,99 @@ unsigned currentMeetingFlags(const AppState& app) {
 		? static_cast<unsigned>(status) : 0;
 }
 
+// A new desktop session starts without a playback sample. Hold notes briefly
+// without inventing headphones, a meeting, or an automatic pose change.
+bool pauseNotesForPlayback(const AppState& a){
+	const auto& m=*a.audio;
+	if(!m.audioPollingEnabled.load())return false;
+	const auto observed=m.audioObservation.load();
+	if((observed>>32)!=m.audioGeneration.load())return a.audioProbeUntil>nowSeconds();
+	if((observed&MeetingPlaybackFailed)&&a.audioProbeUntil>nowSeconds())return true;
+	return (observed&(MeetingSound|MeetingActive))!=0;
+}
+
+bool coverDuringPlayback(const AppState& a){
+	return (!a.settings.audioTitles||a.settings.keyboardPrivacy!=KeyboardPrivacy::Off)&&pauseNotesForPlayback(a);
+}
+
+void publishPlayback(AudioMonitor& m,uint32_t generation,unsigned flags){
+	AcquireSRWLockExclusive(&m.audioThreadMu);
+	HWND notify=nullptr;
+	if(!m.audioThreadStop.load()&&m.audioPollingEnabled.load()&&m.audioGeneration.load()==generation){
+		const auto previous=m.audioObservation.exchange((uint64_t(generation)<<32)|flags);
+		constexpr unsigned sound=MeetingSound|MeetingActive;
+		if((previous>>32)!=generation||bool(previous&sound)!=bool(flags&sound))
+			notify=m.target.load();
+	}
+	ReleaseSRWLockExclusive(&m.audioThreadMu);
+	if(notify){
+		DWORD pid=0;
+		GetWindowThreadProcessId(notify,&pid);
+		if(pid==GetCurrentProcessId()&&m.target.load()==notify)
+			PostMessageW(notify,WM_PLAYBACK_CHANGED,generation,0);
+	}
+}
+
+void rememberManualPose(AppState& app) {
+	// Changing pose during the first seconds of sound is already intentional.
+	app.meetingVisibility.manualChange((currentMeetingFlags(app)&(MeetingActive|MeetingSound))!=0);
+}
 void togglePeek(AppState& app) {
-	app.meetingVisibility.manualChange((currentMeetingFlags(app) & MeetingActive) != 0);
+	rememberManualPose(app);
 	setPeek(app, !app.isTucked);
 }
 
+// A fresh sign-in or a display handoff may temporarily exhaust desktop resources.
+// An explicit access refusal is not a reason to keep trying on a timer.
+bool connectPetInput(AppState& app,double now) {
+	const bool retry=app.retryInputAt!=0;
+	app.retryInputAt=0;
+	if(app.input.registerRawInput(app.hwnd)){
+		app.inputRetryDelay=0;
+		app.inputWarningShown=false;
+		return true;
+	}
+	// No release event can be assumed to arrive for the previous connection.
+	if(!retry||!app.input.activeKeys.empty()||app.input.leftMouseDown||
+	   app.input.rightMouseDown||app.input.otherMouseDown){
+		app.input.resetAllState();
+		app.physics.clearKeyPresentation();
+		app.physics.clearScrollReading();
+		app.forceRedraw=true;
+	}
+	const auto error=app.input.registrationError;
+	if(error==ERROR_ACCESS_DENIED||error==ERROR_ACCESS_DISABLED_BY_POLICY||
+	   error==ERROR_PRIVILEGE_NOT_HELD||error==ERROR_INVALID_PARAMETER){
+		app.inputRetryDelay=0;
+	}else{
+		app.inputRetryDelay=std::min(60.,std::max(.5,app.inputRetryDelay*2));
+		app.retryInputAt=now+app.inputRetryDelay;
+	}
+	return false;
+}
+
+void retryPetInput(AppState& app,double now) {
+	if(app.retryInputAt&&now>=app.retryInputAt&&app.hwnd&&!app.sessionSuspended&&!app.screensAsleep)
+		connectPetInput(app,now);
+}
+
 void recoverAfterSystemEvent(AppState& app, bool resume = false) {
+	// Moving across displays may refresh the overlay while a throw is live.
+	// Only a suspended session needs to end the game here.
+	if(resume&&app.fetch.active())app.fetch.stop();
 	if (!app.hwnd) return;
 	if (!app.trayIconRegistered) registerTrayIcon(app);
 	double now = nowSeconds();
-	app.input.resetAllState();
+	if(resume)app.input.resetAllState();
+	else app.input.resetPointerMotion();
 	app.captureRetries = 0;
-	app.input.registerRawInput(app.hwnd);
+	connectPetInput(app,now);
 	app.input.lastMouseMoveTime = now; // wake the cat up so it visibly greets the user again
 	app.destroyBuffer();
 	app.ulwFailures = 0;
 	cancelPetGesture(app);
 	if (resume) app.desk.readMotion();
+	concealForFullscreen(app);
 	if (resume || app.hiddenByShare) {
 		app.awaitShareCheck = true;
 		app.shareMonitor.recheck();
@@ -1384,29 +1780,25 @@ void recoverAfterSystemEvent(AppState& app, bool resume = false) {
 	app.pendingTopmostTime = now + 1.5; // some games re-assert topmost shortly after a mode switch
 }
 
-bool canPlayPetAudio(const AppState& app) {
-	return app.isVisible && !app.hiddenByFullscreen && !app.shielded() && !app.sessionSuspended && !app.screensAsleep;
-}
-
-bool isWideKeySound(PhysicalKey key) {
-	switch (key) {
-		case PhysicalKey::Space: case PhysicalKey::Enter: case PhysicalKey::Backspace:
-		case PhysicalKey::LeftShift: case PhysicalKey::RightShift: case PhysicalKey::CapsLock:
-			return true;
-		default:
-			return false;
-	}
-}
-
 void updateMeetingAudioPolling(AppState& app) {
 	const bool enabled = !app.screensAsleep && !app.sessionSuspended &&
-		(app.settings.autoHeadphonesOnMusic || app.settings.autoTuckInMeeting || app.settings.autoMuteInMeeting ||
+		(app.settings.autoHeadphonesOnMusic || app.settings.autoTuckInMeeting ||
 		 app.settings.interactionMode > 0 || app.settings.secretMoments || app.notes.prefs.enabled || app.desk.layout.count > 0);
 	AcquireSRWLockExclusive(&app.audio->audioThreadMu);
 	const bool unchanged = app.audio->audioPollingEnabled.exchange(enabled) == enabled;
 	if (!unchanged) app.audio->audioGeneration.fetch_add(1);
 	ReleaseSRWLockExclusive(&app.audio->audioThreadMu);
-	if (!unchanged) WakeAllConditionVariable(&app.audio->audioThreadCv);
+	if (!unchanged) {
+		app.audioProbeUntil=enabled&&app.audio->target.load()?nowSeconds()+3:0;
+		app.audioHealthySince=0;
+		WakeAllConditionVariable(&app.audio->audioThreadCv);
+	}
+}
+
+void observePlayback(AppState& app){
+	app.audio->target.store(app.hwnd);
+	app.audioProbeUntil=nowSeconds()+3;
+	updateMeetingAudioPolling(app);
 }
 
 void updateMeetingPresentation(AppState& app, double now) {
@@ -1415,7 +1807,6 @@ void updateMeetingPresentation(AppState& app, double now) {
 	const bool active = (flags & MeetingActive) != 0;
 	const bool headphones = app.settings.autoHeadphonesOnMusic && (flags & MeetingHeadphones) != 0;
 	const bool overtime = headphones && (flags & MeetingOvertime) != 0;
-	app.keySound.setMeetingMuted((active && app.settings.autoMuteInMeeting) || app.notes.quiet());
 	if (app.physics.isMusicPlaying != headphones || app.physics.isMeetingOvertime != overtime) {
 		app.physics.isMusicPlaying = headphones;
 		app.physics.isMeetingOvertime = overtime;
@@ -1423,26 +1814,28 @@ void updateMeetingPresentation(AppState& app, double now) {
 		app.nextFrameTime = std::min(app.nextFrameTime, now);
 	}
 
-	const bool canChange = app.isVisible && !app.screensAsleep && !app.sessionSuspended &&
-		!app.inContextMenu && !app.isDragging && !app.peekDragging && !app.isRotating && !app.settings.isEditMode;
+	// An automatic pose change releases capture and dismisses the game.
+	// Wait until the user finishes the gesture or closes the editor.
+	const bool canChange = app.isVisible && !app.hiddenByFullscreen && !app.screensAsleep && !app.sessionSuspended &&
+		!(app.settings.hideWhenSharing&&(app.awaitShareCheck||app.shareMonitor.pending()||app.shareMonitor.hidden())) &&
+		!app.inContextMenu && !app.rButtonDown && !app.pendingMenuAfterAlt && app.activeResizeCorner<0 &&
+		!app.isDragging && !app.pendingPetDrag && !app.peekDragging && !app.isRotating &&
+		!app.countdown.dragging() && app.desk.drag<0 && !app.wall.pressing() && !app.shielded() &&
+		!app.textDialogDepth && !app.shortcutGuard.isActionsSuspended() && !app.notePanel.visible() &&
+		!workingIn(app.settingsWnd) && !app.fetch.blocks(now) &&
+		!app.screenshotAvoidance.isAvoiding() && !app.settings.isEditMode;
 	const auto change = app.meetingVisibility.update(app.settings.autoTuckInMeeting,
-		active, (flags & MeetingTuckReady) != 0, app.isTucked, canChange);
+		active||(flags&MeetingSound), active&&(flags & MeetingTuckReady), app.isTucked, canChange);
 	if (change != MeetingVisibility::Change::None) setPeek(app, change == MeetingVisibility::Change::Tuck);
 
-	if ((flags & MeetingAccessDenied) != 0 && !app.audioWarningShown) {
-		app.audioWarningShown = true;
-		showTrayBalloon(app, app.settings.isEnglish ? L"Cat audio setup" : L"Cat 暂时无法检测播放声音",
-			app.settings.isEnglish
-				? L"Select a playback device in Settings > System > Sound. If access is managed, ask IT to check playback access."
-				: L"请在「设置 → 系统 → 声音」选择播放设备。若公司策略限制访问，请联系 IT 检查。");
-	}
+
 }
 
 DWORD WINAPI pollMeetingAudioThread(LPVOID param) {
 	std::unique_ptr<AudioRef> owner(static_cast<AudioRef*>(param));
 	AudioMonitor& app = **owner;
-	const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-	const bool comReady = SUCCEEDED(comResult) || comResult == RPC_E_CHANGED_MODE;
+	HRESULT comResult=E_FAIL;
+	bool comReady=false;
 	MeetingAudioTimeline timeline;
 	uint32_t previousGeneration = 0;
 	AcquireSRWLockExclusive(&app.audioThreadMu);
@@ -1458,9 +1851,13 @@ DWORD WINAPI pollMeetingAudioThread(LPVOID param) {
 		}
 
 		ReleaseSRWLockExclusive(&app.audioThreadMu);
+		if(!comReady){
+			comResult=CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+			comReady=SUCCEEDED(comResult)||comResult==RPC_E_CHANGED_MODE;
+		}
 		const auto sample = comReady
-			? meeting_audio::sampleExternalPlayback(app.keySound.isHoldingDevice())
-			: meeting_audio::Sample{};
+			? meeting_audio::sampleExternalPlayback()
+			: meeting_audio::Sample{false,false,comResult==E_ACCESSDENIED,true};
 		const double now = nowSeconds();
 		timeline.update(now, sample.playing, sample.sessionActive);
 		unsigned flags = 0;
@@ -1469,11 +1866,12 @@ DWORD WINAPI pollMeetingAudioThread(LPVOID param) {
 		if (timeline.shouldAutoTuck(now)) flags |= MeetingTuckReady;
 		if (timeline.overtime(now)) flags |= MeetingOvertime;
 		if (sample.accessDenied) flags |= MeetingAccessDenied;
+		if (sample.unavailable) flags |= MeetingPlaybackFailed;
 		if (sample.playing) flags |= MeetingSound;
-		app.audioObservation.store((static_cast<uint64_t>(generation) << 32) | flags);
+		publishPlayback(app,generation,flags);
 		AcquireSRWLockExclusive(&app.audioThreadMu);
 
-		const ULONGLONG deadline = GetTickCount64() + 250;
+		const ULONGLONG deadline = GetTickCount64() + (sample.unavailable ? (sample.accessDenied ? 60000 : 5000) : 250);
 		while (!(app.audioThreadStop.load() || app.audioGeneration.load() != generation)) {
 			const ULONGLONG cur = GetTickCount64();
 			if (cur >= deadline) break;
@@ -1485,56 +1883,110 @@ DWORD WINAPI pollMeetingAudioThread(LPVOID param) {
 	return 0;
 }
 
+void ensurePlaybackWorker(AppState& app,double now){
+	if(app.audioThread||!app.hwnd||app.audio->target.load()!=app.hwnd||app.sessionSuspended||
+	   app.screensAsleep||app.audio->audioThreadStop.load()||!app.audio->audioPollingEnabled.load()||
+	   now<app.retryPlaybackAt)return;
+	auto audioOwner = new AudioRef(app.audio);
+	app.audioThread = CreateThread(nullptr, 0, pollMeetingAudioThread, audioOwner, 0, nullptr);
+	if(!app.audioThread){
+		delete audioOwner;
+		app.retryPlaybackAt=now+15;
+		publishPlayback(*app.audio,app.audio->audioGeneration.load(),MeetingPlaybackFailed);
+	}else app.retryPlaybackAt=0;
+}
+
+// Startup can beat Explorer, and audio or files can recover while the
+// desktop is protected. Re-evaluate live issues instead of queueing text.
+const wchar_t* workspaceLockedHint(bool en){
+	return en?L"Workspace is read-only. Reload it under Desktop preferences.":L"工位为只读。请到「桌面偏好」重新读取工位。";
+}
+void reportServiceIssues(AppState& app,double now){
+	const WorkspaceIssue issue=app.desk.locked?WorkspaceIssue::Locked:
+			app.desk.retryAt?WorkspaceIssue::Retry:WorkspaceIssue::None;
+	if(issue==WorkspaceIssue::None)app.storageWarned=issue;
+	const auto& monitor=*app.audio;
+	const auto status=monitor.audioObservation.load();
+	const bool enabled=monitor.audioPollingEnabled.load();
+	const bool sampled=enabled&&(status>>32)==monitor.audioGeneration.load();
+	const unsigned flags=sampled?unsigned(status):0;
+	const bool problem=(flags&(MeetingAccessDenied|MeetingPlaybackFailed))||
+		(enabled&&!sampled&&app.audioProbeUntil&&now>=app.audioProbeUntil);
+	// Require an uninterrupted healthy interval. Disabling playback monitoring
+	// or changing sessions is not evidence that an access fault has cleared.
+	if(!sampled||problem)app.audioHealthySince=0;
+	else if(!app.audioHealthySince)app.audioHealthySince=now;
+	else if(now-app.audioHealthySince>=15)app.audioWarningShown=false;
+	if(app.input.isRawInputRegistered)app.inputWarningShown=false;
+	if(!app.notes.readOnly)app.notesWarningShown=false;
+	if(!app.settings.retryDogOnStartup)app.dogWarningShown=false;
+	if(!app.settings.screenshotConflictOnUpgrade)app.shortcutWarningShown=false;
+	if(now<app.nextServiceIssue||!app.isVisible||app.interactionFullscreen||app.inContextMenu||
+	   !app.trayIconRegistered||app.trayRequest.pending()||app.notes.quiet()||(flags&(MeetingSound|MeetingActive)))return;
+	if(!app.input.isRawInputRegistered&&!app.inputWarningShown&&app.inputRetryDelay!=.5){
+		const bool en=app.settings.isEnglish;
+		const auto hint=app.retryInputAt?
+			(en?L"Temporary input problem. Cat will retry automatically.":L"键鼠感应暂不可用，稍后会自动重试。"):
+			(en?L"Use your signed-in Windows desktop. If managed by policy, ask IT to check access.":
+			L"请在已登录的 Windows 桌面运行。若公司策略限制访问，请联系 IT 检查。");
+		app.inputWarningShown=showTrayBalloon(app,en?L"Cat input setup":L"Cat 暂时无法感应键盘和鼠标",hint);
+	}else if(app.notes.readOnly&&app.notes.prefs.enabled&&!app.notesWarningShown){
+		app.notesWarningShown=showTrayBalloon(app,app.settings.isEnglish?L"Paw Notes":L"猫爪便签",
+				app.settings.isEnglish?L"Notes are read-only. Check your Notes folder and choose Reload in Paw Notes.":
+				L"便签只读，原文件已保留。检查目录后可从纸盒重新读取。");
+	}else if(issue!=app.storageWarned){
+		const bool en=app.settings.isEnglish;
+		const auto* message=issue==WorkspaceIssue::Locked?workspaceLockedHint(en):
+			(en?L"Could not save your workspace. Retrying automatically.":L"工位保存失败，正在自动重试。");
+		if(showTrayBalloon(app,en?L"Cat workspace":L"Cat 工位布置",message))app.storageWarned=issue;
+	}else if(app.settings.screenshotConflictOnUpgrade&&!app.shortcutWarningShown){
+		app.shortcutWarningShown=showTrayBalloon(app,
+			app.settings.isEnglish ? L"Screenshot Shortcut Needs Re-Selection" : L"请重新选择截图避让快捷键",
+			app.settings.isEnglish
+				? L"The screenshot key conflicted with your Side Rest shortcut. Side Rest was kept. Open Settings → System to choose another screenshot key."
+				: L"截图避让与侧趴模式快捷键冲突。已保留侧趴模式快捷键，请在「设置 → 系统」重选截图避让键。");
+	}else if(app.settings.retryDogOnStartup&&!app.dogWarningShown){
+		app.dogWarningShown=showTrayBalloon(app,L"Cat",app.settings.isEnglish?L"Dog outfit unavailable. Restore the files, then choose Dog under Form & Skin.":L"犬装扮待恢复，暂时显示猫。补齐文件后到「形态与皮肤」选「狗」重试。");
+	}else if(problem&&!app.audioWarningShown&&now>=app.audioProbeUntil){
+		app.audioWarningShown=showTrayBalloon(app, app.settings.isEnglish ? L"Cat audio setup" : L"Cat 暂时无法检测播放声音",
+			app.settings.isEnglish
+				? L"Audio detection may miss meetings. Hide Cat to protect notes. Check Sound settings or ask IT."
+				: L"声音保护可能失效。开会前请手动隐身以保护便签。检查系统声音设置或联系 IT。");
+	}else return;
+	app.nextServiceIssue=now+15;
+}
+
 void housekeeping(AppState& app) {
 	double now = nowSeconds();
 	if (now < app.nextHousekeepingTime) return;
+	if(app.shareRetryAt&&now>=app.shareRetryAt&&app.hwnd&&!app.sessionSuspended&&!app.screensAsleep)
+		configureSharing(app);
 	syncSharing(app);
 	app.nextHousekeepingTime = now + 0.5;
 	if (!app.hwnd) return;
 	if (!app.trayIconRegistered) registerTrayIcon(app);
 
-	if (!app.input.isRawInputRegistered && !app.inputWarningShown) {
-		app.inputWarningShown = true;
-		showTrayBalloon(app, app.settings.isEnglish ? L"Cat input setup" : L"Cat 暂时无法感应键盘",
-			app.settings.isEnglish
-				? L"Use desktop CIMI in your signed-in Windows session. If company policy blocks Cat.exe, ask IT to approve it."
-				: L"请在已登录的 Windows 桌面运行 CIMI。若公司策略拦截 Cat.exe，请联系 IT 放行。");
-	}
-	bool fullscreenFg = isForegroundFullscreen(app.hwnd);
-	app.interactionFullscreen = fullscreenFg;
-
-	if (app.isVisible && app.settings.autoHideFullscreen) {
-		if (fullscreenFg) {
-			if (!app.hiddenByFullscreen) {
-				app.hiddenByFullscreen = true;
-				dismissAnnouncements(app);
-				app.keySound.pause();
-				ShowWindow(app.hwnd, SW_HIDE);
-			}
-		} else if (app.hiddenByFullscreen) {
-			app.hiddenByFullscreen = false;
-			skipCurrentHour(app);
-			if (!app.shielded() && !app.screensAsleep && !app.sessionSuspended) {
-				ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
-				app.lastTickTime = now;
-				app.lastRenderTime = now;
-				assertTopmost(app);
-			}
-		}
-	} else if (app.hiddenByFullscreen) {
+	if (!concealForFullscreen(app) && app.hiddenByFullscreen) {
 		app.hiddenByFullscreen = false;
 		skipCurrentHour(app);
 		if (app.isVisible && !app.shielded() && !app.sessionSuspended && !app.screensAsleep) {
 			ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
 			app.lastTickTime = now;
 			app.lastRenderTime = now;
+			app.nextFrameTime=0;
 			assertTopmost(app);
 		}
 	}
 
 	updateMeetingPresentation(app, now);
+	retryPetInput(app,now);
+	ensurePlaybackWorker(app,now);
+	updateTrayTip(app);
+	reportServiceIssues(app,now);
 	const bool effectivelyVisible = app.isVisible && !app.hiddenByFullscreen && !app.shielded() && !app.screensAsleep && !app.sessionSuspended;
 
+	if(!effectivelyVisible&&app.fetch.active()&&
+	   !(app.fetch.suspended()&&app.screenshotAvoidance.prepared()))app.fetch.stop();
 	if (effectivelyVisible && app.lastRenderTime > 0.0 && now - app.lastRenderTime > 2.0) {
 		recoverAfterSystemEvent(app);
 		return;
@@ -1545,7 +1997,7 @@ void housekeeping(AppState& app) {
 		if (app.pendingTopmostTime > 0.0 && now >= app.pendingTopmostTime) {
 			app.pendingTopmostTime = 0.0;
 			assertTopmost(app);
-		} else if (fullscreenFg || hasVisibleWindowAbove(app.hwnd)) {
+		} else if (app.interactionFullscreen || hasVisibleWindowAbove(app.hwnd)) {
 			assertTopmost(app);
 		}
 	}
@@ -1567,10 +2019,14 @@ void setClickThrough(HWND hwnd, bool transparent) {
 	}
 }
 
-const SkinSpec& activeSkin(const AppState& app) {
+const SkinSpec& savedCatSkin(const AppState& app) {
 	if (!app.settings.customSkin.empty())
 		if (const SkinSpec* s = app.skins.find(app.settings.customSkin)) return *s;
 	return builtInSkin(app.settings.coatTheme);
+}
+
+const SkinSpec& activeSkin(const AppState& app) {
+	return app.settings.dog?builtInSkin(CatCoatTheme::ClassicBlack):savedCatSkin(app);
 }
 
 const KeyboardSkinSpec& builtInKeyboardSkin(KeyboardTheme theme) {
@@ -1590,50 +2046,21 @@ const KeyboardSkinSpec& activeKeyboardSkin(const AppState& app) {
 }
 
 void refreshSettingsWindow(AppState& app);
-
-bool importSkinFile(AppState& app, const std::wstring& path) {
-	std::string id, error;
-	std::wstring base = path.substr(path.find_last_of(L"\\/") == std::wstring::npos ? 0 : path.find_last_of(L"\\/") + 1);
-	if (!app.skins.importFile(path, id, error)) {
-		std::wstring msg = L"「" + base + L"」：" + utf8ToWide(error);
-		MessageBoxW(app.menuOwnerHwnd, msg.c_str(), L"无法导入这个皮肤", MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
-		return false;
-	}
-	app.settings.overrideSkinIris = false;
-	app.settings.customSkin = id;
-	app.desk.needsLayout=true;
-	app.settings.saveToRegistry();
-	const SkinSpec* s = app.skins.find(id);
-	std::wstring msg = L"✓ 已换上「" + (s ? utf8ToWide(s->name) : std::wstring(L"新皮肤")) + L"」";
-	if (s && !s->author.empty()) msg += L"（作者：" + utf8ToWide(s->author) + L"）";
-	if (s) {
-		int dup = 0;
-		for (const auto& item : app.skins.skins) if (item.name == s->name) ++dup;
-		if (dup > 1) msg += L" · 存在同名皮肤，已附加短编号区分";
-	}
-	showTrayBalloon(app, app.settings.isEnglish ? L"Cat Skin" : L"Cat 皮肤", msg.c_str());
-	return true;
+void resetPetPosition(AppState& app, const POINT* anchor=nullptr){
+	if(app.shielded()||app.sessionSuspended||app.screensAsleep||app.hiddenByFullscreen)return;
+	rememberManualPose(app);
+	if(app.isTucked)setPeek(app,false);
+	cancelPetGesture(app);
+	if(app.settings.fullClickThrough)app.interactUntil=nowSeconds()+30;
+	// Recover position without replacing either form’s size, angle or facing.
+	POINT pointer{};
+	if(anchor)pointer=*anchor;else GetCursorPos(&pointer);
+ app.peekPositionChosen=false;app.peekOffsetFromBottom=0;
+ applyWindowScaleAndPosition(app,false,true,&pointer);
+	app.forceRedraw=true;app.nextFrameTime=0;
+	refreshSettingsWindow(app);
 }
-
-bool importKeyboardSkinFile(AppState& app, const std::wstring& path) {
-	std::string id, error;
-	size_t slash = path.find_last_of(L"\\/");
-	std::wstring base = path.substr(slash == std::wstring::npos ? 0 : slash + 1);
-	if (!app.kbLibrary.importFile(path, id, error)) {
-		std::wstring msg = L"「" + base + L"」：" + utf8ToWide(error);
-		MessageBoxW(app.menuOwnerHwnd, msg.c_str(),
-					app.settings.isEnglish ? L"Failed to Import Keyboard Skin" : L"无法导入这个键盘皮肤",
-					MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
-		return false;
-	}
-	app.settings.customKeyboard = id;
-	app.settings.saveToRegistry();
-	const KeyboardSkinSpec* kb = app.kbLibrary.find(id);
-	std::wstring msg = L"✓ 已换上键盘皮肤「" + (kb ? utf8ToWide(kb->name) : std::wstring(L"新键盘")) + L"」";
-	if (kb && !kb->author.empty()) msg += L"（作者：" + utf8ToWide(kb->author) + L"）";
-	showTrayBalloon(app, app.settings.isEnglish ? L"Cat Keyboard Skin" : L"Cat 键盘皮肤", msg.c_str());
-	return true;
-}
+#include "CompanionWin.hpp"
 
 bool hasExtensionIgnoreCase(const std::wstring& path, const wchar_t* targetExt) {
 	size_t slash = path.find_last_of(L"\\/");
@@ -1644,7 +2071,7 @@ bool hasExtensionIgnoreCase(const std::wstring& path, const wchar_t* targetExt) 
 
 void deskResult(AppState& app,catdesk::Result result,bool manual){
 	using R=catdesk::Result;
-	if(!manual && result==R::Old)return;
+	if(!manual&&(result==R::Old||result==R::Locked))return;
 	const bool en=app.settings.isEnglish;
 	if(result==R::Applied){
 		app.wall.workspaceChanged();
@@ -1655,44 +2082,15 @@ void deskResult(AppState& app,catdesk::Result result,bool manual){
 	switch(result){
 		case R::Applied:text=en?L"Saved on this PC. Drag an item to move it.":L"已应用到本机，可在桌面拖动摆件。";break;
 		case R::NoRoom:text=en?L"Put away an item or move a skin prop and try again.":L"这里放不下，请先收起一件或移开皮肤上的摆件。";break;
-		case R::Storage:case R::Locked:text=en?L"Could not save. The previous arrangement is intact.":L"未能保存，原来的工位已保留。";break;
+		case R::Locked:text=workspaceLockedHint(en);break;
+		case R::Storage:text=en?L"Could not save. The previous arrangement is intact.":L"未能保存，原来的工位已保留。";break;
 		case R::Old:text=en?L"Already applied or superseded. Your desk is unchanged.":L"已应用过或有更新的布置，工位保持原样。";break;
 		default:text=en?L"Reopen the local workshop to create a new .catdesk.":L"请从当前工坊重新生成 .catdesk 文件。";break;
 	}
-	if(!app.shielded()&&!app.sessionSuspended&&!app.screensAsleep&&!app.screenshotAvoidance.isAvoiding())
-		showTrayBalloon(app,en?L"Cat workspace":L"Cat 工位布置",text);
+	if(showTrayBalloon(app,en?L"Cat workspace":L"Cat 工位布置",text)&&result==R::Locked)
+		app.storageWarned=WorkspaceIssue::Locked;
 }
-void importDesk(AppState& app,const std::wstring& path){
-	app.desk.useSkin(activeSkin(app));
-	deskResult(app,app.desk.receive(path,false),true);
-}
-
-void importDroppedFiles(AppState& app, HDROP drop) {
-	UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-	std::vector<std::wstring> files;
-	for (UINT i = 0; i < count && i < 16; ++i) {
-		UINT len = DragQueryFileW(drop, i, nullptr, 0);
-		std::wstring f(len + 1, L'\0');
-		DragQueryFileW(drop, i, &f[0], len + 1);
-		f.resize(len);
-		files.push_back(f);
-	}
-	DragFinish(drop);
-	bool imported = false;
-	for (const auto& f : files) {
-		if (hasExtensionIgnoreCase(f,L"catdesk")) {
-			importDesk(app,f);
-		} else if (app.libraries.pending()) {
-			showTrayBalloon(app, L"Cat", app.settings.isEnglish ? L"Skins are loading. Try importing again shortly." : L"皮肤正在加载，请稍后再导入。");
-			break;
-		} else if (KeyboardSkinLibrary::looksLikeKeyboardFile(f)) {
-			imported = importKeyboardSkinFile(app, f) || imported;
-		} else if (hasExtensionIgnoreCase(f, L"kurocat")) {
-			imported = importSkinFile(app, f) || imported;
-		}
-	}
-	if (imported) refreshSettingsWindow(app);
-}
+#include "SkinImports.hpp"
 
 static std::wstring queryDefaultBrowserExe() {
 	using AssocQueryStringWFn = decltype(&AssocQueryStringW);
@@ -1730,9 +2128,9 @@ static std::wstring queryDefaultBrowserExe() {
 	return exe;
 }
 
-void openOfflineSkinWorkshop(AppState& app) {
+void openOfflineSkinWorkshop(AppState& app,bool dog,bool savedCopy,bool workspace) {
 	const std::wstring exePath = windows_startup::currentExecutablePath();
-	const auto check = windows_release::inspectLocalWorkshop(exePath, windows_release::kOfflineWorkshopVersion);
+	const auto check = windows_release::inspectLocalWorkshop(exePath, windows_release::kOfflineWorkshopVersion,dog);
 	if (check.status != windows_release::WorkshopStatus::Ok) {
 		const std::wstring msg = windows_release::formatWorkshopErrorMessage(check, app.settings.isEnglish);
 		MessageBoxW(app.hwnd,
@@ -1744,22 +2142,45 @@ void openOfflineSkinWorkshop(AppState& app) {
 
 	wchar_t resolved[32768]{};
 	const DWORD fullLen = GetFullPathNameW(check.indexPath.c_str(), ARRAYSIZE(resolved), resolved, nullptr);
-	const std::wstring fullPath = (fullLen > 0 && fullLen < ARRAYSIZE(resolved))
+	std::wstring fullPath = (fullLen > 0 && fullLen < ARRAYSIZE(resolved))
 		? std::wstring(resolved, fullLen)
 		: check.indexPath;
 
+	// Prepare both channels without invalidating the user's previous tab.
+	// A plain-file fallback does not receive the URL parameters.
+	catdesk::Delivery deskTicket,dogTicket;
+	auto opened=[&]{
+		if(!deskTicket.path.empty())app.desk.delivery=std::move(deskTicket);
+		if(dog)app.studio.accept(std::move(dogTicket));
+	};
 	app.desk.load();app.desk.useSkin(activeSkin(app));
 	std::wstring fileUrl = windows_release::buildWorkshopFileUrl(fullPath, windows_release::kOfflineWorkshopVersion);
-	if(!fileUrl.empty())fileUrl+=(app.settings.isEnglish?L"&lang=en":L"&lang=zh")+app.desk.open(nowSeconds(),-1);
+	if(!fileUrl.empty()){
+		fileUrl+=app.settings.isEnglish?L"&lang=en":L"&lang=zh";
+		FILETIME clock{};GetSystemTimeAsFileTime(&clock);
+		const ULONGLONG ticks=(ULONGLONG(clock.dwHighDateTime)<<32)|clock.dwLowDateTime;
+		fileUrl+=L"&sentAt="+std::to_wstring(ticks/10000-11644473600000ULL);
+		if(workspace)fileUrl+=L"&view=desk";
+		const double now=nowSeconds();
+		const auto desk=app.desk.open(now,-1,&deskTicket);
+		if(dog){
+			fileUrl+=companion::dogWorkshopQuery(app.settings,savedCopy);
+			const auto ticket=app.studio.prepare(now,dogTicket);
+			// The two editors accept different file types and have separate
+			// tickets. Only the desk fragment travels to the workspace page.
+			fileUrl+=ticket.empty()?L"#catdog=":ticket;
+			fileUrl+=L"&"+desk.substr(1);
+		}else fileUrl+=desk;
+	}
 	const std::wstring browserExe = queryDefaultBrowserExe();
 	if (!browserExe.empty() && !fileUrl.empty()) {
 		const std::wstring args = L"\"" + fileUrl + L"\"";
 		const auto res = ShellExecuteW(app.hwnd, L"open", browserExe.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
-		if (reinterpret_cast<INT_PTR>(res) > 32) return;
+		if (reinterpret_cast<INT_PTR>(res) > 32) {opened();return;}
 	}
 	if (!fileUrl.empty()) {
 		const auto urlRes = ShellExecuteW(app.hwnd, L"open", fileUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-		if (reinterpret_cast<INT_PTR>(urlRes) > 32) return;
+		if (reinterpret_cast<INT_PTR>(urlRes) > 32) {opened();return;}
 	}
 	const auto result = ShellExecuteW(app.hwnd, L"open", fullPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 	if (reinterpret_cast<INT_PTR>(result) > 32) return;
@@ -1771,35 +2192,6 @@ void openOfflineSkinWorkshop(AppState& app) {
 		fallbackMsg.c_str(),
 		app.settings.isEnglish ? L"Couldn’t Open the Offline Skin Workshop" : L"无法打开皮肤离线工厂",
 		MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
-}
-
-void chooseSkinFile(AppState& app) {
-	typedef BOOL (WINAPI *GetOpenFileNameFn)(LPOPENFILENAMEW);
-	HMODULE dlg = LoadLibraryW(L"comdlg32.dll");
-	auto getOpen = dlg ? (GetOpenFileNameFn)(void*)GetProcAddress(dlg, "GetOpenFileNameW") : nullptr;
-	if (!getOpen) {
-		if (dlg) FreeLibrary(dlg);
-		MessageBoxW(app.hwnd, app.settings.isEnglish ? L"Drop the .kurocat or .catdesk file onto Cat." : L"无法打开文件选择框，请把 .kurocat 或 .catdesk 文件拖到小猫身上。", L"Cat 皮肤", MB_OK | MB_ICONWARNING);
-		return;
-	}
-	wchar_t file[MAX_PATH * 4] = {0};
-	OPENFILENAMEW ofn = {};
-	ofn.lStructSize = sizeof(ofn);
-	ofn.hwndOwner = app.hwnd;
-	ofn.lpstrFilter = app.settings.isEnglish ?
-		L"Cat skins and workspaces\0*.kurocat;*.catdesk\0All files\0*.*\0" :
-		L"Cat 皮肤与工位布置\0*.kurocat;*.catdesk\0所有文件\0*.*\0";
-	ofn.lpstrFile = file;
-	ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
-	ofn.lpstrTitle = app.settings.isEnglish ? L"Import Skin or Workspace" : L"导入猫咪皮肤或工位布置";
-	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR;
-	BOOL ok = getOpen(&ofn);
-	FreeLibrary(dlg);
-	if (ok) {
-		if (hasExtensionIgnoreCase(file,L"catdesk")) importDesk(app,file);
-		else if (KeyboardSkinLibrary::looksLikeKeyboardFile(file)) importKeyboardSkinFile(app, file);
-		else importSkinFile(app, file);
-	}
 }
 
 void refreshSettingsWindow(AppState& app);
@@ -2187,28 +2579,19 @@ bool promptRenameDialog(HWND owner, bool english, const wchar_t* title, const wc
 	return true;
 }
 
-bool promptRenamePet(AppState& app) {
-	const bool en = app.settings.isEnglish;
-	HWND owner = app.settingsWnd && IsWindow(app.settingsWnd) ? app.settingsWnd : app.menuOwnerHwnd;
-	std::wstring nextName = app.settings.petName;
-	if (!promptRenameDialog(
-			owner, en,
-			en ? L"Rename Pet" : L"\u91CD\u547D\u540D\u684C\u5BA0",
-			en ? L"Pet Name" : L"\u684C\u5BA0\u540D\u5B57",
-			en ? L"Up to 16 chars \u00B7 Leave blank for \u4E8C\u72D7; syncs CIMI on save"
-			 : L"\u6700\u591A 16 \u5B57 \u00B7 \u7559\u7A7A\u6062\u590D\u300C\u4E8C\u72D7\u300D\uFF0C\u4FDD\u5B58\u540E\u540C\u6B65 CIMI \u53E3\u4EE4",
-			nextName, static_cast<int>(CatSettings::maxPetNameLength), /*allowEmpty=*/true)) {
-		return false;
-	}
-
+bool savePetName(AppState& app,const std::wstring& nextName) {
+	const bool en=app.settings.isEnglish;
+	HWND owner=app.settingsWnd;
 	if (!app.settings.setPetName(nextName)) {
 		MessageBoxW(owner, en ? L"Could not save the pet name." : L"\u684C\u5BA0\u540D\u5B57\u4FDD\u5B58\u5931\u8D25\u3002",
 					L"Cat", MB_OK | MB_ICONWARNING);
 		return false;
 	}
+	retireSpeech(app,true,false,true);
 	const auto sync = cimi::syncInstalledSkillName(app.settings.petName, CatSettings::defaultPetName);
-	refreshSettingsWindow(app);
-	if (sync == cimi::SkillSync::failed) {
+	app.nameChangedElsewhere=false;
+	app.nameSyncFailed=sync==cimi::SkillSync::failed;
+	if (app.nameSyncFailed) {
 		MessageBoxW(owner,
 			en ? L"The name was saved, but the installed CIMI skill description could not be updated. You can still say \u4E8C\u72D7."
 			 : L"\u540D\u5B57\u5DF2\u4FDD\u5B58\uFF0CCIMI \u7684\u6280\u80FD\u63CF\u8FF0\u6682\u65F6\u672A\u80FD\u66F4\u65B0\u3002\u4ECD\u53EF\u7528\u300C\u4E8C\u72D7\u300D\u5524\u9192\u3002",
@@ -2223,6 +2606,7 @@ bool promptRenameSkin(AppState& app, std::string id) {
 	const bool en = app.settings.isEnglish;
 	HWND owner = app.settingsWnd && IsWindow(app.settingsWnd) ? app.settingsWnd : app.menuOwnerHwnd;
 	std::wstring nextName = utf8ToWide(s->name);
+	TextDialog input(app);
 	if (!promptRenameDialog(
 			owner, en,
 			en ? L"Rename Skin" : L"\u91CD\u547D\u540D\u76AE\u80A4",
@@ -2233,10 +2617,11 @@ bool promptRenameSkin(AppState& app, std::string id) {
 		return false;
 	}
 
+	if(input.interrupted())return false;
 	std::string newNameUtf8 = wideToUtf8(nextName);
 	std::string newId, err;
 	if (!app.skins.rename(id, newNameUtf8, newId, err)) {
-		MessageBoxW(owner, utf8ToWide(err).c_str(),
+		MessageBoxW(owner, en ? L"Check that the original is accessible, unchanged and the new name is available." : utf8ToWide(err).c_str(),
 					en ? L"Rename Failed" : L"\u91CD\u547D\u540D\u5931\u8D25", MB_OK | MB_ICONWARNING);
 		return false;
 	}
@@ -2254,11 +2639,12 @@ void confirmDeleteSkin(AppState& app) {
 	if (!skin || !app.skins.canDelete(id)) return;
 
 	const bool en = app.settings.isEnglish;
-	auto name = utf8ToWide(app.skins.displayName(*skin));
+	auto name = companion::CatTitles(app,false).title(*skin);
+	TextDialog input(app);
 	if(!promptRenameDialog(app.settingsWnd,en,en ? L"Delete Skin" : L"删除皮肤",
 			en ? L"Permanently delete this skin?" : L"永久删除这款皮肤？",
 			en ? L"Only the copy in Cat will be removed." : L"仅移除 Cat 中的副本，原文件仍可重新导入。",
-			name,0,true,true))return;
+			name,0,true,true)||input.interrupted())return;
 	if (!app.skins.remove(id)) {
 		MessageBoxW(app.settingsWnd, en ? L"Couldn’t delete this skin." : L"无法删除这款皮肤。",
 					en ? L"Delete Skin" : L"删除皮肤", MB_OK | MB_ICONWARNING);
@@ -2327,18 +2713,12 @@ enum CtrlId : int {
 	ID_CHK_HOURLY,
 	ID_PET_NAME,
 	ID_PET_NAME_NOTE,
-	ID_PRIVACY_NOTE,
+	ID_PRIVACY_NOTE, // reserved
 	ID_SAVE_PET_NAME,
 	ID_CHK_MEETING_TUCK,
-	ID_CHK_MEETING_MUTE,
-	ID_CHK_ALWAYS_HUNT,
-	ID_KEY_SOUND,
-	ID_KEY_SOUND_VOLUME,
-	ID_KEY_SOUND_VALUE,
-	ID_PURR_MODE,
-	ID_PURR_VOLUME,
-	ID_PURR_VALUE,
-	ID_HEADER_TITLE,
+	// Keep the IDs of the surviving controls stable across upgrades.
+	ID_CHK_ALWAYS_HUNT = 2058,
+	ID_HEADER_TITLE = 2065,
 	ID_LBL_COAT,
 	ID_LBL_KB,
 	ID_LBL_EYE,
@@ -2346,16 +2726,12 @@ enum CtrlId : int {
 	ID_LBL_SCALE,
 	ID_LBL_TYPING_LIMB,
 	ID_LBL_MARQUEE_MODE,
-	ID_LBL_KEY_SOUND,
-	ID_LBL_KEY_SOUND_VOL,
-	ID_LBL_PURR_MODE,
-	ID_LBL_PURR_VOL,
-	ID_LBL_PEEK_SHORTCUT,
+	ID_LBL_PEEK_SHORTCUT = 2077,
 	ID_LBL_PET_NAME,
 	ID_LBL_PRIVACY,
 	ID_LBL_LANG,
 	ID_CHK_MOUSE_BUBBLES,
-	ID_PET_NAME_VAL,
+	ID_PET_NAME_VAL, // legacy IDs reserved
 	ID_BTN_RENAME_PET,
 	ID_AUTOSTART_NOTE,
 	ID_CHK_HIDE_SCREENSHOTS,
@@ -2376,75 +2752,306 @@ enum CtrlId : int {
 	ID_INTERACTION_MODE,
 	ID_INTERACTION_NOTE,
 	ID_CHK_SECRET_MOMENTS,
-	ID_SECRET_NOTE,
+	ID_SECRET_NOTE, // reserved
 	ID_NOTES, ID_NOTES_LOOK, ID_NOTES_HEALTH, ID_NOTES_CHORD, ID_NOTES_HINT, ID_SETTINGS_CLOSE,
-	ID_CHK_HIDE_SHARE, ID_SHARE_NOTE
+	ID_CHK_HIDE_SHARE, ID_SHARE_NOTE,
+	ID_REST_SAMPLE, ID_SEPARATE_DOG, ID_NOTES_LABEL, ID_NOTES_CLEAR, ID_NOTES_RESET,
+	ID_CANCEL_PET_NAME, ID_PRIVACY_HIDE, ID_MEETING_HIDE, ID_SCREENSHOT_CANCEL,
+	ID_SCALE_HINT, ID_AUDIO_NOTE, ID_REST_HINT, ID_NAME_RULES, ID_NAME_PREVIEW,
+	ID_HIDE_HINT, ID_PHONES_HINT, ID_TOP_HINT, ID_SCREENSHOT_ACTIVE, ID_SCREENSHOT_HELP,
+	ID_TEMP_COUNT, ID_TEMP_RESTORE, ID_TEMP_KEEP
 };
 
+std::wstring draftName(HWND hwnd){
+	auto edit=GetDlgItem(hwnd,ID_PET_NAME);
+	std::wstring raw(GetWindowTextLengthW(edit)+1,L'\0');
+	raw.resize(GetWindowTextW(edit,raw.data(),int(raw.size())));
+	return raw;
+}
+void syncName(AppState& app,bool revert=false){
+	auto win=app.settingsWnd;
+	if(!win)return;
+	if(revert)SetDlgItemTextW(win,ID_PET_NAME,app.settings.petName.c_str());
+	const auto raw=draftName(win);
+	size_t used=0;
+	const auto name=CatSettings::normalizedPetName(raw,&used);
+	const auto remaining=std::to_wstring(CatSettings::maxPetNameLength-used);
+	auto msg=app.settings.isEnglish ? L"Display name “"+name+L"” · "+remaining+L" units left"
+		:L"播报与气泡将显示「"+name+L"」 · 剩余 "+remaining+L" 单位";
+	const bool retry=app.nameSyncFailed&&raw==app.settings.petName;
+	const bool en=app.settings.isEnglish;
+	SetDlgItemTextW(win,ID_SAVE_PET_NAME,retry?(en?L"Retry":L"重试"):(en?L"Save":L"保存"));
+	if(retry){
+		if(app.nameChangedElsewhere)msg=en?L"CIMI name changed. Restart Cat to reload.":L"CIMI 名字记录已变更，请重启桌宠重新读取。";
+		else msg=en?L"CIMI sync failed. Retry or use 二狗.":L"CIMI 描述未同步。可重试或用「二狗」唤醒。";
+	}
+	SetDlgItemTextW(win,ID_NAME_PREVIEW,msg.c_str());
+	EnableWindow(GetDlgItem(win,ID_CANCEL_PET_NAME),raw!=app.settings.petName);
+}
+bool saveName(AppState& app){
+	auto raw=draftName(app.settingsWnd);
+	if(raw==app.settings.petName){
+		if(app.nameSyncFailed){
+			bool saved=false;
+			const auto live=CatSettings::loadPetName(&saved);
+			app.nameChangedElsewhere=!saved||live!=raw;
+			if(!app.nameChangedElsewhere)
+				app.nameSyncFailed=cimi::syncInstalledSkillName(raw,CatSettings::defaultPetName)!=cimi::SkillSync::updated;
+			syncName(app);
+		}
+		return true;
+	}
+	if(!savePetName(app,raw))return false;
+	syncName(app,true);
+	return true;
+}
+void syncTemporary(AppState& a,bool force=false){
+	HWND w=a.settingsWnd;
+	if(!w)return;
+	int seconds=a.settings.fullClickThrough?int(std::ceil(std::max(0.,a.interactUntil-nowSeconds()))):0;
+	if(!seconds)a.interactUntil=0;
+	if(!force&&a.shownClickSeconds==seconds)return;
+	const bool active=seconds>0,en=a.settings.isEnglish;
+	bool changed=a.shownClickSeconds<0||active!=(a.shownClickSeconds>0);
+	a.shownClickSeconds=seconds;
+	if(active){
+		auto n=std::to_wstring(seconds);
+		auto label=en?L"Clickable "+n+L"s · Ends after dragging":L"临时可点 · "+n+L" 秒或拖完恢复穿透";
+		SetDlgItemTextW(w,ID_TEMP_COUNT,label.c_str());
+		if(changed||force){
+			SetDlgItemTextW(w,ID_TEMP_RESTORE,en?L"Restore now":L"恢复穿透");
+			SetDlgItemTextW(w,ID_TEMP_KEEP,en?L"Keep clickable":L"永久关闭穿透");
+		}
+	}
+	if(!changed)return;
+	const auto focus=GetFocus();
+	if(!active&&(focus==GetDlgItem(w,ID_TEMP_KEEP)||focus==GetDlgItem(w,ID_TEMP_RESTORE)))
+		SetFocus(GetDlgItem(w,ID_TAB_0+a.settingsTab));
+	ShowWindow(GetDlgItem(w,ID_HEADER_SUB),active?SW_HIDE:SW_SHOWNA);
+	for(int id:{ID_TEMP_COUNT,ID_TEMP_RESTORE,ID_TEMP_KEEP})
+		ShowWindow(GetDlgItem(w,id),active?SW_SHOWNA:SW_HIDE);
+}
+void changeClickThrough(AppState& a,bool on,bool announceOff){
+	a.interactUntil=0;
+	a.settings.fullClickThrough=on;
+	companion::reconcileClickThrough(a);
+	syncTemporary(a);
+	a.settings.saveToRegistry();
+	if(a.settingsWnd)CheckDlgButton(a.settingsWnd,ID_CHK_CLICKTHROUGH,on?BST_CHECKED:BST_UNCHECKED);
+	a.forceRedraw=true;
+	a.nextFrameTime=0;
+	const bool en=a.settings.isEnglish;
+	if(on){
+		const wchar_t* hint=a.clickThroughRegistered?
+			(en?L"Press Ctrl+Alt+Shift+P or right-click the tray icon and choose Turn off click-through.":
+				L"按 Ctrl+Alt+Shift+P，或右键托盘图标选择「永久关闭穿透」。"):
+			(en?L"Right-click the tray icon and choose Turn off click-through. Hold Alt to drag your pet.":
+				L"右键托盘图标选择「永久关闭穿透」。按住 Alt 可拖动桌宠。");
+		showTrayBalloon(a,en?L"Mouse click-through on":L"已开启完全鼠标穿透",hint);
+	}else if(announceOff){
+		showTrayBalloon(a,en?L"Mouse click-through off":L"已关闭完全鼠标穿透",
+			en?L"You can drag, pet or right-click your desktop pet.":L"可以直接拖动、摸头或右键打开菜单了。");
+	}
+}
+void syncScaleHint(AppState& a){
+	const int requested=int(std::lround(a.settings.scale*100));
+	RECT rc{};
+	const float basis=a.isTucked?130.f*.94f/.92f:float(CatPhysics::CanvasWidth);
+	const int actual=a.hwnd&&GetClientRect(a.hwnd,&rc)&&rc.right>0 ?
+		int(std::lround(rc.right*100.f/basis)):requested;
+	auto msg=(a.settings.isEnglish?L"Requested ":L"请求 ")+std::to_wstring(requested)
+		+(a.settings.isEnglish?L"%   Actual ":L"%   实际 ")+std::to_wstring(actual)+L"%";
+	SetDlgItemTextW(a.settingsWnd,ID_SCALE_HINT,msg.c_str());
+}
+void syncPrivacyHint(AppState& app){
+	if(!app.settingsWnd)return;
+	const bool en=app.settings.isEnglish;
+	SetDlgItemTextW(app.settingsWnd,ID_HIDE_HINT,app.settings.privacySaveFailed?
+		(en?L"Save unverified. High is on for now. Select again to retry.":L"无法确认保存，本次已开启高防窥。请重新选择以重试。"):
+		app.settings.privacyNeedsConfirmation?
+		(en?L"Unknown setting. High privacy is on. Choose a level to confirm.":L"旧防窥设置无法识别，已先开启高防窥。请重新选择保护级别。"):
+		(en?L"To hide your pet completely, choose Manual Hide.":L"要完全隐藏桌宠，请选「手动隐身」。"));
+}
+void syncDirection(AppState& app){
+	const auto& s=app.settings;
+	const bool en=s.isEnglish;
+	std::wstring label=en?L"Flip Horizontal (Current Form)":L"水平镜像翻转（当前形态）";
+	if(s.dog){
+		label=s.flipHorizontal?(en?L"Mouse left":L"鼠标在左"):(en?L"Mouse right":L"鼠标在右");
+		label+=s.dogPeekFlipped()?(en?L" · Rest mirrored":L" · 侧趴镜像"):(en?L" · Rest original":L" · 侧趴原向");
+	}
+	SetDlgItemTextW(app.settingsWnd,ID_CHK_FLIP,label.c_str());
+	CheckDlgButton(app.settingsWnd,ID_CHK_FLIP,s.flipHorizontal?BST_CHECKED:BST_UNCHECKED);
+	if(auto sample=GetDlgItem(app.settingsWnd,ID_REST_SAMPLE))InvalidateRect(sample,nullptr,FALSE);
+}
+
+std::wstring shortcutButton(std::wstring title){
+	if(title.size()>17){
+		for(size_t n=0;(n=title.find(L" + ",n))!=title.npos;++n)title.replace(n,3,L"+");
+	}
+	return title;
+}
+bool pendingShortcutConflict(const AppState& a) {
+	return a.hasPendingPeekEdit&&a.hasPendingScreenshotEdit&&
+		windows_shortcut::chordsEqual(a.pendingPeekChord,a.pendingScreenshotChord);
+}
+const wchar_t* duplicateKeyMessage(bool en){
+	return en?L"Side Rest and screenshot shortcuts must differ.":L"侧趴与截图不能使用同一个快捷键。";
+}
 bool noteConflict(const AppState& a, windows_shortcut::Chord c) {
-	return a.notes.prefs.enabled && windows_shortcut::chordsEqual(c,a.noteKey);
+	return windows_shortcut::chordsEqual(c,a.noteKey);
 }
 void suspendNoteKey(AppState& a) {
-	if(a.noteKeyId)UnregisterHotKey(a.menuOwnerHwnd,a.noteKeyId);
+	if(a.noteKeyId)UnregisterHotKey(a.hotkeyOwner(),a.noteKeyId);
 	a.noteKeyId=0;
 }
-bool tryNoteKey(AppState& a,windows_shortcut::Chord c) {
+// Keep the previous registration until Windows and the profile both accept the new binding.
+int reserveNoteKey(AppState& a,windows_shortcut::Chord c) {
 	using namespace windows_shortcut;
-	if(!a.menuOwnerHwnd || !isValidPeekChord(c) ||
+	if(!a.hotkeyOwner() || !isValidPeekChord(c) ||
 		 chordsEqual(c,{a.settings.hideHotkeyVirtualKey,a.settings.hideHotkeyModifiers}) ||
-		 checkPeekConflict(c,{a.settings.screenshotHotkeyVirtualKey,a.settings.screenshotHotkeyModifiers})!=ConflictKind::None) return false;
-	if(a.noteKeyId&&chordsEqual(c,a.noteKey))return true;
-	int id=a.noteKeyId==114?115:114;
-	if(!RegisterHotKey(a.menuOwnerHwnd,id,c.mods|MOD_NOREPEAT,c.vk))return false;
-	suspendNoteKey(a);a.noteKeyId=id;a.noteKey=c;return true;
+		 checkPeekConflict(c,{a.settings.screenshotHotkeyVirtualKey,a.settings.screenshotHotkeyModifiers})!=ConflictKind::None) return 0;
+	if(a.noteKeyId&&chordsEqual(c,a.noteKey))return a.noteKeyId;
+	const int id=a.noteKeyId==114?115:114;
+	return RegisterHotKey(a.hotkeyOwner(),id,c.mods|MOD_NOREPEAT,c.vk)?id:0;
+}
+void activateNoteKey(AppState& a,int id,windows_shortcut::Chord c) {
+	if(id!=a.noteKeyId)suspendNoteKey(a);
+	a.noteKeyId=id;
+	a.noteKey=c;
+}
+bool tryNoteKey(AppState& a,windows_shortcut::Chord c) {
+	const int id=reserveNoteKey(a,c);
+	if(!id)return false;
+	activateNoteKey(a,id,c);
+	return true;
+}
+constexpr windows_shortcut::Chord defaultNoteKey{'N',MOD_CONTROL|MOD_ALT};
+UINT editorCommand(windows_shortcut::Chord chord){
+	if(chord.mods!=MOD_CONTROL)return 0;
+	switch(chord.vk){
+		case 'A':return EM_SETSEL;
+		case 'C':return WM_COPY;
+		case 'X':return WM_CUT;
+		case 'V':return WM_PASTE;
+		case 'Z':return WM_UNDO;
+		default:return 0;
+	}
+}
+// A registered hotkey consumes keystrokes before EDIT sees WM_CHAR.
+// Only dispatch the exact active chord to one of our foreground editors.
+bool handleEditorCommand(AppState& a,windows_shortcut::Chord chord){
+	UINT command=editorCommand(chord);
+	if(!command)return false;
+	auto h=GetFocus();
+	if(!h||!IsWindowVisible(h)||!IsWindowEnabled(h)||GetForegroundWindow()!=GetAncestor(h,GA_ROOT))return false;
+	bool name=editingPetName(a);
+	if(!name&&!a.notePanel.focusedEditor(h))return false;
+	if(!a.shielded()&&!a.textDialogDepth&&!(name?a.nameComposing:a.notePanel.composingText()))
+		SendMessageW(h,command,0,command==EM_SETSEL?-1:0);
+	return true;
 }
 void syncNotesControls(AppState& a,const wchar_t* msg=nullptr){
 	HWND h=a.settingsWnd;if(!h||!IsWindow(h))return;
 	bool en=a.settings.isEnglish, on=a.notes.prefs.enabled;
+	if(a.notes.readOnly&&!a.recordingNote){
+		if(!on&&a.notePanel.hasAttachedDraft())msg=en?L"Click again to recover pending edits.":L"再点开关找回旧签草稿，请先复制。";
+		else if(!on)msg=en?L"Files changed. Click again to reload and enable.":L"便签文件变动，再点开关重读并启用。";
+		else msg=en?L"Read-only. Reload in Paw Notes.":L"当前只读，请在纸盒重新读取。";
+	}
 	CheckDlgButton(h,ID_NOTES,on?BST_CHECKED:BST_UNCHECKED);
 	SetDlgItemTextW(h,ID_NOTES,en?L"Paw Notes":L"猫爪便签");
-	SetDlgItemTextW(h,ID_NOTES_LOOK,en?L"Appearance":L"便签外观");
-	SetDlgItemTextW(h,ID_NOTES_HEALTH,en?L"Health":L"健康提醒");
-	auto txt=windows_shortcut::formatShortcutCaption(a.noteKey,en,true);
+	SetDlgItemTextW(h,ID_NOTES_LOOK,en?L"Appearance…":L"便签外观…");
+	SetDlgItemTextW(h,ID_NOTES_HEALTH,en?L"Health…":L"健康提醒…");
+	auto txt=shortcutButton(windows_shortcut::formatShortcutCaption(a.noteKey,en,true));
 	SetDlgItemTextW(h,ID_NOTES_CHORD,a.recordingNote?(en?L"Press keys…":L"按下组合键…"):txt.c_str());
-	SetDlgItemTextW(h,ID_NOTES_HINT,msg?msg:a.noteUnavailable?
+	a.noteKeyError=msg||(!a.recordingNote&&a.noteUnavailable);
+	SetDlgItemTextW(h,ID_NOTES_HINT,msg?msg:a.recordingNote?(en?L"Esc cancels":L"Esc 取消"):a.noteUnavailable?
 		(en?L"Shortcut in use. Click to choose another.":L"快捷键已被占用，请点击上方组合键重新设置。"):
-		(en?L"Click the box to view notes. Click the shortcut to change it.":L"点纸盒查看便签，按快捷键写一张。点击上方组合键可更改。"));
+		on&&editorCommand(a.noteKey)?
+		(en?L"Global shortcut. May override editing in other apps.":L"这是全局快捷键，可能占用其他应用的编辑键。"):
+		(en?L"Click to record and save. Click the box to view notes.":L"点按录制，立即保存。点纸盒查看便签。"));
+	EnableWindow(GetDlgItem(h,ID_NOTES_CLEAR),on&&!a.recordingNote&&a.noteKey.vk);
+	EnableWindow(GetDlgItem(h,ID_NOTES_RESET),on&&!a.recordingNote&&(a.noteUnavailable||!(a.noteKey==defaultNoteKey)));
 	for(int id:{ID_NOTES_LOOK,ID_NOTES_HEALTH,ID_NOTES_CHORD})EnableWindow(GetDlgItem(h,id),on);
 	InvalidateRect(h,nullptr,FALSE);
 }
 void resumeNoteKey(AppState& a){
-	if(!a.notes.prefs.enabled) {suspendNoteKey(a);a.noteUnavailable=false;}
-	else if(!a.shortcutGuard.isActionsSuspended()) a.noteUnavailable=!tryNoteKey(a,a.noteKey);
+	if(!a.notes.prefs.enabled||!a.noteKey.vk) {suspendNoteKey(a);a.noteUnavailable=false;}
+	else if(!a.textDialogDepth&&!a.shortcutGuard.isActionsSuspended()) a.noteUnavailable=!tryNoteKey(a,a.noteKey);
+}
+bool saveNoteKey(AppState& a,windows_shortcut::Chord next){
+	const bool en=a.settings.isEnglish;
+	if((a.hasPendingPeekEdit&&windows_shortcut::chordsEqual(next,a.pendingPeekChord))||
+		(a.hasPendingScreenshotEdit&&windows_shortcut::chordsEqual(next,a.pendingScreenshotChord))){
+		syncNotesControls(a,en?L"That shortcut is pending on another setting.":L"该组合已用于待保存的快捷键，请换一个。");
+		return false;
+	}
+	const int staged=next.vk?reserveNoteKey(a,next):0;
+	if(next.vk&&!staged){
+		syncNotesControls(a,en?L"Unavailable. Use Ctrl, Alt or Win with another key.":L"组合无效或已占用，保留原设置。请搭配 Ctrl、Alt 或 Win。");
+		return false;
+	}
+	// A stored zero means deliberately unbound. An absent key uses the default.
+	const DWORD value=MAKELONG(next.vk,next.mods);
+	if(!a.settings.storeShortcut({{L"PawNoteShortcut",value}})){
+		if(staged&&staged!=a.noteKeyId)UnregisterHotKey(a.hotkeyOwner(),staged);
+		syncNotesControls(a,en?L"Save unconfirmed. Kept the previous setting.":L"保存未确认，本次保留原设置。");
+		return false;
+	}
+	activateNoteKey(a,staged,next);
+	a.noteUnavailable=false;
+	syncNotesControls(a);
+	return true;
 }
 void suspendGlobalPeekHotkey(AppState& app) {
 	suspendNoteKey(app);
-	if (app.menuOwnerHwnd && app.peekHotkeyId) {
-		UnregisterHotKey(app.menuOwnerHwnd, app.peekHotkeyId);
+	if (app.hotkeyOwner() && app.peekHotkeyId) {
+		UnregisterHotKey(app.hotkeyOwner(), app.peekHotkeyId);
 		app.peekHotkeyId = 0;
 	}
 }
 
+int reservePeekHotkey(AppState& app,UINT modifiers,UINT key) {
+	if(!app.hotkeyOwner())return 0;
+	if(app.peekHotkeyId&&app.peekHotkeyModifiers==modifiers&&app.peekHotkeyKey==key)return app.peekHotkeyId;
+	const int id=app.peekHotkeyId==HOTKEY_PEEK_ID?HOTKEY_PEEK_NEXT_ID:HOTKEY_PEEK_ID;
+	return RegisterHotKey(app.hotkeyOwner(),id,modifiers|MOD_NOREPEAT,key)?id:0;
+}
+void activatePeekHotkey(AppState& app,int id,UINT modifiers,UINT key) {
+	if(app.peekHotkeyId&&app.peekHotkeyId!=id)UnregisterHotKey(app.hotkeyOwner(),app.peekHotkeyId);
+	app.peekHotkeyId=id;
+	app.peekHotkeyModifiers=modifiers;
+	app.peekHotkeyKey=key;
+}
 bool ensureRegisteredPeekHotkey(AppState& app, UINT modifiers, UINT key) {
-	if (!app.menuOwnerHwnd) return false;
-	if (app.peekHotkeyId && app.peekHotkeyModifiers == modifiers && app.peekHotkeyKey == key) {
-		return true;
-	}
-	const int nextId = app.peekHotkeyId == HOTKEY_PEEK_ID ? HOTKEY_PEEK_NEXT_ID : HOTKEY_PEEK_ID;
-	if (!RegisterHotKey(app.menuOwnerHwnd, nextId, modifiers | MOD_NOREPEAT, key)) {
-		return false;
-	}
-	if (app.peekHotkeyId) UnregisterHotKey(app.menuOwnerHwnd, app.peekHotkeyId);
-	app.peekHotkeyId = nextId;
-	app.peekHotkeyModifiers = modifiers;
-	app.peekHotkeyKey = key;
+	const int id=reservePeekHotkey(app,modifiers,key);
+	if(!id)return false;
+	activatePeekHotkey(app,id,modifiers,key);
 	return true;
 }
 
 void resumeGlobalPeekHotkey(AppState& app) {
-	if (!app.menuOwnerHwnd || app.shortcutGuard.isActionsSuspended()) return;
+	if (!app.hotkeyOwner() || app.textDialogDepth || app.shortcutGuard.isActionsSuspended()) return;
 	ensureRegisteredPeekHotkey(app, app.settings.hideHotkeyModifiers, app.settings.hideHotkeyVirtualKey);
 	resumeNoteKey(app);
+}
+
+void installPetHotkeys(AppState& app){
+	const auto host=app.hotkeyOwner();
+	if(!host)return;
+	if(!app.clickThroughRegistered){
+		const auto c=windows_shortcut::kClickThroughChord;
+		app.clickThroughRegistered=RegisterHotKey(host,HOTKEY_CLICKTHROUGH_ID,c.mods|MOD_NOREPEAT,c.vk)!=FALSE;
+	}
+	resumeGlobalPeekHotkey(app);
+}
+
+void removePetHotkeys(AppState& app){
+	suspendGlobalPeekHotkey(app);
+	if(app.clickThroughRegistered&&app.hotkeyOwner())
+		UnregisterHotKey(app.hotkeyOwner(),HOTKEY_CLICKTHROUGH_ID);
+	app.clickThroughRegistered=false;
 }
 
 UINT currentAsyncModifierMask() {
@@ -2456,6 +3063,7 @@ UINT currentAsyncModifierMask() {
 	return mods;
 }
 
+void refreshShortcutAvailability(AppState&);
 void pollShortcutReleaseGuard(AppState& app, double now) {
 	if (!app.shortcutGuard.isWaitingForRelease()) return;
 	const UINT vk = app.shortcutGuard.trackedMainKey();
@@ -2463,6 +3071,7 @@ void pollShortcutReleaseGuard(AppState& app, double now) {
 	const UINT heldMods = currentAsyncModifierMask();
 	if (app.shortcutGuard.pollRelease(now, mainDown, heldMods)) {
 		resumeGlobalPeekHotkey(app);
+		refreshShortcutAvailability(app);
 	}
 }
 
@@ -2474,22 +3083,36 @@ void syncPeekShortcutControls(AppState& app, const wchar_t* feedback = nullptr, 
 	const bool recording = app.shortcutGuard.isRecordingPeek() && !app.recordingNote;
 	const std::wstring caption = recording
 		? (english ? L"Press a shortcut…" : L"请按下新的快捷键…")
-		: windows_shortcut::formatShortcutCaption(shown, english, true);
+		: shortcutButton(windows_shortcut::formatShortcutCaption(shown, english, true));
 	SetDlgItemTextW(app.settingsWnd, ID_PEEK_SHORTCUT, caption.c_str());
 	if (HWND btn = GetDlgItem(app.settingsWnd, ID_PEEK_SHORTCUT)) InvalidateRect(btn, nullptr, FALSE);
 	if (HWND saveBtn = GetDlgItem(app.settingsWnd, ID_BTN_PEEK_SAVE)) {
-		const bool canSave = !recording && app.hasPendingPeekEdit && windows_shortcut::isValidPeekChord(app.pendingPeekChord);
+		const bool retry=!app.peekHotkeyId&&!app.shortcutGuard.isActionsSuspended();
+		const bool canSave=!recording&&(app.hasPendingPeekEdit||retry)&&windows_shortcut::isValidPeekChord(shown);
+		SetWindowTextW(saveBtn,retry&&!app.hasPendingPeekEdit?(english?L"Retry":L"重试"):(english?L"Save":L"保存"));
 		EnableWindow(saveBtn, canSave ? TRUE : FALSE);
 		InvalidateRect(saveBtn, nullptr, FALSE);
 	}
 
+	EnableWindow(GetDlgItem(app.settingsWnd,ID_PEEK_SHORTCUT_RESET),!recording&&
+		(app.hasPendingPeekEdit||!(saved==windows_shortcut::kDefaultPeekChord)));
+	if(!feedback&&app.hasPendingPeekEdit&&!recording){
+		const auto conflict=windows_shortcut::checkPeekConflict(shown,{app.settings.screenshotHotkeyVirtualKey,app.settings.screenshotHotkeyModifiers});
+		if(pendingShortcutConflict(app))feedback=duplicateKeyMessage(english);
+		else if(noteConflict(app,shown))feedback=english?L"Already used for Paw Notes.":L"这个组合键已用于猫爪便签。";
+		else if(conflict!=windows_shortcut::ConflictKind::None)feedback=windows_shortcut::conflictMessage(conflict,english);
+		if(feedback){
+			isError=true;
+			EnableWindow(GetDlgItem(app.settingsWnd,ID_BTN_PEEK_SAVE),FALSE);
+		}
+	}
 	app.peekNoteIsError = isError;
 	std::wstring defaultNote;
 	if (!feedback) {
 		if (recording) {
 			defaultNote = english
-				? L"Press Ctrl / Alt / Win + key. Esc cancels; Cat stays still while recording."
-				: L"按 Ctrl / Alt / Win + 按键，Esc 取消；录制期间桌宠暂停触发。";
+				? L"Press Ctrl / Alt / Win + a key. Esc cancels. Pet actions pause while recording."
+				: L"按 Ctrl / Alt / Win + 按键，Esc 取消。录制期间桌宠暂停触发。";
 		} else if (app.hasPendingPeekEdit && windows_shortcut::isValidPeekChord(app.pendingPeekChord)) {
 			const std::wstring pendingText = windows_shortcut::formatShortcutCaption(app.pendingPeekChord, english, true);
 			defaultNote = english
@@ -2498,18 +3121,29 @@ void syncPeekShortcutControls(AppState& app, const wchar_t* feedback = nullptr, 
 		} else if (!app.peekHotkeyId && !app.shortcutGuard.isActionsSuspended()) {
 			app.peekNoteIsError = true;
 			defaultNote = english
-				? L"This shortcut is unavailable. Choose another combination."
-				: L"当前快捷键无法注册，请换一个组合。";
+				? L"Shortcut in use. Retry or choose another combination."
+				: L"快捷键被占用，请重试或换一个组合。";
 		} else {
 			const std::wstring savedText = windows_shortcut::formatShortcutCaption(saved, english, true);
 			defaultNote = english
-				? (L"Active: " + savedText + L" · Click to record a new shortcut.")
-				: (L"当前生效：" + savedText + L" · 点击按钮可重新录制。");
+				? (L"Active: " + savedText + L" · Click to record.")
+				: (L"已生效：" + savedText + L" · 点击按钮可重新录制。");
+		}
+		if(!recording&&!isError&&!app.peekNoteIsError&&editorCommand(shown)){
+			auto text=windows_shortcut::formatShortcutCaption(shown,english,true);
+			defaultNote=(app.hasPendingPeekEdit?(english?L"Pending: ":L"待保存："):(english?L"Active: ":L"已生效："))+
+				text+(english?L" · May override editing in other apps.":L" · 可能占用其他应用的编辑键。");
 		}
 		feedback = defaultNote.c_str();
 	}
 	SetDlgItemTextW(app.settingsWnd, ID_PEEK_SHORTCUT_NOTE, feedback);
 	if (HWND noteWnd = GetDlgItem(app.settingsWnd, ID_PEEK_SHORTCUT_NOTE)) InvalidateRect(noteWnd, nullptr, TRUE);
+}
+
+void refreshShortcutAvailability(AppState& a){
+	if(!a.settingsWnd)return;
+	if(!a.peekNoteIsError||!a.peekHotkeyId)syncPeekShortcutControls(a);
+	if(a.noteUnavailable||!a.noteKeyError)syncNotesControls(a);
 }
 
 bool replacePeekHotkey(AppState& app, UINT modifiers, UINT key, bool showSavedToast = false) {
@@ -2544,7 +3178,9 @@ bool replacePeekHotkey(AppState& app, UINT modifiers, UINT key, bool showSavedTo
 			: L"请松开快捷键后再点保存。");
 		return false;
 	}
-	if (!ensureRegisteredPeekHotkey(app, candidate.mods, candidate.vk)) {
+	const bool retry=prevKey==candidate.vk&&prevMods==candidate.mods;
+	const int staged=reservePeekHotkey(app,candidate.mods,candidate.vk);
+	if (!staged) {
 		resumeGlobalPeekHotkey(app);
 		syncPeekShortcutControls(app, app.settings.isEnglish
 			? L"That combination is in use or reserved by Windows. Try another."
@@ -2554,19 +3190,20 @@ bool replacePeekHotkey(AppState& app, UINT modifiers, UINT key, bool showSavedTo
 
 	app.settings.hideHotkeyModifiers = candidate.mods;
 	app.settings.hideHotkeyVirtualKey = candidate.vk;
-	if (!app.settings.saveToRegistry()) {
+	if (!retry&&!app.settings.saveSideRestKey()) {
 		app.settings.hideHotkeyModifiers = prevMods;
 		app.settings.hideHotkeyVirtualKey = prevKey;
-		if (!app.shortcutGuard.isActionsSuspended()) ensureRegisteredPeekHotkey(app, prevMods, prevKey);
+		if (staged!=app.peekHotkeyId) UnregisterHotKey(app.hotkeyOwner(),staged);
 		syncPeekShortcutControls(app, app.settings.isEnglish
-			? L"Failed to save shortcut to registry. Previous setting kept."
-			: L"写入设置失败，已保留原隐藏桌宠快捷键。", true);
+			? L"Save unconfirmed. Kept the previous setting."
+			: L"保存未确认，本次保留原设置。", true);
 		return false;
 	}
 
+	activatePeekHotkey(app,staged,candidate.mods,candidate.vk);
 	app.hasPendingPeekEdit = false;
 	app.pendingPeekChord = {};
-	if (showSavedToast) {
+	if (showSavedToast&&!retry) {
 		const std::wstring keyText = windows_shortcut::formatShortcutCaption(candidate, app.settings.isEnglish, true);
 		const std::wstring msg = app.settings.isEnglish
 			? (L"Saved: " + keyText)
@@ -2580,11 +3217,11 @@ bool replacePeekHotkey(AppState& app, UINT modifiers, UINT key, bool showSavedTo
 
 void cancelPeekShortcutRecording(AppState& app, bool waitForRelease = false, UINT releaseVk = 0) {
 	const bool wasRecording = app.shortcutGuard.isRecordingPeek();
-	if (app.recordingNote){app.recordingNote=false;syncNotesControls(app);}
+	const bool note=app.recordingNote;
+	if (note){app.recordingNote=false;syncNotesControls(app);}
 	const bool hadPending = app.hasPendingPeekEdit;
 	if (!wasRecording && !hadPending) return;
-	app.hasPendingPeekEdit = false;
-	app.pendingPeekChord = {};
+	if(!note){app.hasPendingPeekEdit = false;app.pendingPeekChord = {};}
 	if (wasRecording) {
 		if (waitForRelease) {
 			app.shortcutGuard.enterWaitRelease(releaseVk);
@@ -2612,8 +3249,19 @@ void syncScreenshotManualPicker(AppState& app, windows_shortcut::Chord shown) {
 	setModChk(ID_CHK_SS_MOD_SHIFT, (mods & MOD_SHIFT) != 0);
 	setModChk(ID_CHK_SS_MOD_WIN, (mods & MOD_WIN) != 0);
 	if (HWND keyCb = GetDlgItem(app.settingsWnd, ID_COMBO_SS_KEY)) {
-		const int idx = shown.vk ? windows_shortcut::findManualKeyIndex(shown.vk) : -1;
-		SendMessageW(keyCb, CB_SETCURSEL, idx >= 0 ? static_cast<WPARAM>(idx) : static_cast<WPARAM>(-1), 0);
+		// Recorded keys such as Tab need a visible selection too. Keep a
+		// single temporary item, never modify the translation table.
+		const int count=int(windows_shortcut::manualKeyOptions().size());
+		if(SendMessageW(keyCb,CB_GETCOUNT,0,0)>count)SendMessageW(keyCb,CB_DELETESTRING,count,0);
+		const UINT vk=shown.vk?shown.vk:windows_shortcut::kDefaultScreenshotChord.vk;
+		int idx=windows_shortcut::findManualKeyIndex(vk);
+		if(idx<0){
+			auto label=windows_shortcut::formatShortcutCaption({vk,MOD_CONTROL},app.settings.isEnglish,true);
+			if(label.rfind(L"Ctrl + ",0)==0)label.erase(0,7);
+			idx=int(SendMessageW(keyCb,CB_ADDSTRING,0,LPARAM(label.c_str())));
+			if(idx>=0)SendMessageW(keyCb,CB_SETITEMDATA,idx,vk);
+		}
+		SendMessageW(keyCb,CB_SETCURSEL,idx,0);
 		InvalidateRect(keyCb, nullptr, FALSE);
 	}
 	app.settingsUpdating = prevUpdating;
@@ -2626,8 +3274,8 @@ void syncScreenshotShortcutControls(AppState& app, const wchar_t* feedback = nul
 	const windows_shortcut::Chord shown = app.hasPendingScreenshotEdit ? app.pendingScreenshotChord : saved;
 	const bool recording = app.shortcutGuard.isRecordingScreenshot();
 	const std::wstring caption = recording
-		? (english ? L"Press screenshot key…" : L"请按下截图快捷键…")
-		: windows_shortcut::formatShortcutCaption(shown, english, false);
+		? (english ? L"Press keys…" : L"请按下截图快捷键…")
+		: shortcutButton(windows_shortcut::formatShortcutCaption(shown, english, true));
 	SetDlgItemTextW(app.settingsWnd, ID_SCREENSHOT_HOTKEY, caption.c_str());
 	if (HWND btn = GetDlgItem(app.settingsWnd, ID_SCREENSHOT_HOTKEY)) InvalidateRect(btn, nullptr, FALSE);
 	if (HWND saveBtn = GetDlgItem(app.settingsWnd, ID_BTN_SCREENSHOT_SAVE)) {
@@ -2643,45 +3291,64 @@ void syncScreenshotShortcutControls(AppState& app, const wchar_t* feedback = nul
 		syncScreenshotManualPicker(app, shown);
 	}
 
+	const auto key=windows_shortcut::formatShortcutCaption(saved,english,true);
+	const bool active=app.settings.hideInScreenshots&&saved.isValid();
+	auto status=(active?(english?L"Active: ":L"当前生效："):(english?L"Saved: ":L"当前保存："))+key;
+	SetDlgItemTextW(app.settingsWnd,ID_SCREENSHOT_ACTIVE,status.c_str());
+	EnableWindow(GetDlgItem(app.settingsWnd,ID_SCREENSHOT_CANCEL),recording||app.hasPendingScreenshotEdit);
+	EnableWindow(GetDlgItem(app.settingsWnd,ID_BTN_SCREENSHOT_RESET),!recording&&
+		(app.hasPendingScreenshotEdit||!(saved==windows_shortcut::kDefaultScreenshotChord)));
+	for(int id:{ID_CHK_SS_MOD_CTRL,ID_CHK_SS_MOD_ALT,ID_CHK_SS_MOD_SHIFT,ID_CHK_SS_MOD_WIN,ID_COMBO_SS_KEY})
+		EnableWindow(GetDlgItem(app.settingsWnd,id),!recording);
+	if(!feedback&&app.hasPendingScreenshotEdit&&!recording&&shown.isValid()){
+		const auto conflict=windows_shortcut::checkScreenshotConflict(shown,{app.settings.hideHotkeyVirtualKey,app.settings.hideHotkeyModifiers});
+		if(pendingShortcutConflict(app))feedback=duplicateKeyMessage(english);
+		else if(noteConflict(app,shown))feedback=english?L"Already used for Paw Notes.":L"这个组合键已用于猫爪便签。";
+		else if(conflict!=windows_shortcut::ConflictKind::None)feedback=windows_shortcut::conflictMessage(conflict,english);
+		if(feedback){
+			isError=true;
+			EnableWindow(GetDlgItem(app.settingsWnd,ID_BTN_SCREENSHOT_SAVE),FALSE);
+		}
+	}
 	app.screenshotNoteIsError = isError;
 	std::wstring defaultNote;
 	if (!feedback) {
 		if (recording) {
 			defaultNote = english
-				? L"Press ` (below Esc), F1–F12, PrtScn, or Ctrl/Alt combo. Esc cancels; or pick below."
-				: L"按下 ·（Esc下方）、F1–F12 或组合键，Esc 取消；若被截图软件占用可在下方手动选。";
+				? L"Press `, F1–F15, PrtScn or a combination. Esc cancels."
+				: L"按下 ·（Esc下方）、F1–F15 或组合键，Esc 取消；若被截图软件占用可在下方手动选。";
 		} else if (app.hasPendingScreenshotEdit) {
 			if (shown.isValid()) {
-				const std::wstring keyText = windows_shortcut::formatShortcutCaption(shown, english, false);
+				const std::wstring keyText = windows_shortcut::formatShortcutCaption(shown, english, true);
 				defaultNote = english
 					? (L"Pending: " + keyText + L" (click Save to apply, Esc cancels)")
 					: (L"待保存：" + keyText + L"（点击「保存」后生效，按 Esc 取消）");
 			} else {
 				app.screenshotNoteIsError = true;
 				defaultNote = english
-					? L"Letters/digits need Ctrl, Alt, or Win. Single keys: ` / F1–F12 / PrtScn."
-					: L"字母/数字键需勾选 Ctrl、Alt 或 Win；单键可选 · / F1–F12 / PrtScn。";
+					? L"Letters/digits need Ctrl, Alt, or Win. Single keys: ` / F1–F15 / PrtScn."
+					: L"字母/数字键需勾选 Ctrl、Alt 或 Win；单键可选 · / F1–F15 / PrtScn。";
 			}
 		} else if (app.settings.screenshotConflictOnUpgrade) {
 			app.screenshotNoteIsError = true;
 			defaultNote = english
-				? L"Previous screenshot key conflicted with Hide Mode. Hide Mode kept; pick a new key."
-				: L"升级检测到与隐藏桌宠键冲突，已保留隐藏桌宠键，请重选截图避让键。";
+				? L"Previous screenshot key conflicted with Side Rest. Side Rest kept; pick a new key."
+				: L"升级检测到与侧趴模式键冲突，已保留侧趴模式键，请重选截图避让键。";
 		} else if (!app.settings.hideInScreenshots) {
-			defaultNote = english ? L"Screenshot hiding is off. The saved key is inactive."
-														: L"截图避让已关闭，保存的快捷键暂不生效。";
+			defaultNote = english ? L"Screenshot hiding is off. The saved key is inactive and does not block capture."
+														: L"截图避让已关闭，保存的快捷键暂不生效，不拦截原截图工具。";
 		} else if (!app.captureExclusionConfirmed) {
 			defaultNote = english ? L"Windows exclusion unconfirmed. Match the shortcut to your snipping tool."
-														: L"系统未确认窗口排除，请将快捷键设为实际截图键，使用选区避让。";
+														: L"系统未确认窗口排除。请匹配实际截图按键，不拦截原截图工具。";
 		} else if (saved.isValid()) {
 			const std::wstring keyText = windows_shortcut::formatShortcutCaption(saved, english, false);
 			defaultNote = english
-				? (L"Active: " + keyText + L" (passive watch, won’t block capture tools)")
-				: (L"已生效：" + keyText + L"（截图时自动隐藏，不拦截原截图工具）");
+				? (L"Active: " + keyText + L" (does not block capture tools)")
+				: (L"已生效：" + keyText + L"（不拦截原截图工具）");
 		} else {
 			defaultNote = english
 				? L"No custom key set. Still hides for Win+Shift+S, PrtScn & common snippers."
-				: L"未设自定义键；仍自动防截屏并避让 Win+Shift+S、PrtScn 与常见截图。";
+				: L"未设自定义键。仍避让 Win+Shift+S、PrtScn 与常见截图。";
 		}
 		feedback = defaultNote.c_str();
 	}
@@ -2706,12 +3373,21 @@ void cancelScreenshotShortcutRecording(AppState& app, bool waitForRelease = fals
 	syncScreenshotShortcutControls(app);
 }
 
+void stopRecording(AppState& a){
+	if(!a.shortcutGuard.isRecording())return;
+	a.recordingNote=false;
+	a.shortcutGuard.forceIdle();
+	resumeGlobalPeekHotkey(a);
+	syncNotesControls(a);
+	syncPeekShortcutControls(a);
+	syncScreenshotShortcutControls(a);
+}
 bool commitScreenshotShortcut(AppState& app, windows_shortcut::Chord candidate) {
 	candidate = windows_shortcut::normalizedChord(candidate);
 	if (!candidate.isValid()) {
 		syncScreenshotShortcutControls(app, app.settings.isEnglish
-			? L"Invalid shortcut. Choose ` / F1–F12 / PrtScn or add Ctrl / Alt / Win."
-			: L"快捷键无效：请选 · / F1–F12 / PrtScn，或搭配 Ctrl / Alt / Win。", true);
+			? L"Invalid shortcut. Choose ` / F1–F15 / PrtScn or add Ctrl / Alt / Win."
+			: L"快捷键无效：请选 · / F1–F15 / PrtScn，或搭配 Ctrl / Alt / Win。", true);
 		return false;
 	}
 	const windows_shortcut::Chord savedHide{ app.settings.hideHotkeyVirtualKey, app.settings.hideHotkeyModifiers };
@@ -2736,13 +3412,13 @@ bool commitScreenshotShortcut(AppState& app, windows_shortcut::Chord candidate) 
 	app.settings.screenshotHotkeyModifiers = candidate.mods;
 	app.settings.screenshotHotkeyConfigured = true;
 	app.settings.screenshotConflictOnUpgrade = false;
-	if (!app.settings.saveToRegistry()) {
+	if (!app.settings.saveCaptureKey()) {
 		app.settings.screenshotHotkeyVirtualKey = prevKey;
 		app.settings.screenshotHotkeyModifiers = prevMods;
 		app.settings.screenshotHotkeyConfigured = prevConfigured;
 		app.settings.screenshotConflictOnUpgrade = prevConflict;
 		syncScreenshotShortcutControls(app, app.settings.isEnglish
-			? L"Failed to save shortcut to registry. Previous setting kept."
+			? L"Save unconfirmed. Kept the previous setting."
 			: L"写入设置失败，已保留原截图快捷键。", true);
 		return false;
 	}
@@ -2782,16 +3458,19 @@ void stageScreenshotManualSelection(AppState& app) {
 		const auto& opts = windows_shortcut::manualKeyOptions();
 		if (sel >= 0 && static_cast<size_t>(sel) < opts.size()) {
 			vk = opts[static_cast<size_t>(sel)].vk;
+		}else if(sel==LRESULT(opts.size())){
+			auto extra=SendMessageW(keyCb,CB_GETITEMDATA,sel,0);
+			if(extra>0&&extra<=254)vk=UINT(extra);
 		}
 	}
 	if (vk == 0) {
 		vk = app.hasPendingScreenshotEdit && app.pendingScreenshotChord.vk
 			? app.pendingScreenshotChord.vk
-			: (app.settings.screenshotHotkeyVirtualKey ? app.settings.screenshotHotkeyVirtualKey : VK_OEM_3);
+			: (app.settings.screenshotHotkeyVirtualKey ? app.settings.screenshotHotkeyVirtualKey : windows_shortcut::kDefaultScreenshotChord.vk);
 	}
 	app.pendingScreenshotChord = { vk, mods };
-	app.hasPendingScreenshotEdit = true;
-	syncScreenshotShortcutControls(app, nullptr, false, false);
+	app.hasPendingScreenshotEdit = !(app.pendingScreenshotChord==windows_shortcut::Chord{app.settings.screenshotHotkeyVirtualKey,app.settings.screenshotHotkeyModifiers});
+	syncScreenshotShortcutControls(app);
 }
 
 UINT resolveRecordedVirtualKey(const MSG& message) {
@@ -2833,20 +3512,51 @@ bool handleSettingsShortcutMessage(AppState& app, const MSG& message) {
 	}
 
 	if (!inSettings) return false;
+	if(app.nameComposing&&message.hwnd==GetDlgItem(app.settingsWnd,ID_PET_NAME))return false;
+	// Let the IME, an expanded list, and shortcut capture finish first.
+	// Route keyboard activation through the same buttons as a pointer click.
+	if(message.message==WM_KEYDOWN&&!app.shortcutGuard.isRecording()){
+		const HWND from=message.hwnd;
+		const UINT key=UINT(message.wParam);
+		const int id=GetDlgCtrlID(from);
+		const UINT mods=currentMessageModifierMask(message);
+		wchar_t cls[32]{};GetClassNameW(from,cls,32);
+		if(!_wcsicmp(cls,L"ComboBox")&&SendMessageW(from,CB_GETDROPPEDSTATE,0,0))return false;
+		const bool repeat=(message.lParam&(1LL<<30))!=0;
+		const bool cycle=(key==VK_TAB&&(mods==MOD_CONTROL||mods==(MOD_CONTROL|MOD_SHIFT)))||
+			((key==VK_PRIOR||key==VK_NEXT)&&mods==MOD_CONTROL);
+		const bool tabKey=!mods&&id>=ID_TAB_0&&id<=ID_TAB_2&&
+			(key==VK_LEFT||key==VK_RIGHT||key==VK_HOME||key==VK_END);
+		if(cycle||tabKey){
+			if(repeat||GetCapture())return true;
+			int index=cycle?app.settingsTab:id-ID_TAB_0;
+			const bool back=key==VK_LEFT||key==VK_PRIOR||(mods&MOD_SHIFT);
+			index=key==VK_HOME?0:key==VK_END?2:(index+(back?2:1))%3;
+			auto target=GetDlgItem(app.settingsWnd,ID_TAB_0+index);
+			if(target&&IsWindowEnabled(target)){SetFocus(target);SendMessageW(target,BM_CLICK,0,0);}
+			return true;
+		}
+		if(key==VK_RETURN&&!mods&&!_wcsicmp(cls,L"Button")&&
+			(GetWindowLongPtrW(from,GWL_STYLE)&BS_TYPEMASK)==BS_OWNERDRAW){
+			if(!repeat&&!GetCapture()&&IsWindowEnabled(from)&&IsWindowVisible(from))SendMessageW(from,BM_CLICK,0,0);
+			return true;
+		}
+		if(key==VK_ESCAPE&&!mods&&repeat)return true;
+	}
+	if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN&&!app.shortcutGuard.isRecording()&&
+			message.hwnd==GetDlgItem(app.settingsWnd,ID_PET_NAME)){
+		saveName(app);return true;
+	}
 
 	if ((message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) && message.wParam == VK_ESCAPE &&
 		!app.shortcutGuard.isRecording()) {
-		if (app.hasPendingPeekEdit || app.hasPendingScreenshotEdit) {
-			if (app.hasPendingPeekEdit) {
-				app.hasPendingPeekEdit = false;
-				app.pendingPeekChord = {};
-				syncPeekShortcutControls(app);
-			}
-			if (app.hasPendingScreenshotEdit) {
-				app.hasPendingScreenshotEdit = false;
-				app.pendingScreenshotChord = {};
-				syncScreenshotShortcutControls(app);
-			}
+		if(message.hwnd==GetDlgItem(app.settingsWnd,ID_PET_NAME)){
+			syncName(app,true);return true;
+		}
+		if(app.settingsTab==1&&app.hasPendingPeekEdit){cancelPeekShortcutRecording(app);return true;}
+		if(app.settingsTab==2&&app.hasPendingScreenshotEdit){cancelScreenshotShortcutRecording(app);return true;}
+		if(message.message==WM_KEYDOWN&&!currentMessageModifierMask(message)&&!GetCapture()){
+			PostMessageW(app.settingsWnd,WM_CLOSE,0,0);
 			return true;
 		}
 		return false;
@@ -2873,17 +3583,10 @@ bool handleSettingsShortcutMessage(AppState& app, const MSG& message) {
 
 	const windows_shortcut::Chord chord = windows_shortcut::normalizedChord({ key, modifiers });
 	if(app.recordingNote){
-		bool ok=tryNoteKey(app,chord);
 		app.recordingNote=false;
-		if(ok) {
-			DWORD data=MAKELONG(chord.vk,chord.mods);
-			LONG rc=RegSetKeyValueW(HKEY_CURRENT_USER,L"Software\\Cat.V1_CXMT",L"PawNoteShortcut",REG_DWORD,&data,sizeof(data));
-			app.noteUnavailable=false;
-			syncNotesControls(app,rc==ERROR_SUCCESS?nullptr:(app.settings.isEnglish?L"Active until exit only.":L"写入设置失败，本次有效。"));
-		}else{
-			syncNotesControls(app,app.settings.isEnglish?L"Choose another key with Ctrl, Alt or Win. Previous setting kept.":L"组合无效或已占用，已保留原设置。请搭配 Ctrl、Alt 或 Win。");
-		}
+		saveNoteKey(app,chord);
 		app.shortcutGuard.enterWaitRelease(chord.vk);
+		syncPeekShortcutControls(app);
 		return true;
 	}
 	if (app.shortcutGuard.isRecordingPeek()) {
@@ -2894,7 +3597,7 @@ bool handleSettingsShortcutMessage(AppState& app, const MSG& message) {
 			return true;
 		}
 		app.pendingPeekChord = chord;
-		app.hasPendingPeekEdit = true;
+		app.hasPendingPeekEdit = !(chord==windows_shortcut::Chord{app.settings.hideHotkeyVirtualKey,app.settings.hideHotkeyModifiers});
 		app.shortcutGuard.enterWaitRelease(chord.vk);
 		syncPeekShortcutControls(app);
 		return true;
@@ -2902,30 +3605,39 @@ bool handleSettingsShortcutMessage(AppState& app, const MSG& message) {
 
 	if (!chord.isValid()) {
 		syncScreenshotShortcutControls(app, app.settings.isEnglish
-			? L"Use ` (below Esc), F1–F12, PrtScn, or add Ctrl / Alt / Win."
-			: L"请使用 ·（Esc下方）、F1–F12、PrtScn 或加上 Ctrl / Alt 组合键。", true, false);
+			? L"Use ` (below Esc), F1–F15, PrtScn, or add Ctrl / Alt / Win."
+			: L"请使用 ·（Esc下方）、F1–F15、PrtScn 或加上 Ctrl / Alt 组合键。", true, false);
 		return true;
 	}
 	app.pendingScreenshotChord = chord;
-	app.hasPendingScreenshotEdit = true;
+	app.hasPendingScreenshotEdit = !(chord==windows_shortcut::Chord{app.settings.screenshotHotkeyVirtualKey,app.settings.screenshotHotkeyModifiers});
 	app.shortcutGuard.enterWaitRelease(chord.vk);
 	syncScreenshotShortcutControls(app);
 	return true;
 }
 
 void selectPrivacy(AppState& app, KeyboardPrivacy mode) {
-	if (mode == app.settings.keyboardPrivacy) return;
+	const bool confirm=app.settings.privacyNeedsConfirmation;
+	if (mode == app.settings.keyboardPrivacy&&!confirm) return;
 	pauseSecrets(app);
-	if (mode!=KeyboardPrivacy::Off) {
+	auto shield=[&] {
 		// Hide private pixels before a potentially slow settings write.
 		app.wall.hide();
 		if (!app.peekIds.empty()) {app.peekGreeting.dismiss();app.peekIds.clear();}
 		app.notePanel.close();
-	}
-	app.settings.keyboardPrivacy = mode;
+	};
+	if(mode!=KeyboardPrivacy::Off)shield();
+	app.input.quarantineHeld();
 	app.physics.clearKeyPresentation();
 	app.physics.clearMouseBubbles();
-	app.settings.saveToRegistry();
+	const bool saved=app.settings.savePrivacy(mode);
+	if(!saved){
+		if(mode==KeyboardPrivacy::Off)shield();
+		mode=KeyboardPrivacy::High;
+	}
+	app.settings.keyboardPrivacy=mode;
+	app.settings.privacyNeedsConfirmation=app.settings.privacySaveFailed=!saved;
+	syncPrivacyHint(app);
 	if (app.settingsWnd) SendMessageW(GetDlgItem(app.settingsWnd, ID_PRIVACY_COMBO), CB_SETCURSEL, static_cast<WPARAM>(mode), 0);
 	app.forceRedraw = true;
 	app.nextFrameTime = nowSeconds();
@@ -2962,26 +3674,27 @@ constexpr double toastDuration(ToastKind kind) {
 			kind==ToastKind::HourlyReport ? 5.0 : kind==ToastKind::Interaction ? 7.0 : 12.0;
 }
 
-void startGreeting(AppState& app, std::wstring text, ToastKind kind) {
-	if (text.empty()) return;
+bool startGreeting(AppState& app, std::wstring text, ToastKind kind) {
+	if (text.empty()||app.fetch.blocks(nowSeconds())) return false;
 	// Use the same announcement slot and renderer. Only the scheduled / opening
 	// producers write greeting history. A note must never be saved there.
-	if (kind!=ToastKind::PawReminder && (app.wall.reminding()||!app.peekIds.empty()))return;
+	if (kind!=ToastKind::PawReminder && (app.wall.reminding()||!app.peekIds.empty()))return false;
 	if (app.isTucked) {
 		const auto until=nowSeconds()+toastDuration(kind);
 		app.peekGreeting.show(app.hwnd,text.c_str(),
-				monitorDpiScale(MonitorFromWindow(app.hwnd,MONITOR_DEFAULTTONEAREST)),until,app.settings.hideInScreenshots);
+				monitorDpiScale(MonitorFromWindow(app.hwnd,MONITOR_DEFAULTTONEAREST)),until,app.settings.hideInScreenshots,kind==ToastKind::PawReminder);
 		if(kind==ToastKind::PawReminder){
 			app.peekNoteEnd=until;
-			if(!app.peekGreeting.hwnd())app.peekIds.clear();
+			if(!app.peekGreeting.visible()){app.peekGreeting.dismiss();app.peekIds.clear();}
 		}
-		return;
+		return app.peekGreeting.hwnd()!=nullptr;
 	}
 	app.greeting.start(std::move(text),kind==ToastKind::HourlyReport,kind==ToastKind::PawReminder);
 	app.toastKind=kind;
 	app.toastStartedAt=nowSeconds();
 	app.forceRedraw = true;
 	app.nextFrameTime = app.toastStartedAt;
+	return !app.greeting.empty();
 }
 
 constexpr wchar_t greetingRegistryPath[] = L"Software\\Cat.V1_CXMT";
@@ -3012,13 +3725,13 @@ std::string readInteractionCopy() {
 
 bool blocksAmbientReactions(const AppState& app) {
 	const auto& s = app.settings;
-	return app.wall.animating()||app.wall.pressing()||app.notePanel.visible()||s.keyboardPrivacy != KeyboardPrivacy::Off || s.isEditMode ||
+	return app.notes.quiet()||app.countdown.dragging()||app.fetch.blocks(nowSeconds())||app.wall.animating()||app.wall.pressing()||app.notePanel.visible()||s.keyboardPrivacy != KeyboardPrivacy::Off || s.isEditMode ||
 			app.isTucked || !app.isVisible || app.hiddenByFullscreen || app.interactionFullscreen ||
 			app.screensAsleep || app.sessionSuspended || app.shielded() || app.lastScreenshotOverlayVisible ||
 			app.screenshotAvoidance.isAvoiding() || app.shortcutGuard.isActionsSuspended() ||
 			app.isDragging || app.isRotating || app.activeResizeCorner >= 0 || app.inContextMenu ||
 			(app.settingsWnd && IsWindowVisible(app.settingsWnd)) || app.pendingOpeningToast ||
-			(currentMeetingFlags(app) & (MeetingActive | MeetingSound | MeetingAccessDenied));
+			(currentMeetingFlags(app) & (MeetingActive | MeetingSound | MeetingAccessDenied | MeetingPlaybackFailed));
 }
 
 // Independent of key animations and speech. A burst of pointer events must not
@@ -3104,7 +3817,49 @@ int drawSecret(AppState& app, bool sleeping, CsRound& round) {
 	return id;
 }
 
+void dogMoment(AppState& a,double now) {
+	const auto& in=a.input;
+	const auto& p=a.physics;
+	const auto wall=std::time(nullptr);
+	const auto latest=std::max({in.lastKeyActivityTime,in.lastMouseClickTime,in.lastMouseWheelTime,
+		in.lastMouseMoveTime,a.lastShortcutActivity,p.interactionScrollTime()});
+	const bool quiet=a.settings.secretMoments && !blocksAmbientReactions(a)&&!a.desk.reducedMotion&&
+		a.greeting.empty()&&!a.desk.director.running()&&a.desk.drag<0&&!a.demoActive&&!a.pendingPetDrag&&
+		in.activeKeys.empty()&&!in.leftMouseDown&&!in.rightMouseDown&&!in.otherMouseDown&&now-latest>.16&&
+		p.petHeadIntensity<.05f&&p.petBodyIntensity<.05f&&p.sleepiness<.05f&&!p.isYawning_&&p.huntIntensity.value<.02f;
+	const auto root=L"Software\\Cat.V1_CXMT",key=L"DogMoment";
+	auto record=[&]{
+		const ULONGLONG data=(ULONGLONG(a.nextDogMotion)<<4)|(a.dogRetry?8:0)|a.dogMove;
+		RegSetKeyValueW(HKEY_CURRENT_USER,root,key,REG_QWORD,&data,sizeof(data));
+	};
+	if(!a.nextDogMotion) {
+		ULONGLONG data=0;DWORD size=sizeof(data);
+		if(RegGetValueW(HKEY_CURRENT_USER,root,key,RRF_RT_REG_QWORD,nullptr,&data,&size)==ERROR_SUCCESS){
+			a.dogRetry=(data&8)!=0;
+			a.dogMove=std::clamp(int(data&7),1,3);
+			a.nextDogMotion=std::min<std::time_t>(wall+2700,std::time_t(data>>4));
+		}
+		if(!a.nextDogMotion)a.nextDogMotion=1;
+	}
+	if(a.art.idle) {
+		a.forceRedraw=true;
+		if(quiet&&now-a.idleBegin<2.65)return;
+		if(!quiet&&now-a.idleBegin<.10&&!a.dogRetry) {
+			a.dogMove=a.art.idle;a.nextDogMotion=wall+15;a.dogRetry=true;
+		}else a.dogRetry=false;
+		a.art.idle=0;record();
+	}
+	if(!quiet){a.idleDue=0;return;}
+	if(!a.idleDue)a.idleDue=now+12+secretRoll()*11;
+	if(now<a.idleDue||wall<a.nextDogMotion)return;
+	a.art.idle=a.dogMove;
+	a.dogMove=1+a.dogMove%3;
+	a.idleBegin=now;a.idleDue=0;a.nextDogMotion=wall+45*60;
+	a.forceRedraw=true;record();
+}
+
 void updateSecretMotion(AppState& app, double now, const SkinSpec& skin) {
+	if(app.settings.dog){dogMoment(app,now);return;}
 	if (!app.settings.secretMoments || (!app.greeting.empty() && !app.secrets.dreaming()) || blocksAmbientReactions(app) ||
 			!supportsSecretMoves(skin) ||
 			app.pendingMenuAfterAlt || app.peekDragging) {
@@ -3147,8 +3902,8 @@ void updateDeskMotion(AppState& app,double now,const SkinSpec& skin){
 	const auto& input=app.input;
 	// Desk care follows its own preference and the same privacy gates as
 	// other cat actions. A remote client's UI effects setting is not an opt-out.
-	const bool allowed=!d.locked&&!app.secrets.running()&&!app.wall.animating()&&app.greeting.empty()&&
-		!blocksAmbientReactions(app)&&supportsSecretMoves(skin)&&!app.pendingMenuAfterAlt&&!app.peekDragging&&
+	const bool allowed=!app.art.idle&&!d.locked&&!app.secrets.running()&&!app.wall.animating()&&app.greeting.empty()&&
+		!blocksAmbientReactions(app)&&(app.settings.dog||supportsSecretMoves(skin))&&!app.fetch.active()&&!app.pendingMenuAfterAlt&&!app.peekDragging&&
 		d.drag<0&&cat.lieIntensity.value<.03f&&cat.sleepiness<.08f&&!cat.isYawning_;
 	const double latest=std::max({input.lastKeyActivityTime,input.lastMouseMoveTime,app.lastShortcutActivity,
 		input.lastMouseClickTime,input.lastMouseWheelTime,cat.interactionScrollTime()});
@@ -3157,7 +3912,11 @@ void updateDeskMotion(AppState& app,double now,const SkinSpec& skin){
 		cat.scruffDrag.value>.005f||cat.scruffDizzyIntensity.value>.02f||cat.huntIntensity.value>.02f||cat.dizzyIntensity.value>.02f;
 	const auto& sh=skin.shape;
 	catdesk::Reach r{sh.armSpacing,sh.bodyWidth,sh.armLength,sh.armRootY,sh.headScale};
-	if(d.director.step(d.book,d.layout,now,d.today,std::time(nullptr),d.night,r,allowed,busy,d.time)){
+	if(app.settings.dog){
+		auto l=app.art.shoulder(true),other=app.art.shoulder(false);
+		r.left={l.x,l.y};r.right={other.x,other.y};r.dog=true;
+	}
+	if(d.director.step(d.book,d.layout,now,d.today,std::time(nullptr),d.night,r,allowed,busy,d.time,app.settings.dog)){
 		d.pending=true;d.flush();d.redraw=true;
 	}
 	if(d.director.running()){
@@ -3167,9 +3926,31 @@ void updateDeskMotion(AppState& app,double now,const SkinSpec& skin){
 	}else if(cat.secret.id==catdesk::CarePose){cat.secret={};app.forceRedraw=true;}
 }
 
+// Canine overrides are keyed by the row number, so a partial or shifted
+// resource cannot safely supply even an otherwise readable early scene.
+bool interactionRows(std::string_view& data){
+	if(data.size()>=3&&data.substr(0,3)=="\xef\xbb\xbf")data.remove_prefix(3);
+	if(data.empty()||data.size()>1048576||data.find('\0')!=data.npos||
+	   !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,data.data(),int(data.size()),nullptr,0))return false;
+	const char* at=data.data();
+	const char* end=at+data.size();
+	for(int id=1;id<ct_first(CT_SCENES);++id){
+		if(at>=end)return false;
+		auto nl=static_cast<const char*>(memchr(at,'\n',end-at));
+		auto stop=nl?nl:end;
+		if(stop>at&&stop[-1]=='\r')--stop;
+		if(ct_number(&at,stop)!=id||ct_number(&at,stop)<1)return false;
+		auto tab=static_cast<const char*>(memchr(at,'\t',stop-at));
+		if(!tab||tab==at||tab+1>=stop||tab-at>=512||stop-tab-1>=512||
+		   memchr(at,'\r',stop-at)||memchr(tab+1,'\t',stop-tab-1))return false;
+		at=nl?nl+1:end;
+	}
+	return at==end;
+}
+
 void updateInteractions(AppState& app, double now, const SYSTEMTIME& time) {
 	const auto& s = app.settings;
-	if (!s.interactionMode || app.secrets.running() || app.desk.director.running() || app.desk.drag>=0 || blocksAmbientReactions(app)) {
+	if (!s.interactionMode || app.art.idle || app.secrets.running() || app.desk.director.running() || app.desk.drag>=0 || blocksAmbientReactions(app)) {
 		pauseInteractions(app);
 		return;
 	}
@@ -3198,22 +3979,29 @@ void updateInteractions(AppState& app, double now, const SYSTEMTIME& time) {
 	uint32_t seed = stamp.dwLowDateTime ^ static_cast<uint32_t>(now * 1000000);
 	seed ^= seed >> 16; seed *= 0x7feb352du; seed ^= seed >> 15; seed *= 0x846ca68bu; seed ^= seed >> 16;
 	if (static_cast<int>(seed % 100) >= ct_chance(s.interactionMode, scene)) return;
-	const auto data = readInteractionCopy();
+	const auto copy = readInteractionCopy();
+	std::string_view data=copy;
+	if(!interactionRows(data))return;
 	char line[512]{};
-	if (!ct_pick(&memory, scene, seed, epoch, s.isEnglish, data.data(), static_cast<int>(data.size()), line, sizeof(line))) return;
-	std::wstring message = utf8ToWide(line);
-	const auto at = message.find(L"{pet}");
-	if (at != std::wstring::npos) message.replace(at, 5, s.petName);
-	if (message.empty()) return;
-	RegSetKeyValueW(HKEY_CURRENT_USER, greetingRegistryPath, L"InteractionHistory", REG_BINARY, &memory, sizeof(memory));
-	startGreeting(app, std::move(message), ToastKind::Interaction);
+	CTMemory next=memory;
+	const int id=ct_pick(&next,scene,seed,epoch,s.isEnglish,data.data(),int(data.size()),line,sizeof(line));
+	if(!id)return;
+	std::wstring message=utf8ToWide(line);
+	if(s.dog)message=dogcopy::interaction(id,s.isEnglish,message.c_str());
+	for(size_t at=0;(at=message.find(L"{pet}",at))!=message.npos;at+=s.petName.size())
+		message.replace(at,5,s.petName);
+	if(message.empty()||blocksAmbientReactions(app)||!startGreeting(app,std::move(message),ToastKind::Interaction))return;
+	memory=next;
+	RegSetKeyValueW(HKEY_CURRENT_USER,greetingRegistryPath,L"InteractionHistory",REG_BINARY,&memory,sizeof(memory));
 }
 
 void finishInteractionDrag(AppState& app) {
-	if (!app.settings.interactionMode || app.settings.isEditMode) return;
 	POINT cursor{};
 	RECT win{};
 	if (!GetCursorPos(&cursor) || !GetWindowRect(app.hwnd, &win)) return;
+	if(app.settings.fullClickThrough&&std::hypot(win.left-app.dragStartWinOrigin.x,win.top-app.dragStartWinOrigin.y)>=4)
+		app.interactUntil=0;
+	if (!app.settings.interactionMode || app.settings.isEditMode) return;
 	double distance = 80 * monitorDpiScale(MonitorFromWindow(app.hwnd, MONITOR_DEFAULTTONEAREST));
 	if (std::hypot(cursor.x - app.dragStartCursor.x, cursor.y - app.dragStartCursor.y) >= distance &&
 			std::hypot(win.left - app.dragStartWinOrigin.x, win.top - app.dragStartWinOrigin.y) >= distance)
@@ -3270,18 +4058,38 @@ bool scheduledGreetingIsDue(AppState& app, sangou::greetings::GreetingPeriod per
 	return *lastDay != today;
 }
 
-std::wstring takeScheduledGreeting(AppState& app, const SYSTEMTIME& time,
-								 sangou::greetings::GreetingPeriod period) {
-	const DWORD today = greetingDayStamp(time);
-	if (!scheduledGreetingIsDue(app, period, today)) return {};
+// Public announcements wait for an active gesture or editor. The clock
+// is sampled again on release, so an expired lunch or shift slot is not replayed.
+bool holdPublicGreeting(const AppState& a){
+	return a.notePanel.visible()||a.inContextMenu||a.rButtonDown||a.pendingMenuAfterAlt||
+		a.settings.isEditMode||a.slider.held||a.settingsThumb>=0||a.importing||
+		a.nameComposing||editingPetName(a)||a.textDialogDepth||a.shortcutGuard.isActionsSuspended()||
+		a.pendingPetDrag||a.isDragging||a.peekDragging||a.isRotating||a.activeResizeCorner>=0||
+		a.desk.drag>=0||a.countdown.dragging()||a.wall.pressing()||!a.peekIds.empty();
+}
+
+bool deliverScheduledGreeting(AppState& app,const SYSTEMTIME& time,
+                              sangou::greetings::GreetingPeriod period,ToastKind kind,double now){
+	const DWORD today=greetingDayStamp(time);
+	if(!scheduledGreetingIsDue(app,period,today))return false;
+	if(app.isTucked&&now<app.retryPeekSpeechAt)return false;
 	loadLastGreeting(app);
-	auto line = sangou::greetings::scheduledGreeting({time.wYear, time.wMonth, time.wDay}, period,
-													app.settings.isEnglish, app.lastGreeting, app.settings.petName);
-	const auto index = scheduledGreetingIndex(period);
-	app.lastScheduledGreetingDay[index] = today;
-	RegSetKeyValueW(HKEY_CURRENT_USER, greetingRegistryPath, scheduledGreetingValues[index], REG_DWORD,
-					&today, sizeof(today));
-	return line;
+	const sangou::greetings::CivilDay day{time.wYear,time.wMonth,time.wDay};
+	auto line=sangou::greetings::scheduledGreeting(day,period,app.settings.isEnglish,
+		app.lastGreeting,app.settings.petName,app.settings.dog);
+	if(!startGreeting(app,line,kind)){
+		// No visible side window means nothing has actually been delivered.
+		if(app.isTucked)app.retryPeekSpeechAt=now+1;
+		return false;
+	}
+	app.retryPeekSpeechAt=0;
+	rememberGreeting(app,line);
+	const auto index=scheduledGreetingIndex(period);
+	app.lastScheduledGreetingDay[index]=today;
+	RegSetKeyValueW(HKEY_CURRENT_USER,greetingRegistryPath,scheduledGreetingValues[index],REG_DWORD,
+		&today,sizeof(today));
+	if(time.wMinute==0)app.hourlyReport.skipOnRestore(day,time.wHour,time.wMinute);
+	return true;
 }
 
 void showOpeningGreeting(AppState& app) {
@@ -3291,7 +4099,7 @@ void showOpeningGreeting(AppState& app) {
 		return;
 	}
 	if (!app.isVisible || app.hiddenByFullscreen || app.isTucked || app.screensAsleep || app.sessionSuspended ||
-		app.wall.reminding() || (!app.greeting.empty() && app.toastKind != ToastKind::OpeningGreeting)) {
+		app.shielded() || holdPublicGreeting(app) || app.fetch.blocks(nowSeconds()) || app.wall.reminding() || (!app.greeting.empty() && app.toastKind != ToastKind::OpeningGreeting)) {
 		app.pendingOpeningToast = true;
 		return;
 	}
@@ -3302,17 +4110,11 @@ void showOpeningGreeting(AppState& app) {
 	const CivilDay localDay{time.wYear, time.wMonth, time.wDay};
 	const auto date = todayInChina();
 	loadLastGreeting(app);
-	std::wstring line;
-	if (const auto period = scheduledPeriod(time.wHour, time.wMinute); period && usesWeeklyOpeningGreeting(date)) {
-		line = takeScheduledGreeting(app, time, *period);
-		if (!line.empty() && time.wMinute == 0) {
-			app.hourlyReport.skipOnRestore(localDay, time.wHour, time.wMinute);
-		}
+	if(const auto period=scheduledPeriod(time.wHour,time.wMinute);period&&usesWeeklyOpeningGreeting(date)){
+		if(deliverScheduledGreeting(app,time,*period,ToastKind::OpeningGreeting,nowSeconds()))return;
 	}
-	if (line.empty()) line = openingGreeting(date, app.settings.isEnglish, app.lastGreeting, app.settings.petName, localDay);
-	if (line.empty()) return;
-	rememberGreeting(app, line);
-	startGreeting(app, std::move(line), ToastKind::OpeningGreeting);
+	auto line=openingGreeting(date,app.settings.isEnglish,app.lastGreeting,app.settings.petName,localDay,app.settings.dog);
+	if(startGreeting(app,line,ToastKind::OpeningGreeting))rememberGreeting(app,line);
 }
 
 std::wstring hourlyCaption(const SYSTEMTIME& time, bool english) {
@@ -3342,51 +4144,57 @@ bool updateGreeting(AppState& app, double now) {
 		? sangou::greetings::scheduledPeriod(time.wHour, time.wMinute) : std::nullopt;
 	if (app.isTucked) {
 		if(app.peekIds.empty())app.peekGreeting.expire(now);
-		if (period && app.peekIds.empty() && !app.peekGreeting.hwnd()) {
-			auto line = takeScheduledGreeting(app, time, *period);
-			if (!line.empty()) {
-				rememberGreeting(app, line);
-				startGreeting(app,std::move(line),ToastKind::ScheduledGreeting);
-			}
-		}
+		if(period&&!app.peekGreeting.hwnd()&&!holdPublicGreeting(app)&&!app.wall.reminding())
+			deliverScheduledGreeting(app,time,*period,ToastKind::ScheduledGreeting,now);
 		return false;
 	}
-	if (app.settings.hourlyAnnouncement) app.hourlyReport.observe(localDay, time.wHour, time.wMinute, time.wSecond);
+	// Midnight has a scheduled line of its own. Even if another instance
+	// already delivered it, do not queue an extra hourly line on restart.
+	if(period==sangou::greetings::GreetingPeriod::midnight)
+		app.hourlyReport.skipOnRestore(localDay,time.wHour,time.wMinute);
+	else if (app.settings.hourlyAnnouncement) app.hourlyReport.observe(localDay, time.wHour, time.wMinute, time.wSecond);
 	else app.hourlyReport.dismiss();
 	// Paper owns the clock for both the raised card and its greeting. Do not
 	// consume a scheduled line until that clock finishes, and never queue a
 	// stale period. This also reserves the slot for a redacted reminder.
-	if (app.wall.reminding()) return false;
+	// Never consume a time slot that startGreeting would reject during fetch.
+	// Reevaluate the clock after the game. Expired slots are not replayed.
+	if (app.wall.reminding() || app.fetch.blocks(now)) return false;
 	if (app.toastKind==ToastKind::PawReminder) app.greeting.clear();
 	if (!app.greeting.empty() && now - app.toastStartedAt < toastDuration(app.toastKind)) return true;
 	const bool wasVisible = !app.greeting.empty();
 	app.greeting.clear();
+	if(holdPublicGreeting(app))return wasVisible;
 	if (app.pendingOpeningToast) showOpeningGreeting(app);
-	if (app.greeting.empty() && period) {
-		auto line = takeScheduledGreeting(app, time, *period);
-		if (!line.empty()) {
-			rememberGreeting(app, line);
-			if (time.wMinute == 0) app.hourlyReport.skipOnRestore(localDay, time.wHour, time.wMinute);
-			startGreeting(app, std::move(line), ToastKind::ScheduledGreeting);
-		}
-	}
+	if(app.greeting.empty()&&period)deliverScheduledGreeting(app,time,*period,ToastKind::ScheduledGreeting,now);
 	if (app.greeting.empty() && app.hourlyReport.take(localDay, time.wHour, time.wMinute)) {
 		startGreeting(app, hourlyCaption(time, app.settings.isEnglish), ToastKind::HourlyReport);
 	}
 	return wasVisible || !app.greeting.empty();
 }
 
+// Both renderers expose head positions in unmirrored pet space. Paper
+// and speech use the final upright desktop coordinates.
+Pt faceOnCanvas(AppState& app,bool seated=false){
+	const auto& s=app.settings;
+	auto p=s.dog?(seated?app.art.seatedFace(s,app.physics.musicIntensity>.03f):app.art.headPosition()):
+		(seated?CatRenderer::seatedFace(activeSkin(app)):CatRenderer::headPosition(app.physics,activeSkin(app)));
+	float sn=std::sin(s.rotationDeg*.017453293f),cs=std::cos(s.rotationDeg*.017453293f);
+	float fit=1-.14f*std::abs(sn),x=(p.x-180)*(s.flipHorizontal?-1.f:1.f),y=p.y-160;
+	return {180+fit*(x*cs-y*sn),160+fit*(x*sn+y*cs)};
+}
 void drawGreeting(Gdiplus::Graphics& g, AppState& app, double now) {
 	// The private paper layer paints this exact greeting for a reminder. Keep
 	// note contents out of the pet bitmap cached while a screen share ends.
-	if (app.greeting.empty() || app.toastKind==ToastKind::PawReminder) return;
+	if (app.greeting.empty() || app.toastKind==ToastKind::PawReminder||
+		app.wall.drawingAnnouncement(app.greeting)) return;
 	const auto& skin=activeSkin(app);
-	const auto head=CatRenderer::headPosition(app.physics,skin);
+	const auto head=faceOnCanvas(app);
 	auto& speech=app.greeting;
 	Gdiplus::Matrix transform;Gdiplus::REAL matrix[6]{};
 	g.GetTransform(&transform);transform.GetElements(matrix);
 	speech.measureAt(matrix[0],matrix[3]);
-	speech.drawGreeting(g,speech.left(head.x,CatPhysics::CanvasWidth),speech.top(head.y,skin.shape.headScale),
+	speech.drawGreeting(g,speech.left(head.x,CatPhysics::CanvasWidth),speech.top(head.y,app.settings.dog?1.f:skin.shape.headScale),
 			now-app.toastStartedAt,toastDuration(app.toastKind));
 }
 
@@ -3418,20 +4226,7 @@ void applyDwmDarkTitleBar(HWND hwnd, bool dark) {
 	FreeLibrary(dwm);
 }
 
-void syncSoundSettings(HWND hwnd, const CatSettings& settings) {
-	const auto sync = [&](int modeId, int sliderId, int valueId, int mode, int volume) {
-		SendMessageW(GetDlgItem(hwnd, modeId), CB_SETCURSEL, mode, 0);
-		HWND slider = GetDlgItem(hwnd, sliderId);
-		SendMessageW(slider, TBM_SETPOS, TRUE, volume);
-		EnableWindow(slider, mode != 0);
-		InvalidateRect(slider, nullptr, FALSE);
-		SetWindowTextW(GetDlgItem(hwnd, valueId), (std::to_wstring(volume) + L"%").c_str());
-	};
-	sync(ID_KEY_SOUND, ID_KEY_SOUND_VOLUME, ID_KEY_SOUND_VALUE, settings.keySoundProfile, settings.keySoundVolume);
-	sync(ID_PURR_MODE, ID_PURR_VOLUME, ID_PURR_VALUE, settings.purrMode, settings.purrVolume);
-}
-
-void rebuildCombosAndSync(AppState& app, bool skipLangCombo = false, bool reloadKeyboard = true);
+void rebuildCombosAndSync(AppState& app, bool skipLangCombo = false, bool reloadKeyboard = false);
 
 void repopulateCombo(HWND combo, std::initializer_list<const wchar_t*> options, int sel) {
 	if (!combo) return;
@@ -3477,9 +4272,12 @@ void refreshSettingsFonts(AppState& app) {
 	for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
 		const int cid = GetDlgCtrlID(child);
 		HFONT targetFont = app.settingsFont;
-		if (cid == ID_HEADER_TITLE) targetFont = app.settingsTitleFont;
-		else if (cid == ID_HEADER_SUB || cid == ID_PEEK_SHORTCUT_NOTE || cid == ID_PET_NAME_NOTE ||
-				cid == ID_NOTES_HINT || cid == ID_SECRET_NOTE || cid == ID_INTERACTION_NOTE || cid == ID_PRIVACY_NOTE || cid == ID_AUTOSTART_NOTE || cid == ID_SHARE_NOTE || cid == ID_SCREENSHOT_HOTKEY_NOTE ||
+		if((cid==ID_PET_NAME||cid==ID_LANG_COMBO)&&app.nameFont)targetFont=app.nameFont;
+		else if((cid==ID_NAME_RULES||cid==ID_PET_NAME_NOTE||cid==ID_NAME_PREVIEW||cid==ID_HEADER_SUB)&&app.nameSubFont)
+			targetFont=app.nameSubFont;
+		else if (cid == ID_HEADER_TITLE) targetFont = app.settingsTitleFont;
+		else if ((cid>=ID_SCALE_HINT && cid<=ID_SCREENSHOT_HELP) || cid == ID_HEADER_SUB || cid == ID_TEMP_COUNT || cid == ID_PEEK_SHORTCUT_NOTE || cid == ID_PET_NAME_NOTE ||
+				cid == ID_NOTES_HINT || cid == ID_INTERACTION_NOTE || cid == ID_AUTOSTART_NOTE || cid == ID_SHARE_NOTE || cid == ID_SCREENSHOT_HOTKEY_NOTE ||
 				cid == ID_CHK_SS_MOD_CTRL || cid == ID_CHK_SS_MOD_ALT ||
 				cid == ID_CHK_SS_MOD_SHIFT || cid == ID_CHK_SS_MOD_WIN) {
 			targetFont = app.settingsSubFont;
@@ -3519,30 +4317,21 @@ void refreshSettingsLanguage(AppState& app, bool fromLangCombo = false) {
 	setText(ID_TAB_1, tr(L"\u4E92\u52A8", L"Interaction"));
 	setText(ID_TAB_2, tr(L"\u7CFB\u7EDF", L"System"));
 
-	setText(ID_LBL_COAT, tr(L"\u732B\u54AA\u76AE\u80A4", L"Cat Skin"));
-	setText(ID_BTN_RENAME_SKIN, tr(L"\u6539\u540D\u2026", L"Rename\u2026"));
+	setText(ID_BTN_RENAME_SKIN, tr(L"\u6539\u540D\u2026", L"Rename"));
 	setText(ID_BTN_DELETE_SKIN, tr(L"\u5220\u9664", L"Delete"));
-	setText(ID_LBL_KB, tr(L"\u952E\u76D8\u914D\u8272", L"Keyboard"));
 	setText(ID_LBL_EYE, tr(L"\u77B3\u8272", L"Eye Color"));
 	setText(ID_BTN_EDIT_MODE, tr(L"\u6846\u9009\u8C03\u6574", L"Edit Box"));
 	setText(ID_CHK_OUTLINE, tr(L"\u767D\u8272\u5916\u63CF\u8FB9\uFF08\u8D34\u7EB8\u98CE\uFF09", L"White Sticker Outline"));
-	setText(ID_CHK_FLIP, tr(L"\u6C34\u5E73\u955C\u50CF\u7FFB\u8F6C", L"Flip Horizontal"));
 	setText(ID_LBL_ROT, tr(L"\u65CB\u8F6C\u89D2\u5EA6", L"Rotation"));
+	setText(companion::Workshop,tr(L"皮肤离线工厂",L"Offline workshop"));
+	setText(companion::Import,tr(L"导入…",L"Import…"));
+	setText(companion::Audio,tr(L"有声音时显示便签标题",L"Show note titles during audio"));
+	setText(companion::Boards, tr(L"倒计时…",L"Countdown…"));
 	setText(ID_BTN_ROT_ZERO, tr(L"\u56DE\u6B63 0\u00B0", L"Reset 0\u00B0"));
 	setText(ID_LBL_SCALE, tr(L"\u684C\u5BA0\u5927\u5C0F", L"Scale"));
 	setText(ID_BTN_RESET_POS, tr(L"\u91CD\u7F6E\u4F4D\u7F6E", L"Reset"));
 
-	setText(ID_LBL_TYPING_LIMB, tr(L"\u591A\u952E\u6253\u5B57\u65B9\u5F0F", L"Multi-Key Typing"));
-	int limbIdx = app.settings.footEasterEgg
-		? (app.settings.tailEasterEgg ? 0 : 1)
-		: (app.settings.tailEasterEgg ? 2 : 3);
-	repopulateCombo(GetDlgItem(hwnd, ID_TYPING_LIMB_COMBO), {
-		tr(L"\u540E\u811A + \u5C3E\u5DF4\uFF083 \u952E\u540E\u811A / 4 \u952E\u5C3E\u5DF4\uFF09", L"Hind Foot + Tail (3-Key / 4-Key)"),
-		tr(L"\u4EC5\u540E\u811A\u6253\u5B57", L"3rd Hind Foot Only"),
-		tr(L"\u4EC5\u5C3E\u5DF4\u6253\u5B57", L"Tail Typing Only"),
-		tr(L"\u4EC5\u4E24\u53EA\u524D\u722A\u6253\u5B57", L"Two Front Paws Only")
-	}, limbIdx);
-	setText(ID_CHK_MARQUEE, tr(L"\u952E\u76D8\u8DD1\u9A6C\u706F\u6D41\u5149", L"Keyboard RGB Marquee"));
+	setText(ID_CHK_MARQUEE,tr(L"跑马灯与模式（猫犬共用）",L"Marquee & Mode (Cats & Dogs)"));
 	setText(ID_LBL_MARQUEE_MODE, tr(L"\u8DD1\u9A6C\u706F\u6A21\u5F0F", L"Marquee Mode"));
 	repopulateCombo(GetDlgItem(hwnd, ID_MARQUEE_MODE), {
 		tr(L"\u5FAA\u73AF\u64AD\u653E\u5168\u90E8\uFF08\u81EA\u52A8\u8F6E\u6362\uFF09", L"Cycle All (Auto-Rotate)"),
@@ -3550,29 +4339,32 @@ void refreshSettingsLanguage(AppState& app, bool fromLangCombo = false) {
 		tr(L"\u5FAA\u73AF\u73AF\u7ED5\uFF08\u65E0\u7F1D\u8854\u63A5\uFF09", L"Loop Wrap (Seamless)"),
 		tr(L"\u6D9F\u6F2A\u6269\u6563\uFF08\u4E2D\u5FC3\u5411\u4E24\u4FA7\uFF09", L"Ripple (Centre \u2192 Edges)")
 	}, (static_cast<int>(app.settings.marqueeMode) + 1) % 4);
-	setText(ID_CHK_LEVEL_KEYBOARD, tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard"));
-	setText(ID_CHK_ALWAYS_HUNT, tr(L"\u59CB\u7EC8\u4FDD\u6301\u72E9\u730E\u59FF\u6001", L"Always Stay in Hunting Pose"));
-	setText(ID_LBL_KEY_SOUND, tr(L"\u952E\u76D8\u97F3\u6548", L"Keyboard Sound"));
-	repopulateCombo(GetDlgItem(hwnd, ID_KEY_SOUND), {
-		tr(L"\u5173\u95ED", L"Off"),
-		tr(L"\u7EA2\u8F74\uFF08\u7EBF\u6027 \u00B7 \u6C89\u7A33\uFF09", L"Linear (Red Switch)"),
-		tr(L"\u8336\u8F74\uFF08\u6BB5\u843D \u00B7 \u6E29\u6DA6\uFF09", L"Tactile (Brown Switch)"),
-		tr(L"\u9752\u8F74\uFF08\u6E05\u8106 \u00B7 \u5494\u54D2\uFF09", L"Clicky (Blue Switch)"),
-		tr(L"\u9EBB\u5C06\u97F3\uFF08\u539A\u6DA6 \u00B7 \u54AF\u54D2\uFF09", L"Mahjong (Marbly Thock)")
-	}, app.settings.keySoundProfile);
-	setText(ID_LBL_KEY_SOUND_VOL, tr(L"\u97F3\u6548\u97F3\u91CF", L"Sound Volume"));
-	setText(ID_LBL_PURR_MODE, tr(L"\u547C\u565C\u58F0", L"Cat Purring"));
-	repopulateCombo(GetDlgItem(hwnd, ID_PURR_MODE), {
-		tr(L"\u5173\u95ED", L"Off"),
-		tr(L"\u6478\u5934\u4E0E\u7761\u89C9", L"Pet & Sleep"),
-		tr(L"\u5E38\u9A7B\u767D\u566A\u97F3\uFF08\u751F\u6C14\uFF0F\u7729\u6655\u505C\u6B62\uFF09", L"Always White Noise")
-	}, app.settings.purrMode);
-	setText(ID_LBL_PURR_VOL, tr(L"\u547C\u565C\u97F3\u91CF", L"Purr Volume"));
-	setText(ID_LBL_PEEK_SHORTCUT, tr(L"\u9690\u85CF\u6A21\u5F0F\u5FEB\u6377\u952E", L"Hide Mode Shortcut"));
+	setText(ID_LBL_PEEK_SHORTCUT, tr(L"侧趴模式快捷键", L"Side Rest Shortcut"));
 	setText(ID_BTN_PEEK_SAVE, tr(L"\u4FDD\u5B58", L"Save"));
 	setText(ID_PEEK_SHORTCUT_RESET, tr(L"\u6062\u590D\u9ED8\u8BA4", L"Reset"));
 	setText(ID_LBL_PET_NAME, tr(L"\u684C\u5BA0\u540D\u5B57", L"Pet Name"));
-	setText(ID_BTN_RENAME_PET, tr(L"\u6539\u540D\u2026", L"Rename\u2026"));
+	setText(ID_SAVE_PET_NAME,tr(L"保存",L"Save"));
+	setText(ID_CANCEL_PET_NAME,tr(L"取消",L"Cancel"));
+	setText(ID_NAME_RULES,tr(L"去掉首尾空白，空名恢复「二狗」。最多 16 个 UTF-16 单位，超出会截短。",
+		L"Spaces trimmed. Blank uses 二狗. Names are cut to 16 UTF-16 units."));
+	setText(companion::Cat,tr(L"猫",L"Cat"));
+	setText(companion::Dog,tr(L"狗",L"Dog"));
+	setText(companion::EditCurrentDog,tr(L"编辑当前犬…",L"Edit current dog…"));
+	setText(companion::Facing,tr(L"恢复犬默认方向",L"Reset direction"));
+	setText(ID_SEPARATE_DOG,tr(L"单独记住小狗的大小与角度",L"Remember dog size and angle separately"));
+	setText(ID_REST_HINT,tr(L"侧趴模式下桌宠仍可见。要完全隐藏，请选「手动隐身」。",
+		L"Side Rest keeps your pet visible. Choose Manual Hide to hide it completely."));
+	setText(ID_NOTES_LABEL,tr(L"速记快捷键",L"Quick note shortcut"));
+	setText(ID_NOTES_CLEAR,tr(L"清空",L"Clear"));
+	setText(ID_NOTES_RESET,tr(L"恢复默认",L"Reset"));
+	for(int id:{ID_PRIVACY_HIDE,ID_MEETING_HIDE})setText(id,tr(L"手动隐身",L"Manual Hide"));
+	setText(ID_PHONES_HINT,tr(L"音乐也会触发。关闭耳机外观不会解除有声时的提醒暂停和便签保护。",
+		L"Music counts too. Hiding headphones keeps reminders paused and notes protected."));
+	setText(ID_TOP_HINT,tr(L"其他应用全屏时，自动隐藏优先。关闭自动隐藏后，仍按置顶偏好显示。",
+		L"Auto-hide takes priority in fullscreen. Turn it off to use Always On Top."));
+	setText(ID_SCREENSHOT_CANCEL,tr(L"取消修改",L"Undo changes"));
+	setText(ID_SCREENSHOT_HELP,tr(L"录制或手动组合后点「保存」。手动组合可避开截图工具的按键冲突。",
+		L"Record or pick keys, then save. Manual selection avoids snipping tool conflicts."));
 	setText(ID_PET_NAME_NOTE, tr(L"\u5728 CIMI \u547C\u53EB\u81EA\u5B9A\u4E49\u540D\u5B57\u6216\u300C\u4E8C\u72D7\u300D\uFF0C\u684C\u5BA0\u90FD\u4F1A\u51FA\u73B0\u3002",
 								L"Say your custom name or \u4E8C\u72D7 in CIMI to wake Cat."));
 	setText(ID_LBL_PRIVACY, tr(L"\u9632\u7AA5\u6A21\u5F0F", L"Privacy Mode"));
@@ -3583,18 +4375,14 @@ void refreshSettingsLanguage(AppState& app, bool fromLangCombo = false) {
 	}, static_cast<int>(app.settings.keyboardPrivacy));
 	setText(ID_CHK_MOUSE_BUBBLES, tr(L"\u663E\u793A\u9F20\u6807\u6309\u952E\u6C14\u6CE1", L"Show Mouse Click Bubbles"));
 	setText(ID_CHK_SECRET_MOMENTS, tr(L"秘密小动作", L"Secret Moves"));
-	setText(ID_SECRET_NOTE, tr(L"偶尔偷偷做些小动作，陪主人度过忙碌的一天～", L"Little surprises to keep you company on busy days."));
-	setText(ID_PRIVACY_NOTE, tr(L"Cat \u5728\u672C\u673A\u8FD0\u884C\uFF0C\u65E0\u9700\u8054\u7F51\uFF0C\u4E5F\u4E0D\u4F1A\u4FDD\u5B58\u4F60\u7684\u8F93\u5165\u5185\u5BB9\u3002",
-								L"Cat works offline on this device and never saves what you type."));
-
-	setText(ID_CHK_TOPMOST, tr(L"\u5168\u5C4F\u5E94\u7528\u4E0A\u65B9\u7F6E\u9876\u663E\u793A", L"Always On Top"));
+	
+	setText(ID_CHK_TOPMOST, tr(L"\u5168\u5C4F\u5E94\u7528\u4E0A\u65B9\u7F6E\u9876\u663E\u793A", L"Always On Top Over Fullscreen"));
 	setText(ID_CHK_AUTOHIDE_FS, tr(L"\u5168\u5C4F\u5E94\u7528\u65F6\u81EA\u52A8\u9690\u85CF", L"Auto-Hide in Fullscreen"));
-	setText(ID_CHK_CLICKTHROUGH, tr(L"\u5B8C\u5168\u9F20\u6807\u7A7F\u900F\uFF08\u6309\u4F4F Alt \u62D6\u52A8\uFF09", L"Full Click-Through (Alt)"));
-	setText(ID_CHK_AUTO_HEADPHONES, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u6234\u8033\u673A", L"Meeting Headphones"));
-	setText(ID_CHK_MEETING_TUCK, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u9690\u85CF\u684C\u5BA0", L"Auto-Hide Pet During Meetings"));
-	setText(ID_CHK_MEETING_MUTE, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u5173\u95ED\u97F3\u6548", L"Mute Cat Sounds During Meetings"));
-	setText(ID_CHK_HOURLY, tr(L"\u6574\u70B9\u732B\u5934\u62A5\u65F6", L"Hourly Announcement"));
-	setText(ID_CHK_GREETING, tr(L"定时猫头播报", L"Scheduled Cat Greetings"));
+	setText(ID_CHK_CLICKTHROUGH, tr(L"\u5B8C\u5168\u9F20\u6807\u7A7F\u900F\uFF08\u6309\u4F4F Alt \u62D6\u52A8\uFF09", L"Full Click-Through (hold Alt to drag)"));
+	setText(ID_CHK_AUTO_HEADPHONES,tr(L"其他应用播放声音时戴耳机",L"Wear headphones when other apps play audio"));
+	setText(ID_CHK_MEETING_TUCK,tr(L"会议时自动侧趴（仍可见）",L"Side Rest in meetings (still visible)"));
+	setText(ID_CHK_HOURLY, tr(L"整点报时", L"Hourly Announcement"));
+	setText(ID_CHK_GREETING, tr(L"定时播报", L"Scheduled Greetings"));
 	setText(ID_LBL_INTERACTION, tr(L"互动气泡", L"Interaction Bubbles"));
 	repopulateCombo(GetDlgItem(hwnd, ID_INTERACTION_MODE), {
 		tr(L"安静", L"Quiet"), tr(L"偶尔说", L"Sometimes"), tr(L"话唠", L"Chatty")
@@ -3602,7 +4390,7 @@ void refreshSettingsLanguage(AppState& app, bool fromLangCombo = false) {
 	syncInteractionMode(hwnd, app.settings);
 	setText(ID_CHK_AUTOSTART, tr(L"\u5F00\u673A\u81EA\u52A8\u542F\u52A8", L"Launch at Windows Sign-In"));
 	setText(ID_LBL_LANG, tr(L"\u8BED\u8A00 / Language", L"Language"));
-	setText(ID_CHK_HIDE_SCREENSHOTS, tr(L"\u622A\u56FE\u81EA\u52A8\u9690\u85CF\u732B\u732B", L"Hide Cat in Screenshots"));
+	setText(ID_CHK_HIDE_SCREENSHOTS, tr(L"截图自动隐藏桌宠", L"Hide Pet in Screenshots"));
 	setText(ID_LBL_SCREENSHOT_HOTKEY, tr(L"\u81EA\u5B9A\u4E49\u622A\u56FE\u5FEB\u6377\u952E", L"Screenshot Key"));
 	setText(ID_BTN_SCREENSHOT_SAVE, tr(L"\u4FDD\u5B58", L"Save"));
 	setText(ID_BTN_SCREENSHOT_RESET, tr(L"\u9ED8\u8BA4", L"Reset"));
@@ -3629,84 +4417,11 @@ void refreshSettingsLanguage(AppState& app, bool fromLangCombo = false) {
 	}
 }
 
-void rebuildCombosAndSync(AppState& app, bool skipLangCombo, bool reloadKeyboard) {
-	HWND hwnd = app.settingsWnd;
-	if (!hwnd) return;
-	app.settingsUpdating = true;
-	bool en = app.settings.isEnglish;
-	auto tr = [&](const wchar_t* zh, const wchar_t* eng) -> const wchar_t* { return en ? eng : zh; };
-
-	HWND coatCb = GetDlgItem(hwnd, ID_COAT_COMBO);
-	if (coatCb) {
-		SendMessageW(coatCb, CB_RESETCONTENT, 0, 0);
-		for (const auto& coat : builtInCoatOptions) {
-			SendMessageW(coatCb, CB_ADDSTRING, 0, (LPARAM)tr(coat.chineseName, coat.englishName));
-		}
-		int sel = (int)app.settings.coatTheme;
-		for (size_t i = 0; i < app.skins.skins.size(); ++i) {
-			SendMessageW(coatCb, CB_ADDSTRING, 0, (LPARAM)utf8ToWide(app.skins.displayName(app.skins.skins[i])).c_str());
-			if (!app.settings.customSkin.empty() && app.skins.skins[i].id == app.settings.customSkin) {
-				sel = builtInCoatCount + static_cast<int>(i);
-			}
-		}
-		SendMessageW(coatCb, CB_SETCURSEL, (WPARAM)sel, 0);
-		bool hasCustom = !app.settings.customSkin.empty() && app.skins.find(app.settings.customSkin) != nullptr;
-		if (HWND hRen = GetDlgItem(hwnd, ID_BTN_RENAME_SKIN)) {
-			EnableWindow(hRen, hasCustom ? TRUE : FALSE);
-			InvalidateRect(hRen, nullptr, TRUE);
-		}
-		if (HWND hDelete = GetDlgItem(hwnd, ID_BTN_DELETE_SKIN)) {
-			EnableWindow(hDelete, app.skins.canDelete(app.settings.customSkin));
-			InvalidateRect(hDelete, nullptr, TRUE);
-		}
-		if (HWND hSub = GetDlgItem(hwnd, ID_HEADER_SUB)) {
-			std::wstring activeName = utf8ToWide(activeSkin(app).name);
-			size_t cnt = app.skins.skins.size();
-			std::wstring sub = cnt > 0
-				? (en ? (L"Active: " + activeName + L" \u00B7 " + std::to_wstring(cnt) + L" imported")
-					 : (L"\u5F53\u524D\u76AE\u80A4\uFF1A" + activeName + L" \u00B7 \u5DF2\u5BFC\u5165 " + std::to_wstring(cnt) + L" \u6B3E"))
-				: (en ? (L"Active: " + activeName)
-					 : (L"\u5F53\u524D\u76AE\u80A4\uFF1A" + activeName));
-			SetWindowTextW(hSub, sub.c_str());
-		}
-	}
-
-	HWND eyeCb = GetDlgItem(hwnd, ID_EYE_COMBO);
-	if (eyeCb) {
-		SendMessageW(eyeCb, CB_RESETCONTENT, 0, 0);
-		const wchar_t* eyes[7] = {
-			tr(L"\u8367\u5149\u9EC4\u7EFF", L"Neon Chartreuse"),
-			tr(L"\u66B9\u7F57\u5B9D\u77F3\u84DD", L"Siamese Ice Blue"),
-			tr(L"\u7425\u73C0\u91D1\u77B3", L"Warm Amber"),
-			tr(L"\u51B0\u6676\u6D45\u84DD", L"Ice Cyan"),
-			tr(L"\u67D4\u548C\u7425\u73C0", L"Soft Amber"),
-			tr(L"\u6DE1\u91D1\u9752\u7EFF", L"Golden Hazel"),
-			tr(L"\u6A44\u6984\u91D1", L"Olive Gold")
-		};
-		for (int i = 0; i < 7; ++i) SendMessageW(eyeCb, CB_ADDSTRING, 0, (LPARAM)eyes[i]);
-		SendMessageW(eyeCb, CB_SETCURSEL, (WPARAM)(int)app.settings.eyeTheme, 0);
-	}
-
-	if (reloadKeyboard && !app.libraries.pending()) app.kbLibrary.reload();
-	HWND kbCb = GetDlgItem(hwnd, ID_KB_COMBO);
-	if (kbCb) {
-		SendMessageW(kbCb, CB_RESETCONTENT, 0, 0);
-		const wchar_t* kbs[3] = {
-			tr(L"\u7ECF\u5178\u5976\u767D\u6696\u9EC4", L"Classic Milk White"),
-			tr(L"\u6697\u591C\u6781\u5BA2\u9ED1", L"Midnight Hacker Black"),
-			tr(L"\u590D\u53E4\u5976\u6CB9\u7070", L"Retro Cream Gray")
-		};
-		for (int i = 0; i < 3; ++i) SendMessageW(kbCb, CB_ADDSTRING, 0, (LPARAM)kbs[i]);
-		int sel = (int)app.settings.keyboardTheme;
-		for (size_t i = 0; i < app.kbLibrary.skins.size(); ++i) {
-			SendMessageW(kbCb, CB_ADDSTRING, 0, (LPARAM)utf8ToWide(app.kbLibrary.skins[i].name).c_str());
-			if (!app.settings.customKeyboard.empty() && app.kbLibrary.skins[i].id == app.settings.customKeyboard) {
-				sel = 3 + (int)i;
-			}
-		}
-		SendMessageW(kbCb, CB_SETCURSEL, (WPARAM)sel, 0);
-	}
-
+// Drag and wheel events may arrive much faster than a full settings refresh.
+// Only update controls whose value actually depends on the pet's geometry.
+void syncGeometry(AppState& app){
+	HWND hwnd=app.settingsWnd;
+	if(!hwnd||!IsWindow(hwnd))return;
 	int scalePct = std::clamp((int)std::lround(app.settings.scale * 100.0f), 45, 250);
 	SendMessageW(GetDlgItem(hwnd, ID_SCALE_SCROLL), TBM_SETPOS, TRUE, scalePct);
 	wchar_t sBuf[32] = {};
@@ -3719,10 +4434,121 @@ void rebuildCombosAndSync(AppState& app, bool skipLangCombo, bool reloadKeyboard
 	swprintf_s(rBuf, L"%d\u00B0", rotDeg);
 	SetWindowTextW(GetDlgItem(hwnd, ID_ROT_VAL), rBuf);
 
+	syncScaleHint(app);
+	syncDirection(app);
+	syncTemporary(app);
+}
+
+void syncShieldLabels(AppState& app){
+	const auto& s=app.settings;
+	auto label=[&](int id,CatSettings::Shield key,const wchar_t* zh,const wchar_t* en){
+		const unsigned bit=1u<<key;
+		std::wstring line=s.isEnglish?en:zh;
+		if(s.failedShields&bit)line+=s.isEnglish?L" · save unverified":L" · 保存未确认";
+		else if(s.uncertainShields&bit)line+=s.isEnglish?L" · check setting":L" · 待确认";
+		SetDlgItemTextW(app.settingsWnd,id,line.c_str());
+	};
+	label(ID_CHK_HIDE_SHARE,CatSettings::Sharing,L"共享屏幕时自动隐身",L"Hide Pet While Sharing");
+	label(ID_CHK_HIDE_SCREENSHOTS,CatSettings::Screenshots,L"截图自动隐藏桌宠",L"Hide Pet in Screenshots");
+	label(ID_CHK_AUTOHIDE_FS,CatSettings::Fullscreen,L"全屏应用时自动隐藏",L"Auto-Hide in Fullscreen");
+}
+
+void rebuildCombosAndSync(AppState& app, bool skipLangCombo, bool reloadKeyboard) {
+	HWND hwnd = app.settingsWnd;
+	if (!hwnd) return;
+	app.settingsUpdating = true;
+	bool en = app.settings.isEnglish;
+	auto tr = [&](const wchar_t* zh, const wchar_t* eng) -> const wchar_t* { return en ? eng : zh; };
+
+	EnableWindow(GetDlgItem(hwnd,companion::Import),!app.libraries.pending());
+	const bool dog=app.settings.dog;
+	SetDlgItemTextW(hwnd,ID_LBL_COAT,dog?tr(L"狗狗皮肤",L"Dog skin"):tr(L"猫咪皮肤",L"Cat skin"));
+	SetDlgItemTextW(hwnd,ID_LBL_KB,dog?tr(L"犬键鼠",L"Dog keyboard & mouse"):tr(L"猫键鼠",L"Cat keyboard & mouse"));
+	for(int id:{companion::Cat,companion::Dog})InvalidateRect(GetDlgItem(hwnd,id),nullptr,FALSE);
+	auto resizeRow=[&](int id,int w,int h){
+		HWND ctl=GetDlgItem(hwnd,id);
+		SetWindowPos(ctl,nullptr,0,0,int(lround(w*app.settingsScale)),int(lround(h*app.settingsScale)),
+			SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW);
+	};
+	resizeRow(ID_COAT_COMBO,dog?336:188,218);
+	resizeRow(ID_CHK_FLIP,dog?282:508,30);
+	EnableWindow(GetDlgItem(hwnd,ID_EYE_COMBO),!dog);
+	EnableWindow(GetDlgItem(hwnd,ID_TYPING_LIMB_COMBO),!dog);
+	HWND coatCb = GetDlgItem(hwnd, ID_COAT_COMBO);
+	if (coatCb) {
+		SendMessageW(coatCb, CB_RESETCONTENT, 0, 0);
+		int sel=0;
+		if(dog)sel=companion::fill(app,coatCb,false);
+		else{
+			for(const auto& coat:builtInCoatOptions)
+				SendMessageW(coatCb,CB_ADDSTRING,0,(LPARAM)tr(coat.chineseName,coat.englishName));
+			sel=int(app.settings.coatTheme);
+			const companion::CatTitles titles(app,false);
+			for(const auto& skin:app.skins.skins){
+				int i=int(SendMessageW(coatCb,CB_ADDSTRING,0,(LPARAM)titles.title(skin).c_str()));
+				if(app.settings.customSkin==skin.id)sel=i;
+			}
+		}
+		SendMessageW(coatCb,CB_SETCURSEL,sel,0);
+		bool hasCustom = !app.settings.customSkin.empty() && app.skins.find(app.settings.customSkin) != nullptr;
+		if (HWND hRen = GetDlgItem(hwnd, ID_BTN_RENAME_SKIN)) {
+			EnableWindow(hRen, !dog&&!app.libraries.pending()&&hasCustom ? TRUE : FALSE);
+			InvalidateRect(hRen, nullptr, TRUE);
+		}
+		if (HWND hDelete = GetDlgItem(hwnd, ID_BTN_DELETE_SKIN)) {
+			EnableWindow(hDelete, !dog&&!app.libraries.pending()&&app.skins.canDelete(app.settings.customSkin));
+			InvalidateRect(hDelete, nullptr, TRUE);
+		}
+		if (HWND hSub = GetDlgItem(hwnd, ID_HEADER_SUB)) {
+			std::wstring activeName = dog?companion::activeLabel(app):settings_appearance::comboCaption(coatCb,sel);
+			if(!dog&&sel>=0&&sel<builtInCoatCount)
+				activeName=tr(builtInCoatOptions[sel].chineseName,builtInCoatOptions[sel].englishName);
+			size_t cnt = dog?std::count_if(app.dogs.entries.begin(),app.dogs.entries.end(),
+				[](const auto& e){return !e.keyboard;}):app.skins.importedCount();
+			std::wstring sub = cnt > 0
+				? (en ? (L"Active: " + activeName + L" \u00B7 " + std::to_wstring(cnt) + L" imported")
+					 : (L"\u5F53\u524D\u76AE\u80A4\uFF1A" + activeName + L" \u00B7 \u5DF2\u5BFC\u5165 " + std::to_wstring(cnt) + L" \u6B3E"))
+				: (en ? (L"Active: " + activeName)
+					 : (L"\u5F53\u524D\u76AE\u80A4\uFF1A" + activeName));
+			if(!dog&&app.libraries.pending())sub=tr(L"正在加载皮肤…",L"Loading skins…");
+			else if(auto missing=companion::missingCatParts(app))sub=companion::temporaryCatLabel(en,missing);
+			SetWindowTextW(hSub, sub.c_str());
+		}
+	}
+
+	HWND eyeCb = GetDlgItem(hwnd, ID_EYE_COMBO);
+	if (eyeCb) {
+		SendMessageW(eyeCb, CB_RESETCONTENT, 0, 0);
+		for (int i = 0; i < 7; ++i) SendMessageW(eyeCb, CB_ADDSTRING, 0, (LPARAM)eyeName(EyeColorTheme(i),en));
+		SendMessageW(eyeCb, CB_SETCURSEL, (WPARAM)(int)app.settings.eyeTheme, 0);
+	}
+
+	if (reloadKeyboard && !app.libraries.pending()) app.kbLibrary.reload();
+	HWND kbCb = GetDlgItem(hwnd, ID_KB_COMBO);
+	if (kbCb) {
+		SendMessageW(kbCb, CB_RESETCONTENT, 0, 0);
+		if(dog) {
+			const int selected=companion::fill(app,kbCb,true);
+			SendMessageW(kbCb,CB_SETCURSEL,selected,0);
+		}else{
+		const companion::CatTitles titles(app,true);
+		for (int i = 0; i < 3; ++i) SendMessageW(kbCb, CB_ADDSTRING, 0, (LPARAM)companion::catKeys(i,en));
+		int sel = (int)app.settings.keyboardTheme;
+		for (size_t i = 0; i < app.kbLibrary.skins.size(); ++i) {
+			SendMessageW(kbCb, CB_ADDSTRING, 0, (LPARAM)titles.title(app.kbLibrary.skins[i]).c_str());
+			if (!app.settings.customKeyboard.empty() && app.kbLibrary.skins[i].id == app.settings.customKeyboard) {
+				sel = 3 + (int)i;
+			}
+		}
+		SendMessageW(kbCb, CB_SETCURSEL, (WPARAM)sel, 0);
+		}
+	}
+
+	syncGeometry(app);
 	auto setChk = [&](int id, bool v) {
 		SendMessageW(GetDlgItem(hwnd, id), BM_SETCHECK, v ? BST_CHECKED : BST_UNCHECKED, 0);
 	};
-	setChk(ID_CHK_FLIP, app.settings.flipHorizontal);
+	setChk(ID_SEPARATE_DOG,app.settings.separateDogSize);
 	setChk(ID_CHK_OUTLINE, app.settings.whiteOutline);
 	setChk(ID_CHK_DRAG_ANIM, app.settings.enableDragAnimation);
 	setChk(ID_CHK_ANGER, app.settings.enableAnger);
@@ -3738,24 +4564,33 @@ void rebuildCombosAndSync(AppState& app, bool skipLangCombo, bool reloadKeyboard
 	setChk(ID_CHK_AUTOHIDE_FS, app.settings.autoHideFullscreen);
 	setChk(ID_CHK_AUTO_HEADPHONES, app.settings.autoHeadphonesOnMusic);
 	setChk(ID_CHK_MEETING_TUCK, app.settings.autoTuckInMeeting);
-	setChk(ID_CHK_MEETING_MUTE, app.settings.autoMuteInMeeting);
 	setChk(ID_CHK_ALWAYS_HUNT, app.settings.alwaysHunt);
-	syncSoundSettings(hwnd, app.settings);
 	setChk(ID_CHK_CLICKTHROUGH, app.settings.fullClickThrough);
+	SetDlgItemTextW(hwnd,ID_AUDIO_NOTE,app.settings.audioTitlesSaveFailed?
+		tr(L"本次已遮住。保存未确认，请在右键「桌面偏好」重试。",L"Hidden for now. Could not verify save. Retry in Desktop preferences."):
+		tr(L"默认遮住便签。允许显示标题时，提醒仍会暂停，防窥和隐身优先。",
+		L"Titles are hidden by default. Reminders pause even if you allow titles."));
+	setChk(companion::Audio,app.settings.audioTitles);
+	SetDlgItemTextW(hwnd,companion::BadgeLabel,dog?tr(L"小狗按键浮字",L"Dog key labels"):tr(L"小猫按键浮字",L"Cat key labels"));
+	SetDlgItemTextW(hwnd,companion::SleepLabel,dog?tr(L"小狗入睡等待",L"Dog sleep delay"):tr(L"小猫入睡等待",L"Cat sleep delay"));
+	repopulateCombo(GetDlgItem(hwnd,companion::BadgeOptions),{
+		tr(L"完整",L"Full"),tr(L"精简 · 最近 3 个",L"Compact · last 3"),tr(L"关闭",L"Off")
+	},app.settings.badgeMode());
+	repopulateCombo(GetDlgItem(hwnd,companion::SleepOptions),{
+		tr(L"短 · 30 秒",L"Short · 30 s"),tr(L"标准 · 45 秒",L"Standard · 45 s"),tr(L"长 · 2 分钟",L"Long · 2 min")
+	},app.settings.sleepSeconds()==30?0:app.settings.sleepSeconds()==120?2:1);
 	setChk(ID_CHK_GREETING, app.settings.dailyGreetingEnabled);
 	syncInteractionMode(hwnd, app.settings);
 	setChk(ID_CHK_HOURLY, app.settings.hourlyAnnouncement);
 	setChk(ID_CHK_MOUSE_BUBBLES, app.settings.showMouseClickBubbles);
 	setChk(ID_CHK_SECRET_MOMENTS, app.settings.secretMoments);
 	syncNotesControls(app);
-	SetDlgItemTextW(hwnd, ID_CHK_HIDE_SHARE, tr(L"共享屏幕时自动隐身", L"Hide Cat While Sharing"));
-	SetDlgItemTextW(hwnd, ID_SHARE_NOTE, tr(L"识别飞书、钉钉的共享提示。重要会议请提前右键托盘图标手动隐身。", L"Feishu / DingTalk. For privacy, hide from the tray before sharing."));
+	syncShieldLabels(app);
+	SetDlgItemTextW(hwnd, ID_SHARE_NOTE, tr(L"识别飞书、钉钉的共享提示。也可右键系统托盘的桌宠图标选择「手动隐身」。", L"Feishu / DingTalk. Right-click the tray icon and choose Manual Hide."));
 	setChk(ID_CHK_HIDE_SHARE, app.settings.hideWhenSharing);
 	setChk(ID_CHK_HIDE_SCREENSHOTS, app.settings.hideInScreenshots);
-	if (HWND nameVal = GetDlgItem(hwnd, ID_PET_NAME_VAL)) {
-		SetWindowTextW(nameVal, app.settings.petName.c_str());
-		InvalidateRect(nameVal, nullptr, FALSE);
-	}
+	syncName(app);
+	syncPrivacyHint(app);
 	SendMessageW(GetDlgItem(hwnd, ID_PRIVACY_COMBO), CB_SETCURSEL, (WPARAM)app.settings.keyboardPrivacy, 0);
 	syncPeekShortcutControls(app);
 	syncAutoStartControls(app);
@@ -3764,7 +4599,20 @@ void rebuildCombosAndSync(AppState& app, bool skipLangCombo, bool reloadKeyboard
 	int limbIdx = app.settings.footEasterEgg
 		? (app.settings.tailEasterEgg ? 0 : 1)
 		: (app.settings.tailEasterEgg ? 2 : 3);
-	SendMessageW(GetDlgItem(hwnd, ID_TYPING_LIMB_COMBO), CB_SETCURSEL, (WPARAM)limbIdx, 0);
+	// Clear inactive choices as well as hiding them. Keyboard navigation
+	// and accessibility must never announce a cat setting in dog mode.
+	SetDlgItemTextW(hwnd,ID_LBL_TYPING_LIMB,dog?L"":tr(L"多键打字方式",L"Multi-Key Typing"));
+	SetDlgItemTextW(hwnd,ID_CHK_LEVEL_KEYBOARD,dog?L"":tr(L"键盘水平摆放（仅当前形态）",L"Level Keyboard (Current Form Only)"));
+	SetDlgItemTextW(hwnd,ID_CHK_ALWAYS_HUNT,dog?L"":tr(L"始终保持狩猎姿态",L"Always Stay in Hunting Pose"));
+	EnableWindow(GetDlgItem(hwnd,ID_CHK_ALWAYS_HUNT),!dog);
+	EnableWindow(GetDlgItem(hwnd,ID_CHK_LEVEL_KEYBOARD),!dog);
+	if(dog)SendMessageW(GetDlgItem(hwnd,ID_TYPING_LIMB_COMBO),CB_RESETCONTENT,0,0);
+	else repopulateCombo(GetDlgItem(hwnd, ID_TYPING_LIMB_COMBO), {
+		tr(L"后脚 + 尾巴（3键后脚 / 4键尾巴）", L"Hind Foot + Tail (3-Key / 4-Key)"),
+		tr(L"\u4EC5\u540E\u811A\u6253\u5B57", L"3rd Hind Foot Only"),
+		tr(L"\u4EC5\u5C3E\u5DF4\u6253\u5B57", L"Tail Typing Only"),
+		tr(L"\u4EC5\u4E24\u53EA\u524D\u722A\u6253\u5B57", L"Two Front Paws Only")
+	}, limbIdx);
 	if (!skipLangCombo) {
 		HWND langCb = GetDlgItem(hwnd, ID_LANG_COMBO);
 		const WPARAM targetLang = static_cast<WPARAM>(app.settings.isEnglish ? 1 : 0);
@@ -3773,15 +4621,21 @@ void rebuildCombosAndSync(AppState& app, bool skipLangCombo, bool reloadKeyboard
 		}
 	}
 
+	syncTemporary(app,true);
 	app.settingsUpdating = false;
 }
 } // namespace settings_ui
+bool editingPetName(const AppState& a){
+	return a.settingsWnd&&GetFocus()&&GetFocus()==GetDlgItem(a.settingsWnd,settings_ui::ID_PET_NAME);
+}
 
 void showSettingsWindow(AppState& app);
 
+namespace settings_view { void layout(AppState&,int,bool); }
 void refreshSettingsWindow(AppState& app) {
 	if (app.settingsWnd && IsWindow(app.settingsWnd)) {
 		settings_ui::rebuildCombosAndSync(app);
+		if(app.settingsTab!=2)settings_view::layout(app,app.settingsScroll[app.settingsTab],true);
 	}
 }
 
@@ -3793,7 +4647,8 @@ struct Range {
 	Range(const AppState& a) {
 		RECT client{};GetClientRect(a.settingsWnd,&client);
 		top=px(a,96);bottom=client.bottom-px(a,8);
-		const int page=a.settingsTab==0?appearanceHeight:a.settingsTab==1?height:systemHeight;
+		const int page=a.settingsTab==0?appearanceHeight+(a.settings.dog?dogExtra:0):
+			a.settingsTab==1?height-(a.settings.dog?compactDogRows(460):0):systemHeight;
 		last=std::max(0,px(a,page)-int(client.bottom));
 		pos=std::clamp(a.settingsScroll[a.settingsTab],0,last);
 		left=client.right-px(a,17); right=client.right-px(a,2);
@@ -3822,6 +4677,8 @@ void layout(AppState& a,int requested,bool switching=false){
 	constexpr UINT flags=SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOREDRAW|SWP_NOCOPYBITS;
 	HDWP batch=BeginDeferWindowPos(int(rows.size()));
 	for(auto& row:rows){
+		if(a.settingsTab==1)
+			row.y=px(a,row.designY-(a.settings.dog?compactDogRows(row.designY):0));
 		row.prepare(next,r.top,r.bottom,switching);
 		if(batch)batch=DeferWindowPos(batch,row.h,nullptr,row.left(),row.y-next,0,0,flags);
 	}
@@ -3830,7 +4687,16 @@ void layout(AppState& a,int requested,bool switching=false){
 		if(moved||SetWindowPos(row.h,nullptr,row.left(),row.y-next,0,0,flags))
 			row.finish();
 	}
-	if(switching)for(auto& row:rows) ShowWindow(row.h,SW_SHOWNA);
+	if(switching)for(auto& row:rows){
+		const int id=GetDlgCtrlID(row.h);
+		const bool catOnly=id==settings_ui::ID_TYPING_LIMB_COMBO||id==settings_ui::ID_LBL_TYPING_LIMB||id==settings_ui::ID_CHK_LEVEL_KEYBOARD||id==settings_ui::ID_CHK_ALWAYS_HUNT;
+		const bool catLook=id==settings_ui::ID_LBL_EYE||id==settings_ui::ID_EYE_COMBO||
+			id==settings_ui::ID_BTN_RENAME_SKIN||id==settings_ui::ID_BTN_DELETE_SKIN;
+		const bool dogOnly=id==settings_ui::ID_REST_SAMPLE||id==settings_ui::ID_SEPARATE_DOG||
+			id==companion::EditCurrentDog||id==companion::Facing;
+		const bool hide=a.settings.dog?(catOnly||catLook):dogOnly;
+		ShowWindow(row.h,hide?SW_HIDE:SW_SHOWNA);
+	}
 	a.settingsLayout=false;
 	// Compose the fixed header and page together once per merged frame.
 	RedrawWindow(win,nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN);
@@ -3891,7 +4757,7 @@ void paint(AppState& a,Gdiplus::Graphics& g){
 	auto state=g.Save();
 	g.SetClip(Gdiplus::Rect(0,r.top,px(a,width),r.bottom-r.top),Gdiplus::CombineModeIntersect);
 	g.TranslateTransform(0,-float(r.pos));
-	drawPage(g,a.settingsColors,a.settingsTab,k);
+	drawPage(g,a.settingsColors,a.settingsTab,k,a.settings.dog);
 	g.Restore(state);
 	const auto& theme=a.settingsColors;
 	rounded(g,margin*k+.5f,tabTop*k+.5f,(width-2*margin)*k-1.f,
@@ -3907,22 +4773,16 @@ void paint(AppState& a,Gdiplus::Graphics& g){
 namespace settings_slider {
 using namespace settings_ui;
 
-void flush(AppState& app,bool preview) {
-	HWND h=app.slider.pending;
-	if(!h)return;
+void flush(AppState& app) {
+	if(!app.slider.pending)return;
 	app.slider.pending=nullptr;
 	app.settings.saveToRegistry();
-	if(!preview||!IsWindowEnabled(h)||!canPlayPetAudio(app))return;
-	if(GetDlgCtrlID(h)==ID_KEY_SOUND_VOLUME && app.settings.keySoundProfile)
-		app.keySound.preview();
-	else if(GetDlgCtrlID(h)==ID_PURR_VOLUME && app.settings.purrMode)
-		app.keySound.previewPurr();
 }
 
-void finish(AppState& app,HWND h,bool preview) {
+void finish(AppState& app,HWND h) {
 	// Releasing capture can synchronously send another TB_ENDTRACK. Resolve
-	// pending state first so a cancelled drag can't play an audio preview.
-	if(app.slider.pending==h)flush(app,preview);
+	// pending state first so the final position is saved only once.
+	if(app.slider.pending==h)flush(app);
 	if(app.slider.held==h) {
 		app.slider.held=nullptr;
 		if(GetCapture()==h) ReleaseCapture();
@@ -3934,8 +4794,8 @@ void finish(AppState& app,HWND h,bool preview) {
 // differ from the most recent mouse move when Windows coalesces messages.
 void change(AppState& app,HWND h,int code) {
 	const int id=GetDlgCtrlID(h);
-	if(id!=ID_SCALE_SCROLL&&id!=ID_ROT_SCROLL&&id!=ID_KEY_SOUND_VOLUME&&id!=ID_PURR_VOLUME)return;
-	if(app.slider.pending&&app.slider.pending!=h)flush(app,false);
+	if(id!=ID_SCALE_SCROLL&&id!=ID_ROT_SCROLL)return;
+	if(app.slider.pending&&app.slider.pending!=h)flush(app);
 	int pos=int(SendMessageW(h,TBM_GETPOS,0,0));
 	int label=0;
 	auto& s=app.settings;
@@ -3953,29 +4813,20 @@ void change(AppState& app,HWND h,int code) {
 		if(s.scale!=pos/100.f) {
 			s.scale=pos/100.f;
 			applyWindowScaleAndPosition(app,true,false);
-			RECT r{};
-			if(!app.isTucked&&GetWindowRect(app.hwnd,&r)){s.posX=r.left;s.posY=r.top;}
 			label=ID_SCALE_VAL;
 		}
-	} else if(id==ID_KEY_SOUND_VOLUME&&s.keySoundVolume!=pos) {
-		s.keySoundVolume=pos;
-		app.keySound.configure(s.keySoundProfile,pos);
-		label=ID_KEY_SOUND_VALUE;
-	} else if(id==ID_PURR_VOLUME&&s.purrVolume!=pos) {
-		s.purrVolume=pos;
-		app.keySound.configurePurr(s.purrMode,pos);
-		label=ID_PURR_VALUE;
 	}
 	if(label) {
 		app.slider.pending=h;
-		if(id==ID_SCALE_SCROLL||id==ID_ROT_SCROLL){app.forceRedraw=true;app.nextFrameTime=0.;}
+		if(label==ID_SCALE_VAL)settings_ui::syncScaleHint(app);
+		app.forceRedraw=true;app.nextFrameTime=0.;
 		HWND value=GetDlgItem(app.settingsWnd,label);
 		SetWindowTextW(value,(std::to_wstring(pos)+(id==ID_ROT_SCROLL?L"\u00B0":L"%")).c_str());
 		InvalidateRect(h,nullptr,FALSE);
 		UpdateWindow(h);
 		UpdateWindow(value);
 	}
-	if(code==TB_ENDTRACK)flush(app,true);
+	if(code==TB_ENDTRACK)flush(app);
 }
 
 bool pointer(AppState& app,HWND h,UINT msg,WPARAM wp,LPARAM lp) {
@@ -3985,12 +4836,12 @@ bool pointer(AppState& app,HWND h,UINT msg,WPARAM wp,LPARAM lp) {
 	if(msg==WM_CAPTURECHANGED&&d.held!=h)return false;
 	if(msg==WM_CAPTURECHANGED||msg==WM_CANCELMODE||msg==WM_KILLFOCUS||
 		 (msg==WM_ENABLE&&!wp)||(msg==WM_SHOWWINDOW&&!wp)||msg==WM_DESTROY) {
-		finish(app,h,false);
+		finish(app,h);
 		return false;
 	}
 	if(!start&&d.held!=h)return false;
 	if(msg==WM_MOUSEWHEEL)return true;
-	if(msg==WM_KEYDOWN&&wp==VK_ESCAPE){finish(app,h,false);return true;}
+	if(msg==WM_KEYDOWN&&wp==VK_ESCAPE){finish(app,h);return true;}
 	if(!start&&!release&&msg!=WM_MOUSEMOVE)return false;
 	if(msg==WM_MOUSEMOVE && !(wp&MK_LBUTTON))return true;
 	if(!IsWindowEnabled(h))return true;
@@ -4009,22 +4860,23 @@ bool pointer(AppState& app,HWND h,UINT msg,WPARAM wp,LPARAM lp) {
 		SendMessageW(h,TBM_SETPOS,TRUE,pos);
 		change(app,h,TB_THUMBTRACK);
 	}
-	if(release||GetCapture()!=h)finish(app,h,release);
+	if(release||GetCapture()!=h)finish(app,h);
 	return true;
 }
 } // namespace settings_slider
 
 
 void switchSettingsTab(AppState& app, int tab) {
-	if(app.slider.held)settings_slider::finish(app,app.slider.held,false);
-	settings_slider::flush(app,false);
-	settings_ui::cancelPeekShortcutRecording(app);
-	settings_ui::cancelScreenshotShortcutRecording(app);
+	if(app.slider.held)settings_slider::finish(app,app.slider.held);
+	settings_slider::flush(app);
+	settings_ui::stopRecording(app);
 	if(!app.settingsWnd)return;
 	if(app.scrollFrame.target>=0)app.settingsScroll[app.settingsTab]=app.scrollFrame.target;
 	settings_view::discardFrame(app);
 	if(app.settingsThumb>=0&&GetCapture()==app.settingsWnd)ReleaseCapture();
 	app.settingsTab=std::clamp(tab,0,2);
+	if(app.settingsTab==1)settings_ui::syncPeekShortcutControls(app);
+	if(app.settingsTab==2)settings_ui::syncScreenshotShortcutControls(app);
 	app.settingsWheel=0;app.settingsThumb=-1;
 	for(int t=0;t<3;++t)if(t!=app.settingsTab)
 		for(auto& entry:app.settingsTabCtrls[t])ShowWindow(entry.h,SW_HIDE);
@@ -4037,7 +4889,17 @@ LRESULT CALLBACK settingsControlPaintProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 	auto* app = reinterpret_cast<AppState*>(context);
 	const auto kind = static_cast<settings_appearance::Control>(id);
 	const bool track=kind==settings_appearance::Control::Trackbar;
+	const bool segments=kind==settings_appearance::Control::Segments;
 	if (app && app->settingsWnd) {
+		if(kind==settings_appearance::Control::Edit){
+			if(msg==WM_SETFOCUS)syncInputVisibility(*app);
+			if(msg==WM_IME_STARTCOMPOSITION)app->nameComposing=true;
+			if(msg==WM_IME_ENDCOMPOSITION||msg==WM_KILLFOCUS)app->nameComposing=false;
+			if(msg==WM_CHAR&&wp==1&&!app->nameComposing){
+				SendMessageW(hwnd,EM_SETSEL,0,-1);return 0;
+			}
+			if(msg==WM_MOUSEWHEEL){settings_view::wheel(*app,wp);return 0;}
+		}
 		if (msg==WM_LBUTTONDOWN||msg==WM_LBUTTONDBLCLK){
 			// Freeze the control *before* a slider captures the pointer. Pinned
 			// tabs keep the pending offset for the page we're leaving.
@@ -4047,11 +4909,33 @@ LRESULT CALLBACK settingsControlPaintProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 				app->settingsWheel=0;
 			}
 		}
+		if(segments&&IsWindowEnabled(hwnd)){
+			if(msg==WM_LBUTTONDOWN||msg==WM_LBUTTONDBLCLK){
+				SetFocus(hwnd);
+				SetCapture(hwnd);
+				return 0;
+			}
+			if(msg==WM_LBUTTONUP&&GetCapture()==hwnd){
+				ReleaseCapture();
+				RECT rc{};GetClientRect(hwnd,&rc);
+				POINT pt{short(LOWORD(lp)),short(HIWORD(lp))};
+				const int n=int(SendMessageW(hwnd,CB_GETCOUNT,0,0));
+				if(n>0&&PtInRect(&rc,pt)){
+					const int next=((pt.x+1)*n-1)/rc.right;
+					if(next!=SendMessageW(hwnd,CB_GETCURSEL,0,0)){
+						SendMessageW(hwnd,CB_SETCURSEL,next,0);
+						SendMessageW(GetParent(hwnd),WM_COMMAND,MAKEWPARAM(GetDlgCtrlID(hwnd),CBN_SELCHANGE),LPARAM(hwnd));
+					}
+				}
+				return 0;
+			}
+			if(msg==WM_MOUSEMOVE)InvalidateRect(hwnd,nullptr,FALSE);
+		}
 		if(track&&settings_slider::pointer(*app,hwnd,msg,wp,lp))return 0;
 		// Focus may be restored by activation, DPI changes or a combo closing.
 		// Only explicit keyboard navigation should move the viewport.
-		if (msg == WM_MOUSEWHEEL || msg == WM_KEYDOWN) {
-			const bool open = kind == settings_appearance::Control::Combo &&
+		if ((msg == WM_MOUSEWHEEL || msg == WM_KEYDOWN) && kind!=settings_appearance::Control::Edit) {
+			const bool open = (segments||kind == settings_appearance::Control::Combo) &&
 					SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0);
 			if (!open) {
 				if (msg == WM_MOUSEWHEEL) { settings_view::wheel(*app,wp); return 0; }
@@ -4091,7 +4975,7 @@ LRESULT CALLBACK settingsControlPaintProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 	if (!IsWindow(hwnd)) return result;
 	if(track) {
 		if(msg==WM_KEYUP&&app&&app->slider.pending==hwnd&&!app->slider.held)
-			settings_slider::flush(*app,true);
+			settings_slider::flush(*app);
 		if((msg==TBM_SETPOS&&wp)||msg==TBM_SETRANGEMIN||msg==TBM_SETRANGEMAX)
 			InvalidateRect(hwnd,nullptr,FALSE);
 	}
@@ -4123,6 +5007,51 @@ LRESULT CALLBACK settingsControlPaintProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 			break;
 	}
 	return result;
+}
+
+namespace settings_ui {
+// A page change only ends capture. The pending keys and name belong to the window.
+bool confirmSettingsClose(AppState& a){
+	using namespace windows_shortcut;
+	HWND h=a.settingsWnd;
+	if(!h||a.hiddenByShare||a.sessionSuspended||!IsWindowVisible(h))return true;
+	stopRecording(a);
+	bool name=draftName(h)!=a.settings.petName;
+	if(!name&&!a.hasPendingPeekEdit&&!a.hasPendingScreenshotEdit)return true;
+	const bool en=a.settings.isEnglish;
+	std::wstring prompt=en?L"Save changes before closing?":L"关闭前保存修改？";
+	if(name)prompt+=en?L"\n• Pet name":L"\n• 桌宠名字";
+	if(a.hasPendingPeekEdit)prompt+=en?L"\n• Side Rest shortcut":L"\n• 侧趴模式快捷键";
+	if(a.hasPendingScreenshotEdit)prompt+=en?L"\n• Screenshot shortcut":L"\n• 截图快捷键";
+	prompt+=en?L"\n\nYes saves. No discards. Cancel keeps editing.":L"\n\n选「是」保存，选「否」放弃修改，选「取消」继续编辑。";
+	const int answer=MessageBoxW(h,prompt.c_str(),en?L"Cat Settings":L"Cat 设置",MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON3);
+	if(!IsWindow(h)||a.hiddenByShare)return true;
+	if(answer!=IDYES)return answer==IDNO;
+	const windows_shortcut::Chord rest{a.settings.hideHotkeyVirtualKey,a.settings.hideHotkeyModifiers};
+	const windows_shortcut::Chord shot{a.settings.screenshotHotkeyVirtualKey,a.settings.screenshotHotkeyModifiers};
+	const auto showIssue=[&](bool capture){
+		if(a.settingsTab!=(capture?2:1))switchSettingsTab(a,capture?2:1);
+		const auto field=GetDlgItem(h,capture?ID_SCREENSHOT_HOTKEY:ID_PEEK_SHORTCUT);
+		settings_view::layout(a,settings_view::Range(a).last);
+		SetFocus(field);
+		settings_view::reveal(a,field);
+		return false;
+	};
+	if(pendingShortcutConflict(a))return showIssue(true);
+	if(a.hasPendingScreenshotEdit&&(!a.pendingScreenshotChord.isValid()||noteConflict(a,a.pendingScreenshotChord)||
+		checkScreenshotConflict(a.pendingScreenshotChord,rest)!=ConflictKind::None)){
+		syncScreenshotShortcutControls(a);
+		return showIssue(true);
+	}
+	if(a.hasPendingPeekEdit&&(!isValidPeekChord(a.pendingPeekChord)||noteConflict(a,a.pendingPeekChord)||
+		checkPeekConflict(a.pendingPeekChord,shot)!=ConflictKind::None)){
+		syncPeekShortcutControls(a);
+		return showIssue(false);
+	}
+	if(a.hasPendingPeekEdit&&!replacePeekHotkey(a,a.pendingPeekChord.mods,a.pendingPeekChord.vk))return showIssue(false);
+	if(a.hasPendingScreenshotEdit&&!commitScreenshotShortcut(a,a.pendingScreenshotChord))return showIssue(true);
+	return !name||saveName(a);
+}
 }
 
 LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -4207,8 +5136,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 			if (const auto* nm = reinterpret_cast<const NMHDR*>(lParam); nm && nm->code == NM_CUSTOMDRAW) {
 				using namespace settings_ui;
 				const UINT_PTR cid = nm->idFrom;
-				if (cid == ID_ROT_SCROLL || cid == ID_SCALE_SCROLL ||
-					cid == ID_KEY_SOUND_VOLUME || cid == ID_PURR_VOLUME) {
+				if (cid == ID_ROT_SCROLL || cid == ID_SCALE_SCROLL) {
 					return CDRF_SKIPDEFAULT;
 				}
 			}
@@ -4227,7 +5155,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 					settings_view::paint(*app,g);
 				}
 				paw::paper::Canvas header(hdc,k,app->settings.isEnglish);
-				header.g.TranslateTransform(2.f,4.f);header.cat();
+				header.g.TranslateTransform(2.f,4.f);header.pet(app->settings.dog);
 			}
 			EndPaint(hwnd, &ps);
 			return 0;
@@ -4242,18 +5170,17 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 				const HDC dc = reinterpret_cast<HDC>(wParam);
 				const HWND ctl = reinterpret_cast<HWND>(lParam);
 				const int cid = ctl ? GetDlgCtrlID(ctl) : 0;
-				const bool muted = cid == ID_HEADER_SUB || cid == ID_PET_NAME_NOTE || cid == ID_PEEK_SHORTCUT_NOTE
-					|| cid == ID_NOTES_HINT || cid == ID_SECRET_NOTE || cid == ID_INTERACTION_NOTE || cid == ID_PRIVACY_NOTE || cid == ID_AUTOSTART_NOTE || cid == ID_SHARE_NOTE || cid == ID_SCREENSHOT_HOTKEY_NOTE
-					|| cid == ID_SCALE_VAL || cid == ID_ROT_VAL
-					|| cid == ID_KEY_SOUND_VALUE || cid == ID_PURR_VALUE;
+				const bool muted = (cid>=ID_SCALE_HINT && cid<=ID_SCREENSHOT_HELP) || cid == ID_HEADER_SUB || cid == ID_TEMP_COUNT || cid == ID_PET_NAME_NOTE || cid == ID_PEEK_SHORTCUT_NOTE
+					|| cid == ID_NOTES_HINT || cid == ID_INTERACTION_NOTE || cid == ID_AUTOSTART_NOTE || cid == ID_SHARE_NOTE || cid == ID_SCREENSHOT_HOTKEY_NOTE
+					|| cid == ID_SCALE_VAL || cid == ID_ROT_VAL;
 				const bool warnAutoStart = cid == ID_AUTOSTART_NOTE &&
 					(app->startupStatus.status == windows_startup::Status::BlockedByPolicy ||
 					app->startupStatus.status == windows_startup::Status::DisabledByTaskManager ||
 					app->startupStatus.status == windows_startup::Status::Failed);
-				const bool warnShortcut = (cid == ID_PEEK_SHORTCUT_NOTE && app->peekNoteIsError) ||
+				const bool warnShortcut = (cid==ID_AUDIO_NOTE&&app->settings.audioTitlesSaveFailed) || (cid==ID_NOTES_HINT&&app->noteKeyError) || (cid==ID_HIDE_HINT&&app->settings.privacyNeedsConfirmation) || (cid == ID_PEEK_SHORTCUT_NOTE && app->peekNoteIsError) ||
 					(cid == ID_SCREENSHOT_HOTKEY_NOTE && app->screenshotNoteIsError);
 				const bool field = msg == WM_CTLCOLOREDIT;
-				const bool header = cid == ID_HEADER_TITLE || cid == ID_HEADER_SUB;
+				const bool header = cid == ID_HEADER_TITLE || cid == ID_HEADER_SUB || cid == ID_TEMP_COUNT;
 				const COLORREF background = field ? theme.field : header ? theme.canvas : theme.card;
 				// WS_CLIPCHILDREN leaves the old pixels beneath a moved STATIC.
 				// Erase the complete label box, including the area after its text.
@@ -4301,7 +5228,18 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 				const auto text = comboCaption(item->hwndItem, static_cast<LRESULT>(static_cast<int>(item->itemID)));
 				r.left += std::lround(12 * k);
 				r.right -= std::lround(8 * k);
-				drawText(item->hDC, app->settingsFont, text.c_str(), r, highlight ? theme.accentText : theme.text, DT_LEFT);
+				auto face=item->CtlID==ID_LANG_COMBO&&app->nameFont?app->nameFont:app->settingsFont;
+				drawText(item->hDC, face, text.c_str(), r, highlight ? theme.accentText : theme.text, DT_LEFT);
+				return TRUE;
+			}
+			if(item->CtlType==ODT_STATIC&&item->CtlID==ID_REST_SAMPLE){
+				fill(item->hDC,r,theme.card);
+				if(app->settings.dog) {
+					Gdiplus::Graphics g(item->hDC);
+					float z=float(r.bottom)/139.f;
+					g.ScaleTransform(z,z);
+					app->art.previewRest(g,app->physics,app->settings);
+				}
 				return TRUE;
 			}
 			if (item->CtlType != ODT_BUTTON) break;
@@ -4309,6 +5247,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 			const auto id = static_cast<int>(item->CtlID);
 			const bool tab = id >= ID_TAB_0 && id <= ID_TAB_2;
 			const bool currentTab = tab && id - ID_TAB_0 == app->settingsTab;
+			const bool formSelected = id == (app->settings.dog?companion::Dog:companion::Cat);
 			const bool destructive = id == ID_BTN_DELETE_SKIN;
 			const bool disabled = (item->itemState & ODS_DISABLED) != 0;
 			const bool hovered = isControlHovered(item->hwndItem);
@@ -4330,6 +5269,8 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 				bg = theme.canvas;
 				fg = theme.muted;
 				outline = theme.border;
+			} else if (formSelected) {
+				bg=theme.accent; fg=theme.accentText; outline=theme.accent;
 			} else if (recordingBtn) {
 				bg = theme.hover;
 				fg = theme.accent;
@@ -4364,8 +5305,15 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 			GetWindowTextW(item->hwndItem, caption, ARRAYSIZE(caption));
 			r.left += std::lround(5 * k);
 			r.right -= std::lround(5 * k);
-			drawText(item->hDC, currentTab ? app->settingsBoldFont : app->settingsFont,
-					caption, r, fg, DT_CENTER);
+			auto buttonFont=currentTab?app->settingsBoldFont:app->settingsFont;
+			if(id==ID_SCREENSHOT_HOTKEY||id==ID_NOTES_CHORD||id==ID_PEEK_SHORTCUT){
+				SIZE extent{};
+				auto prior=SelectObject(item->hDC,buttonFont);
+				GetTextExtentPoint32W(item->hDC,caption,int(wcslen(caption)),&extent);
+				SelectObject(item->hDC,prior);
+				if(extent.cx>r.right-r.left)buttonFont=app->settingsSubFont;
+			}
+			drawText(item->hDC,buttonFont,caption,r,fg,DT_CENTER);
 			return TRUE;
 		}
 		case WM_COMMAND: {
@@ -4373,37 +5321,36 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 			int id = LOWORD(wParam);
 			int code = HIWORD(wParam);
 			using namespace settings_ui;
-			if (code == CBN_SELCHANGE) {
+			if(id==ID_PET_NAME&&code==EN_CHANGE){syncName(*app);return 0;}
+			if (code == CBN_SELCHANGE || (id==ID_PRIVACY_COMBO&&code==CBN_SELENDOK&&app->settings.privacyNeedsConfirmation)) {
 				int sel = (int)SendMessageW((HWND)lParam, CB_GETCURSEL, 0, 0);
 				if (sel < 0) return 0;
-				if (id == ID_COAT_COMBO) {
-					if (sel < builtInCoatCount) {
-						selectBuiltInCoat(app->settings, sel, builtInCoatOptions[sel].settingsIris);
-					} else if (static_cast<size_t>(sel - builtInCoatCount) < app->skins.skins.size()) {
-						app->settings.overrideSkinIris = false;
-						app->settings.customSkin = app->skins.skins[sel - builtInCoatCount].id;
+				if(id==companion::BadgeOptions){
+					companion::command(*app,companion::AllBadges+UINT(sel));
+				}else if(id==companion::SleepOptions){
+					companion::command(*app,companion::ShortSleep+UINT(sel));
+				}else if (id == ID_COAT_COMBO) {
+					if(app->settings.dog){
+						companion::command(*app,companion::at(*app,sel,false));
+						refreshSettingsWindow(*app);return 0;
 					}
-					app->settings.saveToRegistry();
-					app->forceRedraw = true;
-					app->nextFrameTime = 0.0;
+					if(sel<builtInCoatCount)companion::catChoice(*app,sel,{},false);
+					else if(size_t(sel-builtInCoatCount)<app->skins.skins.size())
+						companion::catChoice(*app,-2,app->skins.skins[sel-builtInCoatCount].id,false);
 					refreshSettingsWindow(*app);
-				} else if (id == ID_EYE_COMBO && sel <= (int)EyeColorTheme::OliveGold) {
-					app->settings.overrideSkinIris = true;
-					app->settings.eyeTheme = (EyeColorTheme)sel;
-					app->settings.saveToRegistry();
-					app->forceRedraw = true;
-					app->nextFrameTime = 0.0;
+				} else if (id == ID_EYE_COMBO && !app->settings.dog && sel <= (int)EyeColorTheme::OliveGold) {
+					companion::chooseIris(*app,EyeColorTheme(sel));
+					refreshSettingsWindow(*app);
 				} else if (id == ID_KB_COMBO) {
-					if (sel < 3) {
-						app->settings.customKeyboard.clear();
-						app->settings.keyboardTheme = (KeyboardTheme)sel;
-					} else if ((size_t)(sel - 3) < app->kbLibrary.skins.size()) {
-						app->settings.customKeyboard = app->kbLibrary.skins[sel - 3].id;
+					if(app->settings.dog){
+						companion::command(*app,companion::at(*app,sel,true));
+						refreshSettingsWindow(*app);return 0;
 					}
-					app->settings.saveToRegistry();
-					app->forceRedraw = true;
-					app->nextFrameTime = 0.0;
-				} else if (id == ID_TYPING_LIMB_COMBO && sel <= 3) {
+					if(sel<3)companion::catChoice(*app,sel,{},true);
+					else if(size_t(sel-3)<app->kbLibrary.skins.size())
+						companion::catChoice(*app,-2,app->kbLibrary.skins[sel-3].id,true);
+					refreshSettingsWindow(*app);
+				} else if (id == ID_TYPING_LIMB_COMBO && !app->settings.dog && sel <= 3) {
 					app->settings.footEasterEgg = (sel == 0 || sel == 1);
 					app->settings.tailEasterEgg = (sel == 0 || sel == 2);
 					app->settings.saveToRegistry();
@@ -4418,23 +5365,12 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 					settings_ui::syncInteractionMode(hwnd, app->settings);
 				} else if (id == ID_PRIVACY_COMBO && sel <= 2) {
 					settings_ui::selectPrivacy(*app, static_cast<KeyboardPrivacy>(sel));
-				} else if (id == ID_KEY_SOUND && sel <= 4) {
-					app->settings.keySoundProfile = sel;
-					app->keySound.configure(sel, app->settings.keySoundVolume);
-					syncSoundSettings(hwnd, app->settings);
-					app->settings.saveToRegistry();
-					if (canPlayPetAudio(*app) && sel != 0) app->keySound.preview();
-				} else if (id == ID_PURR_MODE && sel <= 2) {
-					app->settings.purrMode = sel;
-					app->keySound.configurePurr(sel, app->settings.purrVolume);
-					syncSoundSettings(hwnd, app->settings);
-					app->settings.saveToRegistry();
-					if (canPlayPetAudio(*app) && sel != 0) app->keySound.previewPurr();
 				} else if (id == ID_COMBO_SS_KEY) {
 					settings_ui::stageScreenshotManualSelection(*app);
 				} else if (id == ID_LANG_COMBO) {
 					bool newEn = (sel == 1);
 					if (newEn != app->settings.isEnglish) {
+						retireSpeech(*app);
 						app->settings.isEnglish = newEn;
 						kuro_i18n::currentLanguage() = newEn ? kuro_i18n::LANG_EN : kuro_i18n::LANG_ZH;
 						app->settings.saveToRegistry();
@@ -4448,19 +5384,35 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 				auto isChk = [&](int cid) { return SendMessageW(GetDlgItem(hwnd, cid), BM_GETCHECK, 0, 0) == BST_CHECKED; };
 				switch (id) {
 					case ID_SETTINGS_CLOSE: PostMessageW(hwnd,WM_CLOSE,0,0);break;
+					case ID_TEMP_RESTORE:case ID_TEMP_KEEP:
+						if(app->settings.fullClickThrough&&!app->passing()&&!app->shielded()){
+							if(id==ID_TEMP_KEEP)changeClickThrough(*app,false,false);
+							else companion::command(*app,companion::RestorePass);
+						}
+						syncTemporary(*app);
+						break;
 					case ID_TAB_0:
 					case ID_TAB_1:
 					case ID_TAB_2:
-						settings_ui::cancelPeekShortcutRecording(*app);
-						settings_ui::cancelScreenshotShortcutRecording(*app);
 						switchSettingsTab(*app, id - ID_TAB_0);
 						break;
 					case ID_BTN_RENAME_SKIN:
+						if(app->settings.dog||app->libraries.pending())break;
 						if (!app->settings.customSkin.empty()) promptRenameSkin(*app, app->settings.customSkin);
 						break;
 					case ID_BTN_DELETE_SKIN:
+						if(app->settings.dog||app->libraries.pending())break;
 						confirmDeleteSkin(*app);
 						break;
+					case companion::Workshop:
+						openOfflineSkinWorkshop(*app,app->settings.dog);break;
+					case companion::Import:
+						if(!app->libraries.pending())chooseSkinFile(*app);
+						refreshSettingsWindow(*app);break;
+					case companion::Audio:
+						companion::setAudioTitles(*app,isChk(id));refreshSettingsWindow(*app);break;
+					case companion::Boards:
+						companion::command(*app,companion::Boards);break;
 					case ID_BTN_ROT_ZERO:
 						app->settings.rotationDeg = 0.0f;
 						app->settings.saveToRegistry();
@@ -4468,33 +5420,23 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						app->nextFrameTime = 0.0;
 						refreshSettingsWindow(*app);
 						break;
-					case ID_BTN_RESET_POS:
-						app->settings.scale = 0.70f;
-						app->settings.rotationDeg = 0.0f;
-						app->settings.flipHorizontal = false;
-						app->settings.posX = -99999;
-						app->settings.posY = -99999;
-						app->peekPositionChosen = false;
-						app->peekOffsetFromBottom = 0;
-						applyWindowScaleAndPosition(*app, false, true);
-						app->forceRedraw = true;
-						app->nextFrameTime = 0.0;
-						refreshSettingsWindow(*app);
-						break;
+					case ID_BTN_RESET_POS:resetPetPosition(*app);break;
 					case ID_BTN_EDIT_MODE:
-						if (app->isTucked) togglePeek(*app);
-						app->settings.isEditMode = !app->settings.isEditMode;
-						app->forceRedraw = true;
-						app->nextFrameTime = 0.0;
+						if(app->isTucked)togglePeek(*app);
+						companion::toggleEdit(*app);
+						syncTemporary(*app);
 						break;
 					case ID_CHK_FLIP:
+						if(app->settings.dog)app->settings.dogAutoDirection=false;
 						app->settings.flipHorizontal = isChk(id);
+						syncDirection(*app);
 						app->settings.saveToRegistry();
 						app->forceRedraw = true;
 						app->nextFrameTime = 0.0;
 						break;
 					case ID_CHK_OUTLINE:
 						app->settings.whiteOutline = isChk(id);
+						InvalidateRect(GetDlgItem(hwnd,ID_REST_SAMPLE),nullptr,FALSE);
 						app->settings.saveToRegistry();
 						app->forceRedraw = true;
 						app->nextFrameTime = 0.0;
@@ -4512,21 +5454,45 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						app->settings.saveToRegistry();
 						break;
 					case ID_NOTES:{
-						auto p=app->notes.prefs;p.enabled=isChk(id);
+						const bool enable=isChk(id);
+						if(enable&&!app->notes.prefs.enabled&&app->notes.readOnly){
+							if(app->notePanel.hasAttachedDraft()){
+								syncNotesControls(*app);
+								if(!app->shielded()&&!app->hiddenByFullscreen&&!app->sessionSuspended&&
+								   !app->screensAsleep&&!app->wall.privateInput()){
+									RECT area{};GetWindowRect(app->hwnd,&area);
+									app->notePanel.drawer(area);
+								}
+								break;
+							}
+							if(!app->notes.reload()){
+								syncNotesControls(*app);
+								SetDlgItemTextW(hwnd,ID_NOTES_HINT,app->notes.message(app->settings.isEnglish).c_str());
+								break;
+							}
+							if(app->notePanel.reloaded)app->notePanel.reloaded();
+							if(app->notePanel.changed)app->notePanel.changed();
+						}
+						auto p=app->notes.prefs;p.enabled=enable;
 						bool ok=app->notes.settings(p);
 						if(!app->notes.prefs.enabled){
 							app->notePanel.close();app->wall.hide();
-							if(app->recordingNote)cancelPeekShortcutRecording(*app);
+							if(app->recordingNote)stopRecording(*app);
 						}
 						resumeNoteKey(*app);syncNotesControls(*app,ok?nullptr:app->notes.message(app->settings.isEnglish).c_str());
 						app->forceRedraw=true;updateMeetingAudioPolling(*app);
 						break;
 					}
+					case ID_NOTES_RESET:case ID_NOTES_CLEAR:
+						if(app->notes.prefs.enabled && !app->recordingNote){
+							saveNoteKey(*app,id==ID_NOTES_CLEAR?windows_shortcut::Chord{}:defaultNoteKey);
+							syncPeekShortcutControls(*app);
+						}
+						break;
 					case ID_NOTES_CHORD:
-						cancelScreenshotShortcutRecording(*app);
-						if(app->recordingNote)cancelPeekShortcutRecording(*app);
+						if(app->recordingNote)stopRecording(*app);
 						else {
-							cancelPeekShortcutRecording(*app);suspendGlobalPeekHotkey(*app);
+							stopRecording(*app);suspendGlobalPeekHotkey(*app);
 							app->shortcutGuard.beginRecordingPeek();app->recordingNote=true;
 							SetFocus(GetDlgItem(hwnd,ID_NOTES_CHORD));syncNotesControls(*app);
 						}break;
@@ -4558,6 +5524,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						app->settings.saveToRegistry();
 						break;
 					case ID_CHK_LEVEL_KEYBOARD:
+						if(app->settings.dog)break;
 						app->settings.levelKeyboard = isChk(id);
 						KeyboardLayout::levelKeyboard() = app->settings.levelKeyboard;
 						app->settings.saveToRegistry();
@@ -4570,7 +5537,8 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						break;
 					case ID_CHK_AUTOHIDE_FS:
 						app->settings.autoHideFullscreen = isChk(id);
-						app->settings.saveToRegistry();
+						app->settings.saveShield(CatSettings::Fullscreen);
+						settings_ui::syncShieldLabels(*app);
 						if (!app->settings.autoHideFullscreen && app->hiddenByFullscreen) {
 							app->hiddenByFullscreen = false;
 							skipCurrentHour(*app);
@@ -4588,32 +5556,30 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						app->settings.saveToRegistry();
 						updateMeetingPresentation(*app, nowSeconds());
 						break;
-					case ID_CHK_MEETING_MUTE:
-						app->settings.autoMuteInMeeting = isChk(id);
-						app->settings.saveToRegistry();
-						updateMeetingPresentation(*app, nowSeconds());
-						break;
 					case ID_CHK_ALWAYS_HUNT:
+						if(app->settings.dog)break;
 						app->settings.alwaysHunt = isChk(id);
 						app->settings.saveToRegistry();
 						app->forceRedraw = true;
 						app->nextFrameTime = 0.0;
 						break;
 					case ID_CHK_CLICKTHROUGH:
-						app->settings.fullClickThrough = isChk(id);
-						app->settings.saveToRegistry();
-						if (app->settings.fullClickThrough) {
-							showTrayBalloon(*app,
-								L"Cat-CXMT \u5DF2\u5F00\u542F\u5B8C\u5168\u9F20\u6807\u7A7F\u900F",
-								L"\u53D6\u6D88\u65B9\u5F0F\uFF1A\u6309 Ctrl+Alt+Shift+P\uFF0C\u6216\u6309\u4F4F Alt \u952E\u53F3\u952E\u5C0F\u732B\uFF0C\u6216\u70B9\u53F3\u4E0B\u89D2\u6258\u76D8\u56FE\u6807");
-						}
+						changeClickThrough(*app,isChk(id),false);
 						break;
 					case ID_CHK_GREETING:
 						app->settings.dailyGreetingEnabled = isChk(id);
+						if(!app->settings.dailyGreetingEnabled){
+							app->pendingOpeningToast=false;
+							retireSpeech(*app,true,false,false);
+						}
 						app->settings.saveToRegistry();
 						break;
 					case ID_CHK_HOURLY:
 						app->settings.hourlyAnnouncement = isChk(id);
+						if(!app->settings.hourlyAnnouncement){
+							app->hourlyReport.dismiss();
+							retireSpeech(*app,false,true,false);
+						}
 						app->settings.saveToRegistry();
 						break;
 					case ID_CHK_MOUSE_BUBBLES:
@@ -4642,11 +5608,32 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						settings_ui::syncAutoStartControls(*app);
 						break;
 					}
-					case ID_BTN_RENAME_PET:
-						promptRenamePet(*app);
+					case ID_SAVE_PET_NAME:saveName(*app);break;
+					case ID_CANCEL_PET_NAME:syncName(*app,true);break;
+					case ID_PRIVACY_HIDE:case ID_MEETING_HIDE:
+						app->settings.manualPrivacy=true;
+						syncSharing(*app);
+						app->settings.saveShield(CatSettings::Manual);
+						break;
+					case companion::Cat:case companion::Dog:
+						if(app->settings.retryDogOnStartup||app->settings.dog!=(id==companion::Dog)){
+							companion::command(*app,id);
+							refreshSettingsWindow(*app);
+						}
+						break;
+					case companion::EditCurrentDog:
+					case companion::Facing:
+						if(app->settings.dog)companion::command(*app,id);
+						if(id==companion::Facing)syncDirection(*app);
+						break;
+					case ID_SEPARATE_DOG:
+						if(app->settings.dog){
+							app->settings.rememberDogPose(isChk(id));
+							app->settings.saveToRegistry();
+						}
 						break;
 					case ID_PEEK_SHORTCUT:
-						settings_ui::cancelScreenshotShortcutRecording(*app);
+						if (app->shortcutGuard.isRecordingScreenshot()||app->recordingNote)stopRecording(*app);
 						if (app->shortcutGuard.isRecordingPeek()) {
 							settings_ui::cancelPeekShortcutRecording(*app);
 						} else {
@@ -4657,7 +5644,9 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						}
 						break;
 					case ID_BTN_PEEK_SAVE:
-						if (app->hasPendingPeekEdit && windows_shortcut::isValidPeekChord(app->pendingPeekChord)) {
+						if(!app->hasPendingPeekEdit&&!app->peekHotkeyId)
+							replacePeekHotkey(*app,app->settings.hideHotkeyModifiers,app->settings.hideHotkeyVirtualKey,true);
+						else if (app->hasPendingPeekEdit && windows_shortcut::isValidPeekChord(app->pendingPeekChord)) {
 							settings_ui::replacePeekHotkey(*app, app->pendingPeekChord.mods, app->pendingPeekChord.vk, true);
 						}
 						break;
@@ -4668,13 +5657,15 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						break;
 					case ID_CHK_HIDE_SHARE:
 						app->settings.hideWhenSharing = isChk(id);
-						app->settings.saveToRegistry();
+						app->settings.saveShield(CatSettings::Sharing);
+						settings_ui::syncShieldLabels(*app);
 						configureSharing(*app);
 						break;
 					case ID_CHK_HIDE_SCREENSHOTS:
 						app->captureRetries = 0;
 						app->settings.hideInScreenshots = isChk(id);
-						app->settings.saveToRegistry();
+						app->settings.saveShield(CatSettings::Screenshots);
+						settings_ui::syncShieldLabels(*app);
 						applyScreenshotCaptureExclusion(*app);
 						if (!app->settings.hideInScreenshots) {
 							app->lastScreenshotOverlayVisible = false;
@@ -4687,7 +5678,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						settings_ui::syncScreenshotShortcutControls(*app);
 						break;
 					case ID_SCREENSHOT_HOTKEY:
-						settings_ui::cancelPeekShortcutRecording(*app);
+						if(app->shortcutGuard.isRecordingPeek())stopRecording(*app);
 						if (app->shortcutGuard.isRecordingScreenshot()) {
 							settings_ui::cancelScreenshotShortcutRecording(*app);
 						} else {
@@ -4707,6 +5698,9 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						}
 						break;
 					}
+					case ID_SCREENSHOT_CANCEL:
+						cancelScreenshotShortcutRecording(*app);
+						break;
 					case ID_BTN_SCREENSHOT_RESET:
 						settings_ui::cancelScreenshotShortcutRecording(*app);
 						settings_ui::commitScreenshotShortcut(*app, windows_shortcut::kDefaultScreenshotChord);
@@ -4721,7 +5715,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 						app->settings.screenshotHotkeyModifiers = 0;
 						app->settings.screenshotHotkeyConfigured = true;
 						app->settings.screenshotConflictOnUpgrade = false;
-						if (!app->settings.saveToRegistry()) {
+						if (!app->settings.saveCaptureKey()) {
 							app->settings.screenshotHotkeyVirtualKey = prevKey;
 							app->settings.screenshotHotkeyModifiers = prevMods;
 							app->settings.screenshotHotkeyConfigured = prevCfg;
@@ -4749,8 +5743,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 		case WM_ACTIVATE:
 			if (app) {
 				if (LOWORD(wParam) == WA_INACTIVE) {
-					settings_ui::cancelPeekShortcutRecording(*app);
-					settings_ui::cancelScreenshotShortcutRecording(*app);
+					settings_ui::stopRecording(*app);
 				} else {
 					settings_ui::refreshAutoStartStatus(*app);
 					settings_ui::syncAutoStartControls(*app);
@@ -4761,16 +5754,19 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 			if (app && app->shortcutGuard.isActionsSuspended() && (wParam & 0xfff0) == SC_KEYMENU) return 0;
 			break;
 		case WM_CLOSE:
-			DestroyWindow(hwnd);
+			if((!app||settings_ui::confirmSettingsClose(*app))&&IsWindow(hwnd))DestroyWindow(hwnd);
 			return 0;
 
 		case WM_DESTROY:
 			if (app && app->settingsWnd == hwnd) {
-				if(app->slider.held)settings_slider::finish(*app,app->slider.held,false);
-				settings_slider::flush(*app,false);
+				if(app->slider.held)settings_slider::finish(*app,app->slider.held);
+				settings_slider::flush(*app);
 				settings_view::discardFrame(*app);
 				app->settingsThumb=-1;
+				app->nameComposing=false;
 				app->settingsWnd = nullptr;
+				if(app->nameFont){DeleteObject(app->nameFont);app->nameFont=nullptr;}
+				if(app->nameSubFont){DeleteObject(app->nameSubFont);app->nameSubFont=nullptr;}
 				app->recordingNote=false;
 				app->hasPendingPeekEdit = false;
 				app->pendingPeekChord = {};
@@ -4792,8 +5788,11 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 }
 
 void showSettingsWindow(AppState& app) {
-	if (app.hiddenByShare) return;
+	if (app.shielded() || app.hiddenByFullscreen || app.sessionSuspended || app.screensAsleep) return;
 	pauseSecrets(app);
+	// An explicit visit picks up externally installed keyboards. Gear imports
+	// already update the in-memory library; a UI repaint needs no disk scan.
+	if(!app.libraries.pending())app.kbLibrary.reload();
 	if (app.settingsWnd && IsWindow(app.settingsWnd)) {
 		settings_ui::refreshAutoStartStatus(app);
 		refreshSettingsWindow(app);
@@ -4834,7 +5833,7 @@ void showSettingsWindow(AppState& app) {
 	const int frameH = frame.bottom - frame.top;
 	const int workW = work.right - work.left;
 	const int workH = work.bottom - work.top;
-	constexpr int maxTabHeight = 472;
+	const int maxTabHeight = std::clamp(int((workH-frameH-24)/dpiScale),472,620);
 	const float k = std::max(0.55f, std::min({ dpiScale, (workW - frameW - 24.0f) / width,
 														(workH - frameH - 24.0f) / maxTabHeight }));
 	app.settingsScale = k;
@@ -4871,6 +5870,11 @@ void showSettingsWindow(AppState& app) {
 	}
 
 	app.settingsWnd = win;
+	auto mixedFont=[&](int size){
+		return CreateFontW(-px(size),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+			OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,paw::paper::cjkFace());
+	};
+	app.nameFont=mixedFont(14);app.nameSubFont=mixedFont(12);
 	cat_surface::roundWindow(win, k);
 	for (auto& controls : app.settingsTabCtrls) controls.clear();
 	applyDwmDarkTitleBar(win, app.settingsDark);
@@ -4882,7 +5886,7 @@ void showSettingsWindow(AppState& app) {
 			px(x), px(y), px(w), px(h), win, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), inst, nullptr);
 		if (control) {
 			SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(controlFont ? controlFont : app.settingsFont), TRUE);
-			if (page >= 0) app.settingsTabCtrls[page].push_back({control,px(x),px(y)});
+			if (page >= 0) app.settingsTabCtrls[page].push_back({control,px(x),px(y),y});
 		}
 		return control;
 	};
@@ -4890,9 +5894,9 @@ void showSettingsWindow(AppState& app) {
 		if (control) SetWindowSubclass(control, settingsControlPaintProc, static_cast<UINT_PTR>(type),
 									 reinterpret_cast<DWORD_PTR>(&app));
 	};
-	const auto label = [&](int page, const wchar_t* caption, int y, int id = 0, int rowH = 30) {
+	const auto label = [&](int page, const wchar_t* caption, int y, int id = 0, int rowH = 30, int span = fieldLeft-rowLeft-12) {
 		add(page, L"STATIC", caption, SS_LEFT | SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS,
-			rowLeft, y, fieldLeft - rowLeft - 12, rowH, id);
+			rowLeft, y, span, rowH, id);
 	};
 	const auto note = [&](int page, const wchar_t* caption, int y, int id, int h = 18) {
 		add(page, L"STATIC", caption, SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS,
@@ -4907,16 +5911,16 @@ void showSettingsWindow(AppState& app) {
 		const auto control = add(page, L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
 			WS_VSCROLL | WS_TABSTOP, fieldLeft, y, w, 218, id);
 		if (control) {
-			skinControl(control, Control::Combo);
+			skinControl(control,(id==ID_LANG_COMBO||id==ID_INTERACTION_MODE)?Control::Segments:Control::Combo);
 			SendMessageW(control, CB_SETITEMHEIGHT, 0, px(26));
 			SendMessageW(control, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), px(24));
 			for (const wchar_t* caption : options) SendMessageW(control, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(caption));
 		}
 		return control;
 	};
-	const auto toggle = [&](int page, const wchar_t* caption, int y, int id, int h = 30) {
+	const auto toggle = [&](int page, const wchar_t* caption, int y, int id, int h = 30, int span = rowRight-rowLeft) {
 		const auto control = add(page, L"BUTTON", caption, BS_AUTOCHECKBOX | WS_TABSTOP,
-								rowLeft, y, rowRight - rowLeft, h, id);
+								rowLeft, y, span, h, id);
 		skinControl(control, Control::Switch);
 	};
 	const auto slider = [&](const wchar_t* caption, int y, int id, int valId, int buttonId,
@@ -4933,162 +5937,141 @@ void showSettingsWindow(AppState& app) {
 		skinControl(value, Control::SliderValue);
 		button(0, buttonText, 454, y, rowRight - 454, buttonId, 30);
 	};
-	const auto audioSlider = [&](const wchar_t* caption, int y, int id, int valueId, int labelId = 0) {
-		label(1, caption, y, labelId, 26);
-		const HWND track = add(1, TRACKBAR_CLASSW, L"", TBS_NOTICKS | WS_TABSTOP,
-							 fieldLeft, y, 282, 26, id);
-		skinControl(track, Control::Trackbar);
-		SendMessageW(track, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
-		SendMessageW(track, TBM_SETLINESIZE, 0, 1);
-		SendMessageW(track, TBM_SETPAGESIZE, 0, 10);
-		const HWND value = add(1, L"STATIC", L"", SS_RIGHT | SS_NOPREFIX,
-							 496, y + 2, 48, 22, valueId);
-		skinControl(value, Control::SliderValue);
-	};
 
 	add(-1, L"STATIC", tr(L"Cat \u8BBE\u7F6E", L"Cat Settings"), SS_LEFT | SS_NOPREFIX,
-		57, 10, width - 120, 23, ID_HEADER_TITLE, app.settingsTitleFont);
+		57, 7, 225, 26, ID_HEADER_TITLE, app.settingsTitleFont);
 	add(-1, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX,
-		57, 33, width - 120, 17, ID_HEADER_SUB, app.settingsSubFont);
+		57, 34, width - 120, 19, ID_HEADER_SUB, app.settingsSubFont);
+	app.shownClickSeconds=-1;
+	add(-1,L"STATIC",L"",SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX,
+		57,34,234,19,ID_TEMP_COUNT,app.settingsSubFont);
+	button(-1,L"",297,14,100,ID_TEMP_RESTORE,28);
+	button(-1,L"",404,14,114,ID_TEMP_KEEP,28);
 	button(-1,tr(L"关闭",L"Close"),width-50,13,30,ID_SETTINGS_CLOSE,30);
 
 	const int tabWidth = (width - 2 * margin - 6) / 3;
 	const wchar_t* tabs[] = { tr(L"\u5916\u89C2", L"Appearance"), tr(L"\u4E92\u52A8", L"Interaction"), tr(L"\u7CFB\u7EDF", L"System") };
 	for (int tab = 0; tab < 3; ++tab)
-		button(-1, tabs[tab], margin + 3 + tab * tabWidth, tabTop + 3, tabWidth, ID_TAB_0 + tab, tabHeight - 6);
+		button(-1, tabs[tab], margin + 3 + tab * tabWidth, tabTop + 3, tabWidth-1, ID_TAB_0 + tab, tabHeight - 6);
 
 	const int fieldW = rowRight - fieldLeft;
 
-	label(0, tr(L"\u732B\u54AA\u76AE\u80A4", L"Cat Skin"), 112, ID_LBL_COAT);
-	combo(0, 112, 188, ID_COAT_COMBO);
-	button(0, tr(L"\u6539\u540D\u2026", L"Rename\u2026"), 404, 112, 72, ID_BTN_RENAME_SKIN);
-	button(0, tr(L"\u5220\u9664", L"Delete"), 482, 112, rowRight - 482, ID_BTN_DELETE_SKIN);
-	label(0, tr(L"\u952E\u76D8\u914D\u8272", L"Keyboard"), 158, ID_LBL_KB);
-	combo(0, 158, fieldW, ID_KB_COMBO);
-	label(0, tr(L"\u77B3\u8272", L"Eye Color"), 204, ID_LBL_EYE);
-	combo(0, 204, 238, ID_EYE_COMBO);
-	button(0, tr(L"\u6846\u9009\u8C03\u6574", L"Edit Box"), 454, 204, rowRight - 454, ID_BTN_EDIT_MODE);
+	button(0,L"",rowLeft,112,54,companion::Cat);
+	button(0,L"",94,112,54,companion::Dog);
+	button(0,L"",158,112,152,companion::Workshop);
+	button(0,L"",318,112,100,companion::Import);
+	button(0,L"",426,112,rowRight-426,companion::Boards);
+	label(0,L"",169,ID_LBL_COAT);
+	combo(0,169,188,ID_COAT_COMBO);
+	button(0,L"",404,169,72,ID_BTN_RENAME_SKIN);
+	button(0,L"",482,169,rowRight-482,ID_BTN_DELETE_SKIN);
+	label(0,L"",217,ID_LBL_KB);
+	combo(0,217,fieldW,ID_KB_COMBO);
+	label(0,L"",265,ID_LBL_EYE);
+	combo(0,265,238,ID_EYE_COMBO);
+	button(0,L"",rowLeft,265,410,companion::EditCurrentDog);
+	button(0,L"",454,265,rowRight-454,ID_BTN_EDIT_MODE);
+	toggle(0,L"",320,ID_CHK_OUTLINE);
+	toggle(0,L"",362,ID_CHK_FLIP);
+	add(0,L"STATIC",L"",SS_OWNERDRAW,330,359,36,36,ID_REST_SAMPLE);
+	button(0,L"",378,362,166,companion::Facing);
+	slider(L"",404,ID_ROT_SCROLL,ID_ROT_VAL,ID_BTN_ROT_ZERO,-180,180,L"",ID_LBL_ROT);
+	slider(L"",446,ID_SCALE_SCROLL,ID_SCALE_VAL,ID_BTN_RESET_POS,45,250,L"",ID_LBL_SCALE);
+	note(0,L"",478,ID_SCALE_HINT);
+	toggle(0,L"",520,ID_SEPARATE_DOG);
 
-	toggle(0, tr(L"\u767D\u8272\u5916\u63CF\u8FB9\uFF08\u8D34\u7EB8\u98CE\uFF09", L"White Sticker Outline"), 262, ID_CHK_OUTLINE);
-	toggle(0, tr(L"\u6C34\u5E73\u955C\u50CF\u7FFB\u8F6C", L"Flip Horizontal"), 307, ID_CHK_FLIP);
-	slider(tr(L"\u65CB\u8F6C\u89D2\u5EA6", L"Rotation"), 352, ID_ROT_SCROLL, ID_ROT_VAL, ID_BTN_ROT_ZERO, -180, 180,
-		 tr(L"\u56DE\u6B63 0\u00B0", L"Reset 0\u00B0"), ID_LBL_ROT);
-	slider(tr(L"\u684C\u5BA0\u5927\u5C0F", L"Scale"), 399, ID_SCALE_SCROLL, ID_SCALE_VAL, ID_BTN_RESET_POS, 45, 250,
-		 tr(L"\u91CD\u7F6E\u4F4D\u7F6E", L"Reset"), ID_LBL_SCALE);
+	label(1,L"",112,companion::BadgeLabel);
+	combo(1,112,fieldW,companion::BadgeOptions);
+	label(1,L"",154,companion::SleepLabel);
+	combo(1,154,fieldW,companion::SleepOptions);
+	label(1,L"",207,ID_LBL_TYPING_LIMB);
+	combo(1,207,fieldW,ID_TYPING_LIMB_COMBO);
+	toggle(1,L"",249,ID_CHK_MARQUEE);
+	label(1,L"",291,ID_LBL_MARQUEE_MODE);
+	combo(1,291,fieldW,ID_MARQUEE_MODE);
+	toggle(1,L"",333,ID_CHK_LEVEL_KEYBOARD);
+	toggle(1,L"",375,ID_CHK_SECRET_MOMENTS);
+	toggle(1,L"",417,ID_CHK_ALWAYS_HUNT);
 
-	label(1, tr(L"\u591A\u952E\u6253\u5B57\u65B9\u5F0F", L"Multi-Key Typing"), 111, ID_LBL_TYPING_LIMB);
-	combo(1, 111, fieldW, ID_TYPING_LIMB_COMBO, {
-		tr(L"\u540E\u811A + \u5C3E\u5DF4\uFF083 \u952E\u540E\u811A / 4 \u952E\u5C3E\u5DF4\uFF09", L"Hind Foot + Tail (3-Key / 4-Key)"),
-		tr(L"\u4EC5\u540E\u811A\u6253\u5B57", L"3rd Hind Foot Only"),
-		tr(L"\u4EC5\u5C3E\u5DF4\u6253\u5B57", L"Tail Typing Only"),
-		tr(L"\u4EC5\u4E24\u53EA\u524D\u722A\u6253\u5B57", L"Two Front Paws Only")
-	});
-	toggle(1, tr(L"\u952E\u76D8\u8DD1\u9A6C\u706F\u6D41\u5149", L"Keyboard RGB Marquee"), 153, ID_CHK_MARQUEE);
-	label(1, tr(L"\u8DD1\u9A6C\u706F\u6A21\u5F0F", L"Marquee Mode"), 194, ID_LBL_MARQUEE_MODE);
-	combo(1, 194, fieldW, ID_MARQUEE_MODE, {
-		tr(L"\u5FAA\u73AF\u64AD\u653E\u5168\u90E8\uFF08\u81EA\u52A8\u8F6E\u6362\uFF09", L"Cycle All (Auto-Rotate)"),
-		tr(L"\u5355\u5411\u626B\u63CF\uFF08\u5DE6 \u2192 \u53F3\uFF0C\u539F\u7248\uFF09", L"Single Sweep (Left \u2192 Right)"),
-		tr(L"\u5FAA\u73AF\u73AF\u7ED5\uFF08\u65E0\u7F1D\u8854\u63A5\uFF09", L"Loop Wrap (Seamless)"),
-		tr(L"\u6D9F\u6F2A\u6269\u6563\uFF08\u4E2D\u5FC3\u5411\u4E24\u4FA7\uFF09", L"Ripple (Centre \u2192 Edges)")
-	});
-	toggle(1, tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard"), 235, ID_CHK_LEVEL_KEYBOARD);
+	toggle(1,L"",470,ID_NOTES,30,214);
+	button(1,L"",262,470,134,ID_NOTES_LOOK);
+	button(1,L"",404,470,140,ID_NOTES_HEALTH);
+	label(1,L"",512,ID_NOTES_LABEL,30,132);
+	button(1,L"",176,512,204,ID_NOTES_CHORD);
+	button(1,L"",388,512,62,ID_NOTES_CLEAR);
+	button(1,L"",458,512,86,ID_NOTES_RESET);
+	note(1,L"",544,ID_NOTES_HINT);
+	toggle(1,L"",568,companion::Audio);
+	note(1,L"",601,ID_AUDIO_NOTE);
 
-	toggle(1, tr(L"\u59CB\u7EC8\u4FDD\u6301\u72E9\u730E\u59FF\u6001", L"Always Stay in Hunting Pose"), 286, ID_CHK_ALWAYS_HUNT, 28);
-	label(1, tr(L"\u952E\u76D8\u97F3\u6548", L"Keyboard Sound"), 325, ID_LBL_KEY_SOUND);
-	combo(1, 325, fieldW, ID_KEY_SOUND, {
-		tr(L"\u5173\u95ED", L"Off"),
-		tr(L"\u7EA2\u8F74\uFF08\u7EBF\u6027 \u00B7 \u6C89\u7A33\uFF09", L"Linear (Red Switch)"),
-		tr(L"\u8336\u8F74\uFF08\u6BB5\u843D \u00B7 \u6E29\u6DA6\uFF09", L"Tactile (Brown Switch)"),
-		tr(L"\u9752\u8F74\uFF08\u6E05\u8106 \u00B7 \u5494\u54D2\uFF09", L"Clicky (Blue Switch)"),
-		tr(L"\u9EBB\u5C06\u97F3\uFF08\u539A\u6DA6 \u00B7 \u54AF\u54D2\uFF09", L"Mahjong (Marbly Thock)")
-	});
-	audioSlider(tr(L"\u97F3\u6548\u97F3\u91CF", L"Sound Volume"), 365, ID_KEY_SOUND_VOLUME, ID_KEY_SOUND_VALUE, ID_LBL_KEY_SOUND_VOL);
-	label(1, tr(L"\u547C\u565C\u58F0", L"Cat Purring"), 401, ID_LBL_PURR_MODE);
-	combo(1, 401, fieldW, ID_PURR_MODE, {
-		tr(L"\u5173\u95ED", L"Off"),
-		tr(L"\u6478\u5934\u4E0E\u7761\u89C9", L"Pet & Sleep"),
-		tr(L"\u5E38\u9A7B\u767D\u566A\u97F3\uFF08\u751F\u6C14\uFF0F\u7729\u6655\u505C\u6B62\uFF09", L"Always White Noise")
-	});
-	audioSlider(tr(L"\u547C\u565C\u97F3\u91CF", L"Purr Volume"), 442, ID_PURR_VOLUME, ID_PURR_VALUE, ID_LBL_PURR_VOL);
+	label(1,L"",642,ID_LBL_PEEK_SHORTCUT,30,132);
+	button(1,L"",176,642,204,ID_PEEK_SHORTCUT);
+	button(1,L"",388,642,62,ID_BTN_PEEK_SAVE);
+	button(1,L"",458,642,86,ID_PEEK_SHORTCUT_RESET);
+	note(1,L"",676,ID_PEEK_SHORTCUT_NOTE);
+	note(1,L"",700,ID_REST_HINT);
+	label(1,L"",petNameRowY,ID_LBL_PET_NAME);
+	auto name=add(1,L"EDIT",app.settings.petName.c_str(),WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL,
+		fieldLeft,petNameRowY+2,192,26,ID_PET_NAME);
+	skinControl(name,Control::Edit);
+	SendMessageW(name,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(6),px(6)));
+	button(1,L"",408,petNameRowY,64,ID_SAVE_PET_NAME);
+	button(1,L"",480,petNameRowY,64,ID_CANCEL_PET_NAME);
+	note(1,L"",772,ID_NAME_RULES);
+	note(1,L"",793,ID_NAME_PREVIEW);
+	note(1,L"",814,ID_PET_NAME_NOTE);
+	label(1,L"",844,ID_LBL_PRIVACY);
+	combo(1,844,204,ID_PRIVACY_COMBO);
+	button(1,L"",420,844,124,ID_PRIVACY_HIDE);
+	note(1,L"",877,ID_HIDE_HINT);
+	toggle(1,L"",903,ID_CHK_MOUSE_BUBBLES);
 
-	label(1, tr(L"\u9690\u85CF\u6A21\u5F0F\u5FEB\u6377\u952E", L"Hide Mode Shortcut"), 491, ID_LBL_PEEK_SHORTCUT, 28);
-	button(1, L"", fieldLeft, 491, 174, ID_PEEK_SHORTCUT, 28);
-	button(1, tr(L"\u4FDD\u5B58", L"Save"), fieldLeft + 180, 491, 64, ID_BTN_PEEK_SAVE, 28);
-	button(1, tr(L"\u6062\u590D\u9ED8\u8BA4", L"Reset"), fieldLeft + 250, 491, rowRight - (fieldLeft + 250), ID_PEEK_SHORTCUT_RESET, 28);
-	note(1, L"", 523, ID_PEEK_SHORTCUT_NOTE, 16);
+	toggle(2,L"",112,ID_CHK_MEETING_TUCK,30,374);
+	button(2,L"",420,112,124,ID_MEETING_HIDE);
+	toggle(2,L"",154,ID_CHK_AUTO_HEADPHONES);
+	note(2,L"",188,ID_PHONES_HINT);
+	toggle(2,L"",236,ID_CHK_HIDE_SHARE);
+	note(2,L"",270,ID_SHARE_NOTE);
+	toggle(2,L"",316,ID_CHK_TOPMOST);
+	note(2,L"",350,ID_TOP_HINT);
+	toggle(2,L"",382,ID_CHK_AUTOHIDE_FS);
+	toggle(2,L"",424,ID_CHK_CLICKTHROUGH);
+	toggle(2,L"",466,ID_CHK_HOURLY);
+	toggle(2,L"",508,ID_CHK_GREETING);
+	label(2,L"",550,ID_LBL_INTERACTION);
+	combo(2,550,fieldW,ID_INTERACTION_MODE);
+	note(2,L"",582,ID_INTERACTION_NOTE);
+	label(2,L"",606,ID_LBL_LANG);
+	combo(2,606,fieldW,ID_LANG_COMBO,{L"简体中文",L"English"});
+	toggle(2,L"",660,ID_CHK_AUTOSTART);
+	note(2,L"",694,ID_AUTOSTART_NOTE);
 
-	label(1, tr(L"\u684C\u5BA0\u540D\u5B57", L"Pet Name"), petNameRowY, ID_LBL_PET_NAME, 28);
-	HWND petNameVal = add(1, L"STATIC", app.settings.petName.c_str(), SS_LEFT | SS_NOPREFIX,
-						 fieldLeft, petNameRowY, 238, 28, ID_PET_NAME_VAL);
-	skinControl(petNameVal, Control::ValuePill);
-	button(1, tr(L"\u6539\u540D\u2026", L"Rename\u2026"), 454, petNameRowY, rowRight - 454, ID_BTN_RENAME_PET, 28);
-	note(1, tr(L"\u5728 CIMI \u547C\u53EB\u81EA\u5B9A\u4E49\u540D\u5B57\u6216\u300C\u4E8C\u72D7\u300D\uFF0C\u684C\u5BA0\u90FD\u4F1A\u51FA\u73B0\u3002",
-			 L"Say your custom name or \u4E8C\u72D7 in CIMI to wake Cat."), 581, ID_PET_NAME_NOTE, 16);
-
-	label(1, tr(L"\u9632\u7AA5\u6A21\u5F0F", L"Privacy Mode"), 605, ID_LBL_PRIVACY);
-	combo(1, 605, fieldW, ID_PRIVACY_COMBO, {
-		tr(L"\u5173\u95ED\uFF1A\u6B63\u5E38\u663E\u793A\u6309\u952E", L"Off: Show actual keys"),
-		tr(L"\u4F4E\uFF1A\u9690\u85CF\u6309\u952E\u5B57\u7B26", L"Low: Hide key labels"),
-		tr(L"\u9AD8\uFF1A\u663E\u793A\u6A21\u62DF\u6309\u952E", L"High: Simulate keys")
-	});
-	toggle(1, tr(L"\u663E\u793A\u9F20\u6807\u6309\u952E\u6C14\u6CE1", L"Show Mouse Click Bubbles"), 645, ID_CHK_MOUSE_BUBBLES, 28);
-	note(1, tr(L"Cat \u5728\u672C\u673A\u8FD0\u884C\uFF0C\u65E0\u9700\u8054\u7F51\uFF0C\u4E5F\u4E0D\u4F1A\u4FDD\u5B58\u4F60\u7684\u8F93\u5165\u5185\u5BB9\u3002",
-			 L"Cat works offline on this device and never saves what you type."), 676, ID_PRIVACY_NOTE, 18);
-	toggle(1, tr(L"秘密小动作", L"Secret Moves"), 715, ID_CHK_SECRET_MOMENTS, 28);
-	note(1, tr(L"偶尔偷偷做些小动作，陪主人度过忙碌的一天～",
-			 L"Little surprises to keep you company on busy days."), 743, ID_SECRET_NOTE, 18);
-	auto notesToggle=add(1,L"BUTTON",L"",BS_AUTOCHECKBOX|WS_TABSTOP,rowLeft,771,150,28,ID_NOTES);
-	skinControl(notesToggle,Control::Switch);
-	button(1,L"",196,771,102,ID_NOTES_LOOK,28);
-	button(1,L"",306,771,90,ID_NOTES_HEALTH,28);
-	button(1,L"",404,771,140,ID_NOTES_CHORD,28);
-	note(1,L"",804,ID_NOTES_HINT,18);
-
-	toggle(2, tr(L"\u5168\u5C4F\u5E94\u7528\u4E0A\u65B9\u7F6E\u9876\u663E\u793A", L"Always On Top"), 111, ID_CHK_TOPMOST);
-	toggle(2, tr(L"\u5168\u5C4F\u5E94\u7528\u65F6\u81EA\u52A8\u9690\u85CF", L"Auto-Hide in Fullscreen"), 154, ID_CHK_AUTOHIDE_FS);
-	toggle(2, tr(L"\u5B8C\u5168\u9F20\u6807\u7A7F\u900F\uFF08\u6309\u4F4F Alt \u62D6\u52A8\uFF09", L"Full Click-Through (Alt)"), 197, ID_CHK_CLICKTHROUGH);
-	toggle(2, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u6234\u8033\u673A", L"Meeting Headphones"), 253, ID_CHK_AUTO_HEADPHONES);
-	toggle(2, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u9690\u85CF\u684C\u5BA0", L"Auto-Hide Pet During Meetings"), 296, ID_CHK_MEETING_TUCK);
-	toggle(2, tr(L"\u4F1A\u8BAE\u81EA\u52A8\u5173\u95ED\u97F3\u6548", L"Mute Cat Sounds During Meetings"), 338, ID_CHK_MEETING_MUTE);
-	toggle(2, tr(L"\u6574\u70B9\u732B\u5934\u62A5\u65F6", L"Hourly Announcement"), 380, ID_CHK_HOURLY);
-	toggle(2, tr(L"定时猫头播报", L"Scheduled Cat Greetings"), 422, ID_CHK_GREETING);
-	label(2, tr(L"互动气泡", L"Interaction Bubbles"), 463, ID_LBL_INTERACTION);
-	combo(2, 463, fieldW, ID_INTERACTION_MODE, { tr(L"安静", L"Quiet"), tr(L"偶尔说", L"Sometimes"), tr(L"话唠", L"Chatty") });
-	note(2, L"", 495, ID_INTERACTION_NOTE, 18);
-	toggle(2, tr(L"\u5F00\u673A\u81EA\u52A8\u542F\u52A8", L"Launch at Windows Sign-In"), 523, ID_CHK_AUTOSTART);
-	note(2, L"", 555, ID_AUTOSTART_NOTE, 18);
-	label(2, tr(L"\u8BED\u8A00 / Language", L"Language"), 585, ID_LBL_LANG);
-	combo(2, 585, fieldW, ID_LANG_COMBO, {L"\u7B80\u4F53\u4E2D\u6587", L"English"});
-	toggle(2, tr(L"\u622A\u56FE\u81EA\u52A8\u9690\u85CF\u732B\u732B", L"Hide Cat in Screenshots"), 641, ID_CHK_HIDE_SCREENSHOTS);
-	label(2, tr(L"\u81EA\u5B9A\u4E49\u622A\u56FE\u5FEB\u6377\u952E", L"Screenshot Key"), 682, ID_LBL_SCREENSHOT_HOTKEY, 28);
-	button(2, L"", fieldLeft, 682, 156, ID_SCREENSHOT_HOTKEY, 28);
-	button(2, tr(L"\u4FDD\u5B58", L"Save"), fieldLeft + 162, 682, 54, ID_BTN_SCREENSHOT_SAVE, 28);
-	button(2, tr(L"\u9ED8\u8BA4", L"Reset"), fieldLeft + 222, 682, 54, ID_BTN_SCREENSHOT_RESET, 28);
-	button(2, tr(L"\u6E05\u9664", L"Clear"), fieldLeft + 282, 682, rowRight - (fieldLeft + 282), ID_BTN_SCREENSHOT_CLEAR, 28);
-
-	label(2, tr(L"\u624B\u52A8\u7EC4\u5408\uFF08\u9632\u51B2\u7A81\uFF09", L"Manual Pick"), 716, ID_LBL_SCREENSHOT_MANUAL, 28);
+	toggle(2,L"",740,ID_CHK_HIDE_SCREENSHOTS);
+	label(2,L"",782,ID_LBL_SCREENSHOT_HOTKEY,30,132);
+	button(2,L"",176,782,188,ID_SCREENSHOT_HOTKEY);
+	button(2,L"",370,782,54,ID_BTN_SCREENSHOT_SAVE);
+	button(2,L"",430,782,54,ID_BTN_SCREENSHOT_RESET);
+	button(2,L"",490,782,54,ID_BTN_SCREENSHOT_CLEAR);
+	label(2,L"",824,ID_LBL_SCREENSHOT_MANUAL,30,132);
 	auto modPill = [&](const wchar_t* caption, int x, int w, int cid) {
-		const HWND ctl = add(2, L"BUTTON", caption, BS_AUTOCHECKBOX | WS_TABSTOP, x, 716, w, 28, cid, app.settingsSubFont);
-		skinControl(ctl, Control::ModPill);
+		const HWND ctl=add(2,L"BUTTON",caption,BS_AUTOCHECKBOX|WS_TABSTOP,x,824,w,28,cid,app.settingsSubFont);
+		skinControl(ctl,Control::ModPill);
 	};
-	modPill(L"Ctrl",  fieldLeft,       40, ID_CHK_SS_MOD_CTRL);
-	modPill(L"Alt",   fieldLeft + 44,  36, ID_CHK_SS_MOD_ALT);
-	modPill(L"Shift", fieldLeft + 84,  46, ID_CHK_SS_MOD_SHIFT);
-	modPill(L"Win",   fieldLeft + 134, 42, ID_CHK_SS_MOD_WIN);
-	if (HWND keyCb = add(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
-						WS_VSCROLL | WS_TABSTOP, fieldLeft + 182, 716, rowRight - (fieldLeft + 182), 218, ID_COMBO_SS_KEY)) {
-		skinControl(keyCb, Control::Combo);
-		SendMessageW(keyCb, CB_SETITEMHEIGHT, 0, px(26));
-		SendMessageW(keyCb, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), px(22));
-		for (const auto& opt : windows_shortcut::manualKeyOptions()) {
-			SendMessageW(keyCb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(app.settings.isEnglish ? opt.labelEn : opt.labelZh));
-		}
-	}
-	note(2, L"", 752, ID_SCREENSHOT_HOTKEY_NOTE, 18);
-	toggle(2, L"", 795, ID_CHK_HIDE_SHARE);
-	note(2, L"", 825, ID_SHARE_NOTE, 18);
+	modPill(L"Ctrl",176,46,ID_CHK_SS_MOD_CTRL);
+	modPill(L"Alt",228,44,ID_CHK_SS_MOD_ALT);
+	modPill(L"Shift",278,50,ID_CHK_SS_MOD_SHIFT);
+	modPill(L"Win",334,46,ID_CHK_SS_MOD_WIN);
+	auto key=add(2,L"COMBOBOX",L"",CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|
+		WS_VSCROLL|WS_TABSTOP,386,824,158,218,ID_COMBO_SS_KEY);
+	skinControl(key,Control::Combo);
+	SendMessageW(key,CB_SETITEMHEIGHT,0,px(26));
+	SendMessageW(key,CB_SETITEMHEIGHT,static_cast<WPARAM>(-1),px(22));
+	add(2,L"STATIC",L"",SS_LEFT|SS_NOPREFIX,rowLeft,866,364,18,ID_SCREENSHOT_ACTIVE,app.settingsSubFont);
+	button(2,L"",410,859,134,ID_SCREENSHOT_CANCEL,28);
+	note(2,L"",893,ID_SCREENSHOT_HOTKEY_NOTE,32);
+	note(2,L"",930,ID_SCREENSHOT_HELP);
 
-	settings_ui::rebuildCombosAndSync(app);
+	settings_ui::refreshSettingsLanguage(app);
 	switchSettingsTab(app, app.settingsTab);
 	ShowWindow(win, SW_SHOWNORMAL);
 	SetForegroundWindow(win);
@@ -5111,6 +6094,20 @@ float monitorDpiScale(HMONITOR mon) {
 	return s > 0.0f ? s : 1.0f;
 }
 
+enum MenuProtection : unsigned { ManualHide=1, Shared=2, Checking=4, Capturing=8, FullscreenHide=16 };
+unsigned menuProtection(const AppState& a){
+	unsigned flags=a.settings.manualPrivacy?ManualHide:0;
+	if(a.settings.hideWhenSharing){
+		if(a.shareMonitor.hidden())flags|=Shared;
+		if(a.awaitShareCheck||a.shareMonitor.pending())flags|=Checking;
+	}
+	// A worker may have finished between synchronizing and opening the menu.
+	if(a.hiddenByShare&&!flags)flags|=Checking;
+	if(a.hiddenByScreenshot||a.screenshotAvoidance.isAvoiding())flags|=Capturing;
+	if(a.hiddenByFullscreen)flags|=FullscreenHide;
+	return flags;
+}
+
 // The tray remains a deliberate escape route. No statistics, skin names
 // or note contents appear in the reduced menu during a share.
 void showContextMenu(AppState& app, POINT screenPt, bool tray = false) {
@@ -5121,51 +6118,43 @@ void showContextMenu(AppState& app, POINT screenPt, bool tray = false) {
 	bool en = app.settings.isEnglish;
 	auto tr = [&](const wchar_t* zh, const wchar_t* eng) -> const wchar_t* { return en ? eng : zh; };
 
-	constexpr UINT manual = 7401, disableAuto = 7402;
-	const bool privateMenu = app.hiddenByShare;
+	constexpr UINT manual = 7401, disableAuto = 7402, resetPet=7403, recheck=7404, endAndFind=7405, saveManual=7406;
+	const auto protection=menuProtection(app);
+	const bool privateMenu=protection!=0;
 	if (privateMenu && !tray) { DestroyMenu(menu); return; }
+	auto manualStatus=[&]{
+		const auto& settings=app.settings;
+		constexpr unsigned bit=1u<<CatSettings::Manual;
+		if(settings.failedShields&bit){
+			AppendMenuW(menu,MF_STRING|MF_GRAYED,0,tr(L"手动隐身 · 保存未确认",L"Manual Hide · save unverified"));
+			AppendMenuW(menu,MF_STRING,saveManual,tr(L"重试保存当前隐身状态",L"Retry saving visibility"));
+		}else if(settings.uncertainShields&bit){
+			AppendMenuW(menu,MF_STRING|MF_GRAYED,0,tr(L"原隐身设置异常 · 已隐身",L"Unknown visibility setting · hidden"));
+			AppendMenuW(menu,MF_STRING,saveManual,tr(L"确认保持手动隐身",L"Keep Manual Hide on"));
+		}
+	};
 	HMENU coatMenu = nullptr, privacy = nullptr;
-	enum : UINT { statusBonus = 1, statusPayday, statusStats };
+	enum : UINT { statusBonus = 1, statusPayday, statusStats, statusOffwork, statusHoliday };
 	if (!privateMenu) {
-	const auto today = sangou::greetings::todayInChina();
-	const auto bonus = sangou::greetings::bonusCaption(today, en);
-	const auto payday = sangou::greetings::paydayCaption(today, en);
-	AppendMenuW(menu, MF_STRING | MF_GRAYED, statusBonus, bonus.c_str());
-	AppendMenuW(menu, MF_STRING | MF_GRAYED, statusPayday, payday.c_str());
+	syncDayStats(app);
+	app.countdown.appendStatus(menu,en,{statusBonus,statusPayday,statusOffwork,statusHoliday},&savedCatSkin(app));
 	std::wstring stats = en
 		? (L"Today " + std::to_wstring(app.input.totalKeystrokesToday)
 			+ L"  \u00B7  KPM " + std::to_wstring(app.input.currentKPM())
 			+ L"  \u00B7  Pets " + std::to_wstring(app.physics.totalPetSessions))
 		: (L"\u4ECA\u65E5\u51FB\u952E " + std::to_wstring(app.input.totalKeystrokesToday)
 			+ L"  \u00B7  KPM " + std::to_wstring(app.input.currentKPM())
-			+ L"  \u00B7  \u6478\u732B " + std::to_wstring(app.physics.totalPetSessions) + L" \u6B21");
+			+ L"  ·  抚摸 " + std::to_wstring(app.physics.totalPetSessions) + L" \u6B21");
 	AppendMenuW(menu, MF_STRING | MF_GRAYED, statusStats, stats.c_str());
 	AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
-	AppendMenuW(menu, MF_STRING, CMD_TOGGLE_VISIBLE,
-		app.isTucked ? tr(L"显示桌宠", L"Show Pet") : tr(L"隐藏桌宠", L"Hide Pet"));
-
-	coatMenu = CreatePopupMenu();
-	bool customActive = app.skins.find(app.settings.customSkin) != nullptr;
-	for (int index = 0; index < builtInCoatCount; ++index) {
-		const auto& coat = builtInCoatOptions[index];
-		const UINT checked = !customActive && static_cast<int>(app.settings.coatTheme) == index ? MF_CHECKED : 0;
-		AppendMenuW(coatMenu, MF_STRING | checked, CMD_COAT_BLACK + index, tr(coat.chineseName, coat.englishName));
-	}
-	size_t listed = std::min<size_t>(app.skins.skins.size(), CMD_SKIN_RANGE);
-	if (listed) AppendMenuW(coatMenu, MF_SEPARATOR, 0, nullptr);
-	for (size_t i = 0; i < listed; ++i) {
-		const SkinSpec& s = app.skins.skins[i];
-		AppendMenuW(coatMenu, MF_STRING | (app.settings.customSkin == s.id ? MF_CHECKED : 0),
-					CMD_SKIN_SELECT_BASE + (UINT)i, utf8ToWide(app.skins.displayName(s)).c_str());
-	}
-	AppendMenuW(coatMenu, MF_SEPARATOR, 0, nullptr);
-	AppendMenuW(coatMenu, MF_STRING, CMD_OPEN_WORKSHOP, tr(L"皮肤离线工厂", L"Offline Skin Workshop"));
-	if (app.libraries.pending())
-		AppendMenuW(coatMenu, MF_STRING | MF_GRAYED, CMD_IMPORT_SKIN, tr(L"正在加载皮肤…", L"Loading skins…"));
-	else AppendMenuW(coatMenu, MF_STRING, CMD_IMPORT_SKIN, tr(L"导入皮肤…", L"Import Skin…"));
-	AppendMenuW(menu, MF_POPUP, (UINT_PTR)coatMenu, tr(L"猫咪皮肤", L"Cat Skin"));
-
+	AppendMenuW(menu, MF_STRING | (app.isTucked ? MF_CHECKED : 0), CMD_TOGGLE_VISIBLE,
+		tr(L"侧趴模式", L"Side Rest Mode"));
+	coatMenu = companion::append(app, menu);
+	if(app.settings.privacyNeedsConfirmation)
+		AppendMenuW(menu,MF_STRING|MF_GRAYED,0,app.settings.privacySaveFailed?
+			tr(L"高防窥 · 保存未确认，请重选",L"High privacy · save unverified, retry"):
+			tr(L"原设置异常 · 请确认高防窥档位",L"Unknown setting · confirm privacy level"));
 	privacy = CreatePopupMenu();
 	const auto checkPrivacy = [&](KeyboardPrivacy mode) { return app.settings.keyboardPrivacy == mode ? MF_CHECKED : 0; };
 	AppendMenuW(privacy, MF_STRING | checkPrivacy(KeyboardPrivacy::Off), CMD_PRIVACY_OFF, tr(L"关", L"Off"));
@@ -5173,20 +6162,42 @@ void showContextMenu(AppState& app, POINT screenPt, bool tray = false) {
 	AppendMenuW(privacy, MF_STRING | checkPrivacy(KeyboardPrivacy::High), CMD_PRIVACY_HIGH, tr(L"高", L"High"));
 	AppendMenuW(menu, MF_POPUP, (UINT_PTR)privacy, tr(L"防窥模式", L"Privacy Mode"));
 
-	if (tray) AppendMenuW(menu, MF_STRING, manual, tr(L"手动隐身", L"Hide until I return"));
+	AppendMenuW(menu, MF_STRING, manual, tr(L"手动隐身", L"Manual Hide"));
+	manualStatus();
+	AppendMenuW(menu, MF_STRING, resetPet, tr(L"重置位置",L"Reset position"));
 	AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, tr(L"设置…", L"Settings…"));
 
 	AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 	AppendMenuW(menu, MF_STRING, CMD_RESTART, tr(L"重启Cat", L"Restart Cat"));
 	}
 	if (tray && privateMenu) {
-		if (app.settings.hideWhenSharing && (app.awaitShareCheck || app.shareMonitor.hidden())) {
-			HMENU recovery = CreatePopupMenu();
-			AppendMenuW(recovery, MF_STRING, disableAuto, tr(L"确认已结束，关闭自动隐身", L"Sharing ended. Turn off detection"));
-			AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(recovery), tr(L"已自动隐身", L"Hidden automatically"));
+		auto info=[&](const wchar_t* zh,const wchar_t* eng){
+			AppendMenuW(menu,MF_STRING|MF_GRAYED,0,tr(zh,eng));
+		};
+		if(protection&Checking){
+			if(app.shareRetryAt)info(L"共享检测不可用 · 已隐身，将重试",L"Sharing check unavailable · hidden until retry");
+			else info(L"正在检测共享",L"Checking for screen sharing");
 		}
+		if(protection&Shared)info(L"共享保护中 · 结束共享后可重新检测",L"Sharing protection active · recheck after sharing");
+		if(protection&Capturing)info(L"截图保护中",L"Capture protection active");
+		if(protection&FullscreenHide)info(L"全屏保护中",L"Fullscreen protection active");
 		AppendMenuW(menu, MF_STRING, manual, app.settings.manualPrivacy
-			? tr(L"结束手动隐身", L"End manual hide") : tr(L"手动隐身", L"Hide until I return"));
+			? tr(L"结束手动隐身", L"End Manual Hide") : tr(L"手动隐身", L"Manual Hide"));
+		manualStatus();
+		if(protection&(Checking|Shared)){
+			if(app.settings.failedShields&(1u<<CatSettings::Sharing))
+				info(L"共享设置未能保存 · 检测仍开启",L"Save failed · detection still on");
+			AppendMenuW(menu,MF_STRING,recheck,tr(L"重新检测共享状态",L"Check sharing again"));
+			// Retain the Windows fallback for clients that never destroy a
+			// stale toolbar. Disabling detection must not expose the desktop.
+			HMENU recovery=CreatePopupMenu();
+			AppendMenuW(recovery,MF_STRING,disableAuto,tr(L"关闭检测并保持手动隐身",L"Turn off detection and stay hidden"));
+			AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(recovery),tr(L"共享检测选项",L"Sharing detection options"));
+		}
+		if(protection==ManualHide)
+			AppendMenuW(menu,MF_STRING,endAndFind,tr(L"结束手动隐身并重置位置",L"End Manual Hide and Reset Position"));
+		else info(L"保护结束后可重置位置",L"Reset position after protection ends");
+		AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
 	}
 
 	AppendMenuW(menu, MF_STRING, CMD_QUIT, tr(L"退出Cat", L"Quit Cat"));
@@ -5225,13 +6236,22 @@ void showContextMenu(AppState& app, POINT screenPt, bool tray = false) {
 	style.style(menu, [&](HMENU surface, const MENUITEMINFOW& item) {
 		using Icon = CatPopupMenu::Icon;
 		if (surface != menu) return Icon::None;
-		if (coatMenu && item.hSubMenu == coatMenu) return Icon::Skin;
+		if (coatMenu && item.hSubMenu == coatMenu) return app.settings.dog?Icon::Dog:Icon::Skin;
+		if(item.hSubMenu){
+			if(GetMenuItemID(item.hSubMenu,0)==companion::AutoThrow)return Icon::Disc;
+			if(GetMenuState(item.hSubMenu,companion::OpenWorkspace,MF_BYCOMMAND)!=UINT(-1))return Icon::Preferences;
+		}
 		if (privacy && item.hSubMenu == privacy) return Icon::Privacy;
 		switch (item.wID) {
 			case statusBonus: return Icon::Bonus;
 			case statusPayday: return Icon::Payday;
+			case statusOffwork: return Icon::Offwork;
+			case statusHoliday: return Icon::Holiday;
 			case statusStats: return Icon::Stats;
-			case manual: case CMD_TOGGLE_VISIBLE: return Icon::Visibility;
+			case CMD_TOGGLE_VISIBLE: return app.isTucked ? Icon::None : Icon::Visibility;
+			case manual: return app.settings.manualPrivacy?Icon::Show:Icon::Hide;
+			case resetPet:case endAndFind: return Icon::Reset;
+			case companion::Fetch:return Icon::Disc;
 			case CMD_OPEN_SETTINGS: return Icon::Settings;
 			case CMD_RESTART: return Icon::Restart;
 			case CMD_QUIT: return Icon::Quit;
@@ -5262,16 +6282,45 @@ void showContextMenu(AppState& app, POINT screenPt, bool tray = false) {
 	if (petWasTopmost) assertTopmost(app);
 
 	syncSharing(app);
-	if (app.hiddenByShare != privateMenu) return;
+	if (!cmd || app.screensAsleep || app.sessionSuspended || menuProtection(app)!=protection) return;
+	if(!privateMenu&&companion::command(app,cmd)){
+		refreshSettingsWindow(app);return;
+	}
 	switch (cmd) {
+		case resetPet:resetPetPosition(app,&screenPt);break;
+		case endAndFind:
+			if(protection==ManualHide){
+				app.settings.manualPrivacy=false;
+				app.settings.saveShield(CatSettings::Manual);
+				syncSharing(app);
+				if(!menuProtection(app))resetPetPosition(app,&screenPt);
+			}
+			break;
+		case recheck:
+			if(app.shareRetryAt){configureSharing(app);break;}
+			app.shareMonitor.recheck();
+			app.awaitShareCheck=app.shareMonitor.pending();
+			syncSharing(app);
+			break;
+		case saveManual:
+			app.settings.saveShield(CatSettings::Manual);
+			break;
 		case manual:
 			app.settings.manualPrivacy = !app.settings.manualPrivacy;
-			app.settings.saveToRegistry();
+			app.settings.saveShield(CatSettings::Manual);
 			syncSharing(app);
 			break;
 		case disableAuto:
+			// Don't disable the automatic guard until the replacement
+			// manual shield has survived a registry round trip.
+			app.settings.manualPrivacy = true;
+			syncSharing(app);
+			if(!app.settings.saveShield(CatSettings::Manual))break;
 			app.settings.hideWhenSharing = false;
-			app.settings.saveToRegistry();
+			if(!app.settings.saveShield(CatSettings::Sharing)){
+				app.settings.hideWhenSharing=true;
+				break;
+			}
 			configureSharing(app);
 			break;
 		case CMD_TOGGLE_VISIBLE:
@@ -5288,9 +6337,7 @@ void showContextMenu(AppState& app, POINT screenPt, bool tray = false) {
 		case CMD_COAT_SHORTHAIR:
 		case CMD_COAT_ORANGE_WHITE: {
 			const int index = static_cast<int>(cmd - CMD_COAT_BLACK);
-			selectBuiltInCoat(app.settings, index, builtInCoatOptions[index].menuIris);
-			app.settings.saveToRegistry();
-			refreshSettingsWindow(app);
+			companion::catChoice(app,index,{},false);
 			break;
 		}
 		case CMD_RESTART:
@@ -5311,9 +6358,7 @@ void showContextMenu(AppState& app, POINT screenPt, bool tray = false) {
 			break;
 		default:
 			if (cmd >= CMD_SKIN_SELECT_BASE && cmd < CMD_SKIN_SELECT_BASE + CMD_SKIN_RANGE && cmd - CMD_SKIN_SELECT_BASE < app.skins.skins.size()) {
-				app.settings.overrideSkinIris = false;
-				app.settings.customSkin = app.skins.skins[cmd - CMD_SKIN_SELECT_BASE].id;
-				app.settings.saveToRegistry();
+				companion::catChoice(app,-2,app.skins.skins[cmd - CMD_SKIN_SELECT_BASE].id,false);
 			}
 			break;
 	}
@@ -5343,7 +6388,7 @@ bool physicsLooksSane(const CatPhysics& p) {
 }
 
 int defaultOffwork(const AppState& a) {
-	for (const auto& d : activeSkin(a).decorations)
+	for (const auto& d : savedCatSkin(a).decorations)
 		if (d.countdown == DeskCountdown::Offwork) return d.offworkMinutes;
 	return 1050;
 }
@@ -5355,13 +6400,23 @@ void collectStartup(AppState& a, DWORD headStart = 0) {
 		settings_ui::syncAutoStartControls(a);
 	}
 	if (a.inContextMenu || a.desk.drag >= 0) return;
+	if(a.reloadingCat&&(companion::busy(a)||a.countdown.dragging()||a.isDragging||a.pendingPetDrag||a.textDialogDepth))return;
 	if (auto result = a.libraries.take(headStart)) {
 		a.skins = std::move(result->skins);
 		a.kbLibrary = std::move(result->keyboard);
-		if (a.notes.fresh && !a.notes.revision) a.notes.prefs.offwork = defaultOffwork(a);
+		if(a.reloadingCat){
+			a.reloadingCat=false;
+			a.wall.workspaceChanged();a.desk.needsLayout=true;
+			if(companion::missingCatParts(a))companion::notify(a,a.settings.isEnglish?
+				L"Some files are still missing. Check sync and retry under Form & Skin.":
+				L"仍有装扮无法读取，请检查文件同步后在「形态与皮肤」重试。");
+		}else if (a.notes.fresh && !a.notes.revision) a.notes.prefs.offwork = defaultOffwork(a);
 		a.forceRedraw = true;
 		a.nextFrameTime = 0;
-		if (a.settingsWnd && IsWindow(a.settingsWnd)) settings_ui::rebuildCombosAndSync(a, false, false);
+		if (a.settingsWnd && IsWindow(a.settingsWnd)) {
+			settings_ui::rebuildCombosAndSync(a,false,false);
+			settings_view::layout(a,a.settingsScroll[a.settingsTab],true);
+		}
 	}
 }
 
@@ -5378,6 +6433,21 @@ struct LoadNotes {
 	}
 };
 
+// Silence voluntary reactions immediately. Keep manual controls, the
+// user's work and the ambient animation of an occupied aquarium available.
+void syncNoteQuiet(AppState& a,bool quiet){
+	if(quiet==a.noteQuiet)return;
+	a.noteQuiet=quiet;
+	a.forceRedraw=true;
+	if(!quiet)return;
+	a.wall.hide();
+	a.peekIds.clear();
+	a.greeting.clear();a.peekGreeting.dismiss();a.pendingOpeningToast=false;
+	a.hourlyReport.dismiss();pauseInteractions(a);pauseSecrets(a);
+	if(a.desk.director.running())a.desk.pause();
+	if(a.physics.secret.id==catdesk::CarePose)a.physics.secret={};
+}
+
 void setupPawNotes(AppState& a, paw::Book&& loaded){
 	a.notes = std::move(loaded);
 	auto& b=a.notes;
@@ -5388,28 +6458,36 @@ void setupPawNotes(AppState& a, paw::Book&& loaded){
 		if(a.toastKind==ToastKind::PawReminder){a.greeting.clear();a.forceRedraw=true;}
 	};
 	a.notePanel.bind(b);
+	a.notePanel.setForm(a.settings.dog);
 	a.notePanel.sample=paw::ink::sample;
 	a.notePanel.wallStatus=[&a](paw::Id id){return a.wall.status(id);};
 	a.notePanel.shortcut=[&a]{
 		a.notePanel.close();showSettingsWindow(a);switchSettingsTab(a,1);
 		if (a.settingsWnd) {
 			// The panel can jump here while the pointer is still down. Reveal the entire group.
-			settings_view::layout(a,settings_view::Range(a).last);
+			settings_view::layout(a,settings_view::px(a,355-(a.settings.dog?126:0)));
 			SetFocus(GetDlgItem(a.settingsWnd,settings_ui::ID_NOTES_CHORD));
 		}
 	};
+	a.notePanel.audioBlocked=a.wall.audioBlocked=[&a]{return coverDuringPlayback(a);};
 	a.wall.open=[&a](bool list,paw::Id id){
-		if(a.shielded()||a.sessionSuspended||!a.notes.prefs.enabled)return;
+		if(a.shielded()||a.hiddenByFullscreen||a.screensAsleep||a.sessionSuspended||!a.notes.prefs.enabled||a.wall.privateInput())return;
 		RECT r{};GetWindowRect(a.hwnd,&r);
-		if(list)a.notePanel.drawer(r);else a.notePanel.edit(r,id);
+		if(list||a.notes.readOnly)a.notePanel.drawer(r);else a.notePanel.edit(r,id);
+	};
+	a.notePanel.reloaded=[&a]{
+		a.wall.hide();a.peekIds.clear();a.peekGreeting.dismiss();
+		settings_ui::resumeNoteKey(a);settings_ui::syncNotesControls(a);
+		updateMeetingAudioPolling(a);
 	};
 	a.wall.changed=a.notePanel.changed=[&a]{
+		syncNoteQuiet(a,a.notes.quiet());
 		a.forceRedraw=true;a.nextFrameTime=a.nextMeetingUpdateTime=a.nextNoteCheck=0;
 	};
 	DWORD val=0,bytes=sizeof(val);
 	if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\Cat.V1_CXMT",L"PawNoteShortcut",RRF_RT_REG_DWORD,nullptr,&val,&bytes)==ERROR_SUCCESS){
 		windows_shortcut::Chord c{LOWORD(val),HIWORD(val)};
-		if(windows_shortcut::isValidPeekChord(c)) a.noteKey=windows_shortcut::normalizedChord(c);
+		if(!val||windows_shortcut::isValidPeekChord(c)) a.noteKey=windows_shortcut::normalizedChord(c);
 	}
 	a.notePanel.sync(a.settings.isEnglish,a.settings.hideInScreenshots);
 }
@@ -5418,7 +6496,7 @@ void setupPawNotes(AppState& a, paw::Book&& loaded){
 // take the pet out of meeting mode or bypass the user's one-hour quiet period.
 void updatePawNotes(AppState& a,double now){
 	const bool en=a.settings.isEnglish,quiet=a.notes.quiet();
-	const bool meeting=(currentMeetingFlags(a)&(MeetingActive|MeetingSound))!=0;
+	const bool meeting=pauseNotesForPlayback(a);
 	const bool screen=a.shielded()||a.screenshotAvoidance.isAvoiding();
 	const bool locked=a.sessionSuspended||a.screensAsleep;
 	const bool redacted=a.settings.keyboardPrivacy!=KeyboardPrivacy::Off;
@@ -5439,26 +6517,24 @@ void updatePawNotes(AppState& a,double now){
 	const bool away=idle>=180;
 	unsigned state=unsigned(meeting)|(unsigned(away)<<1)|(unsigned(full&&a.settings.hideInScreenshots&&!screen)<<2)
 								 |(unsigned(a.settings.keyboardPrivacy)<<3);
-	if((state&~a.notePrivate)||locked)a.notePanel.close();
+	if((state&~a.notePrivate&~1u)||locked)a.notePanel.close();
+	if(meeting&&(!a.settings.audioTitles||redacted))a.notePanel.protectAudio();
 	a.notePrivate=state;
 	// Confirmed capture closes private detail like the Mac client. A Ctrl+Shift
 	// prefix alone just hides it while the main key is undecided.
 	if(screen&&!a.screenshotAvoidance.prepared())a.notePanel.close();
 	a.notePanel.sync(en,a.settings.hideInScreenshots,screen);
-	if(quiet!=a.noteQuiet){
-		a.noteQuiet=quiet;
-		if(quiet){
-			a.greeting.clear();a.peekGreeting.dismiss();a.pendingOpeningToast=false;
-			a.hourlyReport.dismiss();pauseInteractions(a);a.forceRedraw=true;
-		}
-		a.keySound.setMeetingMuted(quiet||(a.settings.autoMuteInMeeting&&meeting));
-	}
+	syncNoteQuiet(a,quiet);
 	const bool unavailable=screen||!a.isVisible||a.hiddenByFullscreen||a.settings.isEditMode;
 	const bool on=!unavailable&&!locked&&!away&&a.notes.prefs.enabled;
 	const bool usingPanel=a.isTucked?a.notePanel.visible():workingIn(a.notePanel.hwnd());
 	if(!on||!a.isTucked||privacy||quiet||full||a.notePanel.visible()||
 			(!a.peekIds.empty()&&!a.notes.stillDue(a.peekIds))){
 		if(!a.peekIds.empty()){a.peekIds.clear();a.peekGreeting.dismiss();}
+	}else if(!a.peekIds.empty()&&!a.peekGreeting.visible()){
+		// Display changes may lose the layered window. Release the busy
+		// state immediately and retry without acknowledging the note.
+		a.peekIds.clear();a.peekGreeting.dismiss();a.retryPeekNoteAt=now+1;
 	}else if(!a.peekIds.empty()&&now>=a.peekNoteEnd){
 		if(a.peekGreeting.hwnd())a.notes.presented(a.peekIds);
 		a.peekIds.clear();a.peekGreeting.dismiss();
@@ -5471,8 +6547,8 @@ void updatePawNotes(AppState& a,double now){
 		paw::Scene scene{};
 		scene.meeting=meeting;scene.fullscreen=full;scene.screenshot=unavailable;
 		scene.locked=locked;scene.redacted=redacted;scene.tucked=a.isTucked;
-		scene.busy=(a.isTucked&&redacted)||a.wall.pressing()||(a.wall.animating()&&!a.wall.careActive())||
-				usingPanel||a.inContextMenu||a.desk.drag>=0||a.isDragging||a.peekDragging||
+		scene.busy=a.fetch.blocks(now)||(!a.isTucked&&a.wall.retrying())||(a.isTucked&&(redacted||now<a.retryPeekNoteAt))||a.wall.pressing()||(a.wall.animating()&&!a.wall.careActive())||
+				usingPanel||a.inContextMenu||a.desk.drag>=0||a.countdown.dragging()||a.pendingPetDrag||a.isDragging||a.peekDragging||
 				!a.peekIds.empty()||workingIn(a.settingsWnd)||a.demoActive||a.physics.scruffDrag.value>.005f;
 		// Only a personal task may preempt an already playing greeting or break.
 		// A sleeping pet is not evidence the user left. Use the same wake-up
@@ -5499,28 +6575,77 @@ void updatePawNotes(AppState& a,double now){
 			if(!a.isTucked){
 				a.wall.offer(offer,redacted,en);
 				if(offer.kind>1&&!redacted)
-					line=a.healthPhrases.peek(offer.kind,en);
+					line=a.healthPhrases.peek(offer.kind,en,a.settings.dog);
 			}else if(!line.empty())a.peekIds=offer.ids;
 			if(line.empty()){a.greeting.clear();a.forceRedraw=true;}
-			else settings_ui::startGreeting(a,std::move(line),ToastKind::PawReminder);
+			else if(!settings_ui::startGreeting(a,std::move(line),ToastKind::PawReminder)&&a.isTucked)
+				a.retryPeekNoteAt=now+1;
 		}
 	}
 	if(a.wall.reminding()&&a.toastKind==ToastKind::PawReminder&&on&&!privacy&&!quiet){
+		if(const auto kind=a.wall.careKind()){
+			const auto text=a.healthPhrases.current(kind,en,a.settings.dog);
+			if(*text&&a.greeting.label!=text){
+				a.greeting.start(text,false,true);
+				a.forceRedraw=true;
+			}
+		}
 		const auto& skin=activeSkin(a);
-		const auto head=CatRenderer::headPosition(a.physics,skin);
-		a.wall.followHead(a.greeting,head.x,head.y,skin.shape.headScale);
+		const auto head=settings_ui::faceOnCanvas(a);
+		a.wall.followHead(a.greeting,head.x,head.y,a.settings.dog?1.f:skin.shape.headScale);
 	}
 	const bool fullPrivacy=full&&a.settings.hideInScreenshots;
-	a.wall.update(on&&!a.isTucked,en,redacted||meeting||quiet||fullPrivacy,
-			a.settings.keyboardPrivacy==KeyboardPrivacy::High||meeting||quiet||fullPrivacy,
-			a.settings.fullClickThrough&&!(GetAsyncKeyState(VK_MENU)&0x8000),
-			a.settings.hideInScreenshots,!a.greeting.empty()||a.notePanel.visible(),a.settings.flipHorizontal,a.settings.rotationDeg);
+	if(on&&!a.isTucked&&a.desk.drag<0&&!a.countdown.dragging()){
+		std::vector<Gdiplus::RectF> blocks;
+		const auto face=settings_ui::faceOnCanvas(a,true);
+		const float radius=a.settings.dog?35.f:34.f*activeSkin(a).shape.headScale;
+		blocks.emplace_back(face.x-radius,face.y-26,2*radius,56);
+		float angle=a.settings.rotationDeg*.017453293f;
+		float sn=std::sin(angle),cs=std::cos(angle),fit=1-.14f*std::abs(sn);
+		auto project=[&](catdesk::Box r){
+			float x=(r.x+r.w*.5f-180)*(a.settings.flipHorizontal?-1.f:1.f),y=r.y+r.h*.5f-160;
+			float w=(r.w*std::abs(cs)+r.h*std::abs(sn))*fit,h=(r.h*std::abs(cs)+r.w*std::abs(sn))*fit;
+			blocks.emplace_back(180+(cs*x-sn*y)*fit-w*.5f,160+(sn*x+cs*y)*fit-h*.5f,w,h);
+		};
+		for(int i=0;i<a.desk.layout.count;i++){
+			const auto& it=a.desk.layout.items[i];project(it.p.box(0,it.id));
+		}
+		if(!a.settings.dog)for(int i=0;i<a.desk.obstacles.count;i++)project(a.desk.obstacles.list[i]);
+		for(const auto& box:a.countdown.obstacles())blocks.emplace_back(box.x,box.y,box.w,box.h);
+		a.wall.setDesk(std::move(blocks));
+	}
+	// Notes are painted over the pet. Place public greetings on the
+	// same surface so they can move beside a full wall of seven notes.
+	if(on&&!a.isTucked&&!quiet&&!redacted&&!fullPrivacy&&!a.notes.readOnly&&
+			!a.greeting.empty()&&a.toastKind!=ToastKind::PawReminder){
+		const auto& skin=activeSkin(a);
+		const auto head=settings_ui::faceOnCanvas(a);
+		a.wall.syncAnnouncement(&a.greeting,now-a.toastStartedAt,settings_ui::toastDuration(a.toastKind),
+			head.x,head.y,a.settings.dog?1.f:skin.shape.headScale);
+	}else a.wall.syncAnnouncement(nullptr,0,0,0,0,1);
+	a.wall.update(on&&!a.isTucked,en,redacted||quiet||fullPrivacy||a.notes.readOnly,
+			a.settings.keyboardPrivacy==KeyboardPrivacy::High||quiet||fullPrivacy||a.notes.readOnly,
+			a.passing()&&!(GetAsyncKeyState(VK_MENU)&0x8000),
+			a.settings.hideInScreenshots,meeting||!a.greeting.empty()||a.notePanel.visible(),a.settings.flipHorizontal,a.settings.rotationDeg,
+			meeting&&(!a.settings.audioTitles||redacted));
 	if(offeredCare&&!a.wall.careVisible())a.wall.interrupt();
 }
 
 
+bool canDrawPet(const AppState& app){
+	return app.hwnd&&app.isVisible&&!app.hiddenByFullscreen&&!app.shielded()&&!app.screensAsleep&&!app.sessionSuspended;
+}
+
+// WM_INPUT can arrive several thousand times per second. Handle every
+// transition immediately, but do not render more than one frame per tick.
+void requestInputFrame(AppState& app){
+	if(!canDrawPet(app))return;
+	const double earliest=app.lastRenderTime+FRAME_INTERVAL;
+	app.nextFrameTime=std::min(app.nextFrameTime,std::max(nowSeconds(),earliest));
+}
+
 void tickAndRender(AppState& app) {
-	if (!app.isVisible || app.hiddenByFullscreen || app.shielded() || app.screensAsleep || app.sessionSuspended || !app.hwnd) return;
+	if (!canDrawPet(app)) return;
 
 	double now = nowSeconds();
 	app.lastRenderTime = now;
@@ -5547,8 +6672,10 @@ void tickAndRender(AppState& app) {
 	int w = std::max(1, (int)(wr.right - wr.left));
 	int h = std::max(1, (int)(wr.bottom - wr.top));
 
-	const SkinSpec& curSkin = activeSkin(app);
+	const SkinSpec& curSkin = app.countdown.filtered(activeSkin(app));
 	app.desk.step(now,curSkin,!app.isTucked);
+	if(app.countdown.tick(app.hwnd,app.settings,curSkin,app.desk,!app.isTucked&&!app.shielded()&&
+		!app.settings.isEditMode&&app.settings.keyboardPrivacy==KeyboardPrivacy::Off))app.forceRedraw=true;
 	if(app.desk.redraw){app.forceRedraw=true;app.desk.redraw=false;}
 	bool isClassicBuiltIn = (curSkin.id == "builtin:0" || curSkin.id == "builtin:1" || curSkin.id == "builtin:2" || curSkin.id == "builtin:3");
 	Pt peekPointer{};
@@ -5566,6 +6693,8 @@ void tickAndRender(AppState& app) {
 			hasPeekPointer = true;
 		}
 	}
+	app.settings.keepAwake=app.countdown.dragging()||app.peekDragging||app.isDragging||app.pendingPetDrag||app.fetch.blocks(now)||app.desk.drag>=0;
+	syncInputVisibility(app);
 	app.physics.step(dt, wr, app.isTucked ? app.quietInput : app.input, app.settings,
 					curSkin.typingStyle == SkinTypingStyle::Douni,
 					curSkin.renderStyle == SkinRenderStyle::Douni,
@@ -5576,16 +6705,9 @@ void tickAndRender(AppState& app) {
 		app.physics = CatPhysics();
 		app.physics.totalPetSessions = pets;
 	}
-	if (app.settings.purrMode != 0 && canPlayPetAudio(app)) {
-		const auto& p = app.physics;
-		app.keySound.updatePurrMood(std::max(p.petHeadIntensity, p.petBodyIntensity),
-			p.sleepiness, app.isTucked ? 0.0f : p.lieIntensity.value, p.angerIntensity.value,
-			p.dizzyIntensity.value, p.scruffDizzyIntensity.value);
-	}
-
-	if (app.isDragging) {
-		POINT cur = {};
-		GetCursorPos(&cur);
+	POINT dragPoint{};
+	if (app.isDragging && GetCursorPos(&dragPoint)) {
+		const auto cur=dragPoint;
 		float t = std::clamp(app.physics.scruffDrag.value, 0.0f, 1.0f);
 		float ease = t * t * (3.0f - 2.0f * t);
 		int nx = app.dragStartWinOrigin.x + (cur.x - app.dragStartCursor.x) + (int)std::lround(app.dragScruffDeltaX * ease);
@@ -5595,12 +6717,24 @@ void tickAndRender(AppState& app) {
 			GetWindowRect(app.hwnd, &wr);
 		}
 	}
-	if (app.desk.drag<0 && !app.isDragging && !app.peekDragging && app.activeResizeCorner < 0 && !app.isRotating) {
+	if (app.fetch.active()){
+		if(app.settings.isEditMode||app.settings.keyboardPrivacy!=KeyboardPrivacy::Off||app.isTucked||
+			app.screenshotAvoidance.isAvoiding()||app.interactionFullscreen||app.notePanel.visible())
+			companion::stopGame(app);
+		else{
+			app.fetch.syncView(app.settings.flipHorizontal,app.settings.isEnglish,app.settings.whiteOutline);
+			if(app.fetch.tick(now,app.isDragging))app.forceRedraw=true;
+		}
+		companion::notify(app,app.fetch.takeNotice());
+	}
+	if (!app.countdown.dragging()&&app.desk.drag<0 && !app.isDragging && !app.pendingPetDrag && !app.peekDragging && app.activeResizeCorner < 0 && !app.isRotating) {
 		POINT cur = {};
 		GetCursorPos(&cur);
 		// The owned paper window is in front of the entire pet surface.
 		// Its drag must not also count as a stroke on the cat underneath.
-		if (PtInRect(&wr, cur) && !app.wall.pressing() && !app.wall.covers(cur)) {
+		if (app.fetch.grabbing()||app.fetch.hit(cur)){
+			setClickThrough(app.hwnd,false);app.lastPetZone=CatHitZone::None;
+		}else if (PtInRect(&wr, cur) && !app.wall.pressing() && !app.wall.covers(cur)) {
 			Pt rawCp = {
 				(float)(cur.x - wr.left) / (float)w * CatPhysics::CanvasWidth,
 				(float)(cur.y - wr.top)  / (float)h * CatPhysics::CanvasHeight
@@ -5612,43 +6746,50 @@ void tickAndRender(AppState& app) {
 				const Pt viewPoint{ (float)(cur.x - wr.left) * 130.0f / w, (float)(cur.y - wr.top) * 139.0f / h };
 				Pt cp = app.isTucked ? CatRenderer::peekCanvasPoint(viewPoint)
 					: CatRenderer::canvasPointToCatSpace(rawCp, app.settings.flipHorizontal, app.settings.rotationDeg);
-				CatHitZone zone = app.isTucked ? CatRenderer::peekHitTest(viewPoint, app.physics, curSkin)
+				CatHitZone zone = app.settings.dog ? (app.isTucked?app.art.peekHitTest(viewPoint):app.art.hitTest(cp))
+					: app.isTucked ? CatRenderer::peekHitTest(viewPoint, app.physics, curSkin)
 					: CatRenderer::hitTest(cp, app.physics, curSkin);
-				app.physics.updateTailHover(app.isTucked ? nullptr : &cp);
+				const bool interactive=!app.passing()||(GetAsyncKeyState(VK_MENU)&0x8000);
+				const auto* tail=app.isTucked||!interactive?nullptr:&cp;
+				if(app.settings.dog)app.art.updateTailHover(app.physics,app.settings,tail);
+				else app.physics.updateTailHover(tail);
 				// Keep dragging on the keys, but only a stroke on the cat counts.
 				const bool onTorso = zone == CatHitZone::Body && !app.isTucked &&
-						curSkin.renderStyle == SkinRenderStyle::Standard && cp.y < 232.0f;
-				if (zone == CatHitZone::Head || onTorso) {
+						(app.settings.dog?app.art.pettable(cp):(curSkin.renderStyle == SkinRenderStyle::Standard && cp.y < 232.0f));
+				if (interactive&&app.settings.petInteraction&&(zone == CatHitZone::Head || onTorso)) {
 					bool skipPetForHunt = ((curSkin.renderStyle == SkinRenderStyle::Douni || curSkin.renderStyle == SkinRenderStyle::Beagle) && app.physics.huntIntensity.value > 0.20f);
 					if (!skipPetForHunt && app.lastPetZone == zone) {
 						float d = std::hypot(cp.x - app.lastHoverCanvas.x, cp.y - app.lastHoverCanvas.y);
-						if (d > 1.2f && d < 80.0f) {
+						const float span=d*w/(app.isTucked?130.f:360.f);
+						if(d>=80.f){app.stroking=false;app.lastHoverCanvas=cp;}
+						else if(d>1.2f&&span>=(app.stroking?1.6f:3.5f)){
+							app.stroking=true;app.lastHoverCanvas=cp;
 							const bool head = app.physics.registerPetStroke(cp, d, zone == CatHitZone::Head, app.settings,
-									app.settings.secretMoments && settings_ui::supportsSecretMoves(curSkin));
+									!app.settings.dog && app.settings.secretMoments && settings_ui::supportsSecretMoves(curSkin),app.art.headPosition().x);
 							const bool session = app.physics.totalPetSessions != app.lastSavedPetSessions;
 							if (session) app.desk.stroke();
-							if (session || head) settings_ui::recordSecretPet(app, session, head);
+							if (!app.settings.dog&&(session || head)) settings_ui::recordSecretPet(app, session, head);
 							if (session) {
 								app.lastSavedPetSessions = app.physics.totalPetSessions;
 								CatSettings::saveStatsToRegistry(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
 							}
 						}
-					}
-					app.lastHoverCanvas = cp;
+					}else{app.stroking=false;app.lastHoverCanvas=cp;}
 					app.lastPetZone = zone;
 				} else {
 					app.lastPetZone = CatHitZone::None;
 				}
 				bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 				bool holdClickable = app.rButtonDown || app.pendingMenuAfterAlt;
-				const bool onItem=!app.isTucked&&app.desk.hit({cp.x,cp.y})>=0;
-				bool clickThrough = !holdClickable && ((app.settings.fullClickThrough && !altHeld)
+				const bool onItem=!app.isTucked&&(app.desk.hit({cp.x,cp.y})>=0||app.countdown.hit(cur));
+				bool clickThrough = !holdClickable && ((app.passing() && !altHeld)
 								 || (zone == CatHitZone::None&&!onItem));
 				setClickThrough(app.hwnd, clickThrough);
 			}
 		} else {
 			app.lastPetZone = CatHitZone::None;
-			app.physics.updateTailHover(nullptr);
+			if(app.settings.dog)app.art.updateTailHover(app.physics,app.settings,nullptr);
+			else app.physics.updateTailHover(nullptr);
 			bool holdClickable = app.rButtonDown || app.pendingMenuAfterAlt;
 			bool clickThrough = !holdClickable;
 			setClickThrough(app.hwnd, clickThrough);
@@ -5748,10 +6889,16 @@ void tickAndRender(AppState& app) {
 	g.Clear(Gdiplus::Color(0, 0, 0, 0));
 	if (app.isTucked) {
 		g.ScaleTransform((float)w / 130.0f, (float)h / 139.0f);
-		CatRenderer::drawPeek(g, app.physics, app.settings, curSkin, activeKeyboardSkin(app));
+		if(app.settings.dog)app.art.drawPeek(g,app.physics,app.settings,app.dogLeft);
+		else CatRenderer::drawPeek(g, app.physics, app.settings, curSkin, activeKeyboardSkin(app));
 	} else {
 		g.ScaleTransform((float)w / CatPhysics::CanvasWidth, (float)h / CatPhysics::CanvasHeight);
-		CatRenderer::draw(g, app.physics, app.settings, curSkin, activeKeyboardSkin(app),false,&app.desk);
+		if(app.settings.dog){
+			app.art.draw(g,app.physics,app.settings,&app.desk,app.fetch.running());
+			if(!app.fetch.running())app.desk.fitDog(app.art.occupied());
+			app.fetch.drawDock(g);
+		}else CatRenderer::draw(g, app.physics, app.settings, curSkin, activeKeyboardSkin(app),false,&app.desk);
+		app.countdown.draw(g);
 		settings_ui::drawGreeting(g, app, now);
 	}
 
@@ -5797,7 +6944,7 @@ double desiredFrameInterval(const AppState& app, double now) {
 		if (app.physics.musicIntensity > 0.01f || app.physics.isMusicPlaying || !app.physics.sparkles.empty()) return 0.05;
 		return 1.0 / 15.0;
 	}
-	bool active = app.wall.animating()||app.wall.pressing()||app.desk.drag>=0 || app.desk.director.running() || app.secrets.running() || !app.greeting.empty() || !app.input.activeKeys.empty() ||
+	bool active = app.countdown.dragging()||app.fetch.animating()||app.art.idle||app.wall.animating()||app.wall.pressing()||app.desk.drag>=0 || app.desk.director.running() || app.secrets.running() || !app.greeting.empty() || !app.input.activeKeys.empty() ||
 				 app.input.leftMouseDown || app.input.rightMouseDown || app.input.otherMouseDown ||
 				 app.demoActive || app.isDragging || app.activeResizeCorner >= 0 ||
 				 app.isRotating || app.pendingMenuAfterAlt ||
@@ -5821,27 +6968,33 @@ void renderIfDue(AppState& app) {
 		return;
 	}
 	double now = nowSeconds();
+	if(app.interactUntil>0||app.fetch.active()||app.settings.isEditMode)
+		companion::reconcileClickThrough(app);
+	if(app.settingsWnd&&(app.interactUntil>0||app.shownClickSeconds>0))
+		settings_ui::syncTemporary(app);
 	settings_ui::pollShortcutReleaseGuard(app, now);
 	syncSharing(app);
 	updateScreenshotAvoidance(app, now);
 	if(app.pendingNoteKeyUntil>0){
-		if(now>=app.pendingNoteKeyUntil || app.sessionSuspended || app.screensAsleep ||
+		if(app.textDialogDepth || now>=app.pendingNoteKeyUntil || app.sessionSuspended || app.screensAsleep || app.hiddenByFullscreen || app.hiddenByShare ||
 			 !app.notes.prefs.enabled || (app.screenshotAvoidance.isAvoiding()&&!app.screenshotAvoidance.prepared()))
 			app.pendingNoteKeyUntil=0;
 		else if(!app.shielded()&&!app.screenshotAvoidance.isAvoiding()){
 			app.pendingNoteKeyUntil=0;
 			RECT area{};GetWindowRect(app.hwnd,&area);
-			app.notePanel.quickEntry(area);
+			if(!app.wall.privateInput())app.notePanel.quickEntry(area);
 		}
 	}
 	if (now >= app.nextMeetingUpdateTime) {
 		app.nextMeetingUpdateTime = now + 0.20;
 		updateMeetingPresentation(app, now);
 	}
-	if(!app.desk.delivery.path.empty()&&!app.sessionSuspended&&!app.screensAsleep&&
-		 !app.shielded()&&!app.screenshotAvoidance.isAvoiding()&&!app.inContextMenu)
+	if(!app.desk.delivery.path.empty()&&!companion::deferDelivery(app))
 		deskResult(app,app.desk.poll(now),false);
 	if (now < app.nextFrameTime) return;
+	if(!app.studio.sessions.empty()&&!companion::deferDelivery(app))
+		app.studio.poll(now,[&](const std::wstring& path,bool pin){companion::receive(app,path,pin);});
+	companion::resumeOutfit(app);
 	updatePawNotes(app,now);
 	double interval = desiredFrameInterval(app, now);
 	app.nextFrameTime = (now - app.nextFrameTime < interval) ? app.nextFrameTime + interval
@@ -5864,11 +7017,30 @@ bool beginDeskDrag(AppState& app,LPARAM pos){
 	if(app.isTucked||app.settings.isEditMode||!app.desk.layout.count)return false;
 	const Pt p=deskPointer(app,pos);
 	const int item=app.desk.hit({p.x,p.y});
-	if(item<0||CatRenderer::deskCovered(p,app.physics,activeSkin(app))||
+	if(item<0||(app.settings.dog?app.art.hitTest(p)!=CatHitZone::None:CatRenderer::deskCovered(p,app.physics,activeSkin(app)))||
 	   !app.desk.grab(item,{p.x,p.y}))return false;
 	app.lastPetZone=CatHitZone::None;
 	SetCapture(app.hwnd);
 	return true;
+}
+
+// A keyboard activation (Win+B, menu key) can arrive while the cursor is
+// on a different monitor. Use the shell's actual icon when available.
+POINT trayMenuPoint(const AppState& app) {
+	POINT point{};
+	const bool havePointer=GetCursorPos(&point)!=FALSE;
+	NOTIFYICONIDENTIFIER id{};
+	id.cbSize=sizeof(id);id.hWnd=app.nid.hWnd;id.uID=app.nid.uID;
+	RECT icon{};
+	if(id.hWnd&&Shell_NotifyIconGetRect(&id,&icon)==S_OK&&!IsRectEmpty(&icon)){
+		if(havePointer&&PtInRect(&icon,point))return point;
+		return {icon.left+(icon.right-icon.left)/2,icon.top+(icon.bottom-icon.top)/2};
+	}
+	if(havePointer)return point;
+	RECT work{};
+	if(SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0)&&!IsRectEmpty(&work))
+		return {work.right-1,work.bottom-1};
+	return {GetSystemMetrics(SM_CXSCREEN)/2,GetSystemMetrics(SM_CYSCREEN)/2};
 }
 
 // Until the private note book (including quiet mode) is ready, keep the
@@ -5881,13 +7053,12 @@ LRESULT preparingMessage(AppState& app, HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		EndMenu();
 		return 1;
 	}
-	if (msg == WM_TRAYICON && (l == WM_RBUTTONUP || l == WM_CONTEXTMENU || l == WM_LBUTTONUP)) {
+	if (msg == WM_TRAYICON && (l == WM_RBUTTONUP || l == WM_CONTEXTMENU || l == NIN_KEYSELECT || l == WM_LBUTTONUP)) {
 		auto menu = CreatePopupMenu();
 		if (!menu) return 0;
 		AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, app.settings.isEnglish ? L"Starting Cat…" : L"正在启动 Cat…");
 		AppendMenuW(menu, MF_STRING, CMD_QUIT, app.settings.isEnglish ? L"Quit Cat" : L"退出 Cat");
-		POINT point{};
-		GetCursorPos(&point);
+		const auto point=trayMenuPoint(app);
 		if (hwnd == app.menuOwnerHwnd) ShowWindow(hwnd, SW_SHOWNA);
 		SetForegroundWindow(hwnd);
 		if (TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, hwnd, nullptr) == CMD_QUIT)
@@ -5923,8 +7094,63 @@ bool prepareNotes(AppState& app) {
 	return false;
 }
 
+// Lock, RDP/console attachment and power have independent lifetimes. Windows
+// can also report the same resume twice, once before user activity and once after.
+void systemActivity(AppState& a,UINT msg,WPARAM event){
+	const bool wasAway=a.sessionSuspended||a.screensAsleep;
+	if(msg==WM_POWERBROADCAST){
+		if(event==PBT_APMSUSPEND)a.screensAsleep=true;
+		else if(event==PBT_APMRESUMEAUTOMATIC||event==PBT_APMRESUMESUSPEND)a.screensAsleep=false;
+		else return;
+	}else{
+		switch(event){
+			case WTS_SESSION_LOCK:a.workstationLocked=true;break;
+			case WTS_SESSION_UNLOCK:a.workstationLocked=false;break;
+			case WTS_CONSOLE_DISCONNECT:
+			case WTS_REMOTE_DISCONNECT:a.sessionDisconnected=true;break;
+			case WTS_SESSION_LOGON:
+			case WTS_CONSOLE_CONNECT:
+			case WTS_REMOTE_CONNECT:a.sessionDisconnected=false;break;
+			default:return;
+		}
+		a.sessionSuspended=a.workstationLocked||a.sessionDisconnected;
+	}
+	const bool away=a.sessionSuspended||a.screensAsleep;
+	if(away==wasAway)return;
+	if(away){
+		if(a.inContextMenu)EndMenu();
+		interruptDialogs(a);
+		ShowWindow(a.hwnd,SW_HIDE);
+		cancelPetGesture(a);
+		a.wall.hide();
+		dismissAnnouncements(a);
+		a.interactUntil=0;
+		a.settings.isEditMode=false;
+		a.input.resetAllState();
+		a.physics.clearKeyPresentation();
+		a.physics.clearScrollReading();
+		a.forceRedraw=true;
+		syncInputVisibility(a);
+		syncDayStats(a,false,true);
+		updateMeetingPresentation(a,nowSeconds());
+	}else{
+		recoverAfterSystemEvent(a,true);
+		syncInputVisibility(a);
+		updateMeetingPresentation(a,nowSeconds());
+	}
+}
+
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 	AppState* app = g_app;
+	if(g_msgTaskbarCreated && msg==g_msgTaskbarCreated && app &&
+	   hwnd==(app->menuOwnerHwnd?app->menuOwnerHwnd:app->hwnd)){
+		app->trayIconRegistered=false;
+		app->trayRetryAt=0;
+		app->trayFailures=0;
+		if(app->trayRequest.pending())app->renewTray=true;
+		else registerTrayIcon(*app);
+		return 0;
+	}
 	if (app && app->preparing && (hwnd == app->hwnd || hwnd == app->menuOwnerHwnd))
 		return preparingMessage(*app, hwnd, msg, wParam, lParam);
 	if(app && hwnd==app->hwnd) {
@@ -5933,7 +7159,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 		   app->wall.covers({GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)}))return HTTRANSPARENT;
 	}
 	if (app && hwnd == app->hwnd && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) {
-		if (app->shielded() || app->screensAsleep || app->sessionSuspended) return 0;
+		if (app->shielded() || app->hiddenByFullscreen || !app->isVisible ||
+			app->screensAsleep || app->sessionSuspended) return 0;
+		if(app->fetch.active()||app->settings.isEditMode||app->interactUntil>0)
+			companion::reconcileClickThrough(*app);
 		// A desk drag owns the left button until release. A second button or
 		// wheel tick must not open a menu or change the coordinate scale.
 		if (app->desk.drag >= 0) {
@@ -5945,7 +7174,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 		}
 		// Preserve a gesture which began on the cat. A new gesture belongs
 		// to the visible paper, including wheel input routed via focus.
-		if (msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_MOUSEWHEEL) {
+		if (!app->countdown.dragging() && (msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_MOUSEWHEEL)) {
 			POINT pt{GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)};
 			if (msg!=WM_MOUSEWHEEL) ClientToScreen(hwnd,&pt);
 			if (app->wall.pressing()) return 0;
@@ -5956,7 +7185,42 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			}
 		}
 	}
+	if(app&&hwnd==app->hwnd&&app->countdown.input(msg,wParam,lParam,
+		(!app->passing()||(GetAsyncKeyState(VK_MENU)&0x8000))&&!app->settings.isEditMode&&
+		!app->fetch.grabbing()&&!app->isTucked&&!app->shielded()&&app->desk.drag<0)){
+		app->forceRedraw=true;return 0;
+	}
+	if(app&&hwnd==app->hwnd&&app->fetch.active()&&app->fetch.input(msg,wParam,lParam,nowSeconds())){
+		app->forceRedraw=true;return 0;
+	}
 	switch (msg) {
+		case WM_MENUCHAR:
+			if(app&&app->inContextMenu&&(HIWORD(wParam)&MF_POPUP)){
+				using Icon=CatPopupMenu::Icon;
+				const auto hit=CatPopupMenu::selectByLetter(HMENU(lParam),wchar_t(LOWORD(wParam)),
+					[](UINT id,Icon icon)->wchar_t{
+						if(id>=companion::Breed&&id<companion::Breed+6)return wchar_t(L'1'+id-companion::Breed);
+						if(id>=CMD_COAT_BLACK&&id<CMD_COAT_BLACK+builtInCoatCount)return wchar_t(L'1'+id-CMD_COAT_BLACK);
+						switch(id){
+							case companion::Cat:return L'C';
+							case companion::Dog:return L'D';
+							case companion::EditCurrentDog:return L'E';
+							case CMD_IMPORT_SKIN:return L'I';
+							case CMD_OPEN_WORKSHOP:case companion::Workshop:return L'W';
+						}
+						switch(icon){
+							case Icon::Skin:case Icon::Dog:return L'F';
+							case Icon::Preferences:return L'D';
+							case Icon::Settings:return L'S';
+							case Icon::Hide:case Icon::Show:return L'M';
+							case Icon::Privacy:return L'P';
+							default:return 0;
+						}
+					});
+				if(hit)return hit;
+			}
+			break;
+
 		case WM_MEASUREITEM:
 			if (CatPopupMenu::measure(reinterpret_cast<MEASUREITEMSTRUCT*>(lParam))) return TRUE;
 			break;
@@ -5973,12 +7237,19 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			CatPopupMenu::onSubmenuPopup(reinterpret_cast<HMENU>(wParam), false);
 			break;
 
+		case WM_INPUT_DEVICE_CHANGE:
+			if(app&&wParam==GIDC_REMOVAL){
+				app->input.removeDevice(reinterpret_cast<HANDLE>(lParam));
+				app->forceRedraw=true;
+			}
+			return 0;
 		case WM_INPUT:
-			if (app) {
+			if (app&&!app->screensAsleep&&!app->sessionSuspended) {
 				const double prevMove = app->input.lastMouseMoveTime;
+				syncInputVisibility(*app);
 				app->input.handleRawInput(lParam);
 				if (!app->isTucked || app->input.lastMouseMoveTime != prevMove) {
-					app->nextFrameTime = std::min(app->nextFrameTime, nowSeconds());
+					requestInputFrame(*app);
 				}
 			}
 			if (GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUT) return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -5989,58 +7260,27 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			return 0;
 
 		case WM_WTSSESSION_CHANGE:
-			if (app && hwnd == app->hwnd) {
-				switch (wParam) {
-					case WTS_SESSION_LOCK:
-					case WTS_CONSOLE_DISCONNECT:
-					case WTS_REMOTE_DISCONNECT:
-						app->sessionSuspended = true; ShowWindow(app->hwnd, SW_HIDE);
-						cancelPetGesture(*app);
-						app->wall.hide();app->notePanel.close();
-						dismissAnnouncements(*app);
-						app->input.resetAllState();
-						app->keySound.pause();
-						updateMeetingPresentation(*app, nowSeconds());
-						break;
-					case WTS_SESSION_UNLOCK:
-					case WTS_SESSION_LOGON:
-					case WTS_CONSOLE_CONNECT:
-					case WTS_REMOTE_CONNECT:
-						app->sessionSuspended = false;
-						updateMeetingPresentation(*app, nowSeconds());
-						recoverAfterSystemEvent(*app, true);
-						break;
-					default:
-						break;
-				}
-			}
-			return 0;
-
 		case WM_POWERBROADCAST:
-			if (app && hwnd == app->hwnd) {
-				if (wParam == PBT_APMSUSPEND) {
-					app->screensAsleep = true; ShowWindow(app->hwnd, SW_HIDE);
-					cancelPetGesture(*app);
-					app->wall.hide();app->notePanel.close();
-					dismissAnnouncements(*app);
-					app->keySound.pause();
-					updateMeetingPresentation(*app, nowSeconds());
-				} else if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
-					app->screensAsleep = false;
-					updateMeetingPresentation(*app, nowSeconds());
-					recoverAfterSystemEvent(*app, true);
-				}
-			}
-			return TRUE;
+			if(app&&hwnd==app->hwnd)systemActivity(*app,msg,wParam);
+			return msg==WM_POWERBROADCAST ? TRUE : 0;
 
 		case WM_SETTINGCHANGE:
-			if(app&&hwnd==app->hwnd){app->desk.readMotion();app->wall.workAreaChanged();}
+			if(app&&hwnd==app->hwnd){
+    app->desk.readMotion();app->wall.workAreaChanged();
+    if(wParam==SPI_SETWORKAREA){
+     app->fetch.displayChanged();
+     cancelPetGesture(*app);
+     applyWindowScaleAndPosition(*app,false,false);
+     app->nextFrameTime=0;
+    }
+   }
 			break;
 		case WM_ENDSESSION:
-			if(app&&wParam&&hwnd==app->hwnd)app->desk.flush();
+			if(app&&wParam&&hwnd==app->hwnd){cancelPetGesture(*app);syncDayStats(*app,false,true);app->desk.flush(true);}
 			break;
 		case WM_TIMECHANGE:
 			if (app && hwnd == app->hwnd) {
+				syncDayStats(*app);
 				dismissAnnouncements(*app);
 				app->nextFrameTime = 0.0;
 			}
@@ -6056,7 +7296,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			return 0;
 
 		case WM_DISPLAYCHANGE:
-			if (app && hwnd == app->hwnd) {app->wall.workAreaChanged();recoverAfterSystemEvent(*app);}
+			if (app && hwnd == app->hwnd) {app->fetch.displayChanged();app->wall.workAreaChanged();recoverAfterSystemEvent(*app);}
 			return 0;
 
 		case windows_release::kMsgQueryCxmtVersion:
@@ -6094,8 +7334,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 		case WM_LBUTTONDBLCLK:
 			if (app && hwnd == app->hwnd) {
-				if (app->isTucked) return 0;
-				if ((!app->settings.fullClickThrough||(GetAsyncKeyState(VK_MENU)&0x8000))&&
+				if (app->isTucked||(app->passing()&&!(GetAsyncKeyState(VK_MENU)&0x8000)))return 0;
+				if ((!app->passing()||(GetAsyncKeyState(VK_MENU)&0x8000))&&
 				    beginDeskDrag(*app,lParam)) return 0;
 				if (app->settings.isEditMode) {
 					RECT wr = {};
@@ -6111,25 +7351,26 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					if (CatRenderer::hitTestEditOverlay(rawCp) == 20) {
 						app->settings.rotationDeg = 0.0f;
 						app->settings.saveToRegistry();
-						refreshSettingsWindow(*app);
+						settings_ui::syncGeometry(*app);
 						return 0;
 					}
 				}
-				app->settings.isEditMode = !app->settings.isEditMode;
+				companion::toggleEdit(*app);
 			}
 			return 0;
 
 		case WM_LBUTTONDOWN: {
 			bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-			if (app && hwnd == app->hwnd && (app->settings.isEditMode || !app->settings.fullClickThrough || altHeld)) {
+			if (app && hwnd == app->hwnd && (app->settings.isEditMode || !app->passing() || altHeld)) {
 				RECT wr = {};
 				GetWindowRect(hwnd, &wr);
 				int w = std::max(1, (int)(wr.right - wr.left));
 				int h = std::max(1, (int)(wr.bottom - wr.top));
 				POINT cur = {};
-				GetCursorPos(&cur);
+				if(!GetCursorPos(&cur))return 0;
 				if (app->isTucked) {
 					app->peekDragging = true;
+					app->dragStartCursor=cur;
 					app->peekDragOffsetY = cur.y - wr.top;
 					SetCapture(hwnd);
 					return 0;
@@ -6165,12 +7406,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					}
 				}
 				if(beginDeskDrag(*app,lParam))return 0;
-				app->isDragging = true;
+				// During a short click-through exception a tap must not lift
+				// the cat or consume the rest of the interaction window.
+				app->pendingPetDrag=app->settings.dog||app->interactUntil>nowSeconds();
+				app->isDragging = !app->pendingPetDrag;
 				app->dragMouseButton = 1;
 				app->dragStartCursor = cur;
 				app->lastDragCursor = cur;
 				app->dragStartWinOrigin = { wr.left, wr.top };
-				if (app->settings.enableDragAnimation) {
+				if (!app->settings.dog&&app->settings.enableDragAnimation) {
 					Pt pinch = CatRenderer::scruffPinchCanvasPoint(activeSkin(*app), app->settings.flipHorizontal, app->settings.rotationDeg);
 					float sc = (float)std::max(1L, wr.right - wr.left) / CatPhysics::CanvasWidth;
 					app->dragScruffDeltaX = (float)cur.x - pinch.x * sc - (float)wr.left;
@@ -6179,7 +7423,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					app->dragScruffDeltaX = 0.0f;
 					app->dragScruffDeltaY = 0.0f;
 				}
-				app->physics.setDragging(app->settings.enableDragAnimation, 0.0f);
+				app->physics.setDragging(!app->pendingPetDrag&&(app->settings.dog||app->settings.enableDragAnimation));
 				SetCapture(hwnd);
 			}
 			return 0;
@@ -6190,10 +7434,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				Pt at=deskPointer(*app,lParam);app->desk.move({at.x,at.y});return 0;
 			}
 			if (app && app->peekDragging && hwnd == app->hwnd) {
-				POINT cur = {};
-				GetCursorPos(&cur);
-				const int top = cur.y - app->peekDragOffsetY;
-				positionPeek(*app, &top);
+				POINT cur{};
+				if(!(wParam&MK_LBUTTON)||!GetCursorPos(&cur)){cancelPetGesture(*app);return 0;}
+				if(std::hypot(cur.x-app->dragStartCursor.x,cur.y-app->dragStartCursor.y)>=4)
+					moveRestToPointer(*app,cur);
 				return 0;
 			}
 			if (app && app->isRotating) {
@@ -6253,7 +7497,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					app->dragStartCursor = app->rButtonDownCursor;
 					app->lastDragCursor = cur;
 					app->dragStartWinOrigin = { wr.left, wr.top };
-					if (app->settings.enableDragAnimation) {
+					if (!app->settings.dog&&app->settings.enableDragAnimation) {
 						Pt pinch = CatRenderer::scruffPinchCanvasPoint(activeSkin(*app), app->settings.flipHorizontal, app->settings.rotationDeg);
 						float sc = (float)std::max(1L, wr.right - wr.left) / CatPhysics::CanvasWidth;
 						app->dragScruffDeltaX = (float)app->rButtonDownCursor.x - pinch.x * sc - (float)wr.left;
@@ -6262,30 +7506,34 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 						app->dragScruffDeltaX = 0.0f;
 						app->dragScruffDeltaY = 0.0f;
 					}
-					app->physics.setDragging(app->settings.enableDragAnimation, 0.0f);
+					app->physics.setDragging(!app->pendingPetDrag&&(app->settings.dog||app->settings.enableDragAnimation));
 				}
+			}
+			if(app&&app->pendingPetDrag){
+				if(!(wParam&MK_LBUTTON)){cancelPetGesture(*app);return 0;}
+				POINT p{};if(!GetCursorPos(&p)){cancelPetGesture(*app);return 0;}
+				if(std::hypot(p.x-app->dragStartCursor.x,p.y-app->dragStartCursor.y)<4.)return 0;
+				app->pendingPetDrag=false;app->isDragging=true;
+				app->physics.setDragging(app->settings.dog||app->settings.enableDragAnimation);
 			}
 			if (app && app->isDragging) {
 				bool activeBtnDown = (app->dragMouseButton == 2)
 					? ((wParam & MK_RBUTTON) != 0)
 					: ((wParam & MK_LBUTTON) != 0);
 				if (!activeBtnDown) {
+					settings_ui::finishInteractionDrag(*app);
 					app->isDragging = false;
 					app->dragMouseButton = 0;
 					app->dragScruffDeltaX = 0.0f;
 					app->dragScruffDeltaY = 0.0f;
 					app->physics.setDragging(false);
 					if (GetCapture() == hwnd) ReleaseCapture();
-					RECT wr = {};
-					GetWindowRect(hwnd, &wr);
-					app->settings.posX = wr.left;
-					app->settings.posY = wr.top;
-					app->settings.saveToRegistry();
-					refreshSettingsWindow(*app);
+					applyWindowScaleAndPosition(*app,true,true);
+					settings_ui::syncGeometry(*app);
 					return 0;
 				}
 				POINT cur = {};
-				GetCursorPos(&cur);
+				if(!GetCursorPos(&cur)){cancelPetGesture(*app);return 0;}
 				float t = std::clamp(app->physics.scruffDrag.value, 0.0f, 1.0f);
 				float ease = t * t * (3.0f - 2.0f * t);
 				int nx = app->dragStartWinOrigin.x + (cur.x - app->dragStartCursor.x) + (int)std::lround(app->dragScruffDeltaX * ease);
@@ -6297,7 +7545,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				float c = std::cos(rad), s = std::sin(rad);
 				float localDx = stepDx * c - stepDy * s;
 				float localDy = stepDx * s + stepDy * c;
-				app->physics.setDragging(app->settings.enableDragAnimation, app->settings.flipHorizontal ? -localDx : localDx, localDy);
+				app->physics.setDragging(app->settings.dog||app->settings.enableDragAnimation, app->settings.flipHorizontal ? -localDx : localDx, localDy);
 				SetWindowPos(hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 			}
 			return 0;
@@ -6312,6 +7560,12 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			}
 			if (app && app->peekDragging && hwnd == app->hwnd) {
 				app->peekDragging = false;
+				POINT up{};
+				if(GetCursorPos(&up)&&std::hypot(up.x-app->dragStartCursor.x,up.y-app->dragStartCursor.y)>=4){
+					moveRestToPointer(*app,up);
+					app->interactUntil=0;
+					if(app->settings.dog)dogEdge(*app,true);
+				}
 				if (GetCapture() == hwnd) ReleaseCapture();
 				return 0;
 			}
@@ -6319,22 +7573,42 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				app->isRotating = false;
 				ReleaseCapture();
 				if (!app->rotateMoved) {
+					if(app->settings.dog)app->settings.dogAutoDirection=false;
 					app->settings.flipHorizontal = !app->settings.flipHorizontal;
 				}
 				app->settings.saveToRegistry();
-				refreshSettingsWindow(*app);
+				settings_ui::syncGeometry(*app);
 				return 0;
 			}
 			if (app && app->activeResizeCorner >= 0) {
 				app->activeResizeCorner = -1;
 				ReleaseCapture();
-				RECT wr = {};
-				GetWindowRect(hwnd, &wr);
-				app->settings.posX = wr.left;
-				app->settings.posY = wr.top;
-				app->settings.saveToRegistry();
-				refreshSettingsWindow(*app);
+				applyWindowScaleAndPosition(*app,true,true);
+				settings_ui::syncGeometry(*app);
 				return 0;
+			}
+			if(app&&app->dragMouseButton==1&&(app->pendingPetDrag||app->isDragging)){
+				// A fast drag can deliver DOWN and UP without a MOVE or render.
+				POINT p{};
+				if(!GetCursorPos(&p)){cancelPetGesture(*app);return 0;}
+				int dx=p.x-app->dragStartCursor.x,dy=p.y-app->dragStartCursor.y;
+				if(app->pendingPetDrag&&std::hypot(dx,dy)<4.){
+					if(app->settings.dog&&!app->fetch.active()&&!app->shielded()&&!app->settings.isEditMode&&
+					   (!app->passing()||(GetAsyncKeyState(VK_MENU)&0x8000))){
+						app->physics.dogTap(app->settings);
+						app->forceRedraw=true;
+					}
+					cancelPetGesture(*app);return 0;
+				}
+				if(!app->settings.dog&&app->settings.enableDragAnimation&&!app->pendingPetDrag){
+					float t=std::clamp(app->physics.scruffDrag.value,0.f,1.f),e=t*t*(3-2*t);
+					dx+=int(std::lround(app->dragScruffDeltaX*e));
+					dy+=int(std::lround(app->dragScruffDeltaY*e));
+				}
+				app->pendingPetDrag=false;app->isDragging=true;
+				SetWindowPos(hwnd,nullptr,app->dragStartWinOrigin.x+dx,app->dragStartWinOrigin.y+dy,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+				if(app->fetch.active())app->fetch.tick(nowSeconds(),true);
+				app->forceRedraw=true;
 			}
 			if (app && app->isDragging && app->dragMouseButton != 2) {
 				settings_ui::finishInteractionDrag(*app);
@@ -6342,19 +7616,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				app->dragMouseButton = 0;
 				app->physics.setDragging(false);
 				if (GetCapture() == hwnd) ReleaseCapture();
-				RECT wr = {};
-				GetWindowRect(hwnd, &wr);
-				app->settings.posX = wr.left;
-				app->settings.posY = wr.top;
-				app->settings.saveToRegistry();
-				refreshSettingsWindow(*app);
+				applyWindowScaleAndPosition(*app,true,true);
+				settings_ui::syncGeometry(*app);
 			}
 			return 0;
 
 		case WM_MOUSEWHEEL:
 			if (app && hwnd == app->hwnd) {
 				bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-				if (!app->settings.fullClickThrough || altHeld) {
+				if (!app->countdown.dragging()&&app->desk.drag<0&&!app->isDragging&&!app->isTucked&&!app->settings.dog&&app->settings.wheelZoom&&(!app->passing() || altHeld)) {
 					short wheelDelta = GET_WHEEL_DELTA_WPARAM(wParam);
 					if (wheelDelta != 0) {
 						float steps = (float)wheelDelta / (float)WHEEL_DELTA;
@@ -6362,7 +7632,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 						float factor = 1.0f + std::clamp(steps * stepFactor, -0.25f, 0.25f);
 						app->settings.scale = std::clamp(app->settings.scale * factor, 0.45f, 2.50f);
 						applyWindowScaleAndPosition(*app, true, true);
-						refreshSettingsWindow(*app);
+						settings_ui::syncGeometry(*app);
 					}
 				}
 				return 0;
@@ -6372,7 +7642,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 		case WM_RBUTTONDOWN:
 			if (app && hwnd == app->hwnd) {
 				bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-				if (!app->settings.fullClickThrough || altHeld) {
+				if (!app->passing() || altHeld) {
 					app->rButtonDown = true;
 					GetCursorPos(&app->rButtonDownCursor);
 					SetCapture(hwnd);
@@ -6388,12 +7658,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					app->dragMouseButton = 0;
 					app->physics.setDragging(false);
 					if (GetCapture() == hwnd) ReleaseCapture();
-					RECT wr = {};
-					GetWindowRect(hwnd, &wr);
-					app->settings.posX = wr.left;
-					app->settings.posY = wr.top;
-					app->settings.saveToRegistry();
-					refreshSettingsWindow(*app);
+					applyWindowScaleAndPosition(*app,true,true);
+					settings_ui::syncGeometry(*app);
 					return 0;
 				}
 				if (app->rButtonDown) {
@@ -6421,52 +7687,75 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			if (app && hwnd == app->hwnd) cancelPetGesture(*app);
 			return 0;
 
+		case WM_PLAYBACK_CHANGED:
+			if(app&&hwnd==app->hwnd&&app->audio->target.load()==hwnd&&
+				app->audio->audioPollingEnabled.load()&&app->audio->audioGeneration.load()==wParam){
+				// The message only wakes the UI. Always read the latest observation.
+				if(pauseNotesForPlayback(*app)){
+					if(coverDuringPlayback(*app)){
+						app->wall.hide();
+						app->notePanel.protectAudio();
+					}else if(app->wall.animating())app->wall.interrupt();
+					if(!app->peekIds.empty()){
+						app->peekIds.clear();app->peekGreeting.dismiss();
+					}
+				}
+				app->nextMeetingUpdateTime=app->nextNoteCheck=app->nextFrameTime=0;
+			}
+			return 0;
+
 		case shareprivacy::Changed:
 			if (app && hwnd == app->hwnd) syncSharing(*app);
 			return 0;
 
 		case WM_TRAYICON:
 			if (app) syncSharing(*app);
-			if (app && app->hiddenByShare && lParam != WM_RBUTTONUP && lParam != WM_CONTEXTMENU) return 0;
-			if (app && lParam == WM_LBUTTONDBLCLK) {
+			if (app && app->hiddenByShare && lParam != WM_RBUTTONUP && lParam != WM_CONTEXTMENU && lParam != NIN_KEYSELECT) return 0;
+			if (app && (lParam == WM_LBUTTONDBLCLK || (!app->isVisible && lParam == WM_LBUTTONUP))) {
 				// A wake request must not expose a still-active screen selection.
 				if (app->shielded()) updateScreenshotAvoidance(*app, nowSeconds());
-				if (!app->isVisible || app->hiddenByFullscreen) {
+				if (menuProtection(*app)||app->sessionSuspended||app->screensAsleep) return 0;
+				if (!app->isVisible) {
 					setPetVisible(*app, true);
 				}
-			} else if (app && (lParam == WM_RBUTTONUP || lParam == WM_LBUTTONUP || lParam == WM_CONTEXTMENU)) {
-				POINT pt = {};
-				GetCursorPos(&pt);
+			} else if (app && (lParam == WM_RBUTTONUP || lParam == WM_LBUTTONUP || lParam == WM_CONTEXTMENU || lParam == NIN_KEYSELECT)) {
+				const auto pt=trayMenuPoint(*app);
 				showContextMenu(*app, pt, true);
 			}
 			return 0;
 
 		case WM_HOTKEY:
 			if (app) syncSharing(*app);
-			if (app && (app->hiddenByShare || app->screensAsleep || app->sessionSuspended)) return 0;
+			if (app && (app->hiddenByShare || app->hiddenByFullscreen || app->screensAsleep || app->sessionSuspended)) return 0;
 			if(app && app->noteKeyId && wParam==WPARAM(app->noteKeyId)) {
 				if(!app->shortcutGuard.isActionsSuspended()&&app->notes.prefs.enabled&&!app->screensAsleep&&
 						!app->sessionSuspended&&HIWORD(lParam)==app->noteKey.vk&&
 						(LOWORD(lParam)&windows_shortcut::kAllowedMods)==app->noteKey.mods) {
+					if(settings_ui::handleEditorCommand(*app,app->noteKey))return 0;
 					if(app->screenshotAvoidance.prepared()){
 						const double t=nowSeconds();
 						app->screenshotAvoidance.releasePreparation(t);
 						app->pendingNoteKeyUntil=t+.8;
 					}else if(!app->shielded()&&!app->screenshotAvoidance.isAvoiding()){
 						RECT area{};GetWindowRect(app->hwnd,&area);
-						app->notePanel.quickEntry(area);
+						if(!app->wall.privateInput())app->notePanel.quickEntry(area);
 					}
 				}
 				return 0;
 			}
 			if (app && app->peekHotkeyId && wParam == static_cast<WPARAM>(app->peekHotkeyId)) {
-				if (app->shortcutGuard.isActionsSuspended()) return 0;
+				if (app->shortcutGuard.isActionsSuspended() ||
+						((app->hiddenByScreenshot || app->screenshotAvoidance.isAvoiding()) &&
+						 !app->screenshotAvoidance.prepared())) return 0;
 				if ((LOWORD(lParam) & (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN)) != app->peekHotkeyModifiers
 					|| HIWORD(lParam) != app->peekHotkeyKey) return 0;
+				if(settings_ui::handleEditorCommand(*app,{app->peekHotkeyKey,app->peekHotkeyModifiers}))return 0;
 				togglePeek(*app);
 				return 0;
 			}
 			if (app && wParam == HOTKEY_CLICKTHROUGH_ID) {
+				if(!app->clickThroughRegistered||app->textDialogDepth||(app->shielded()&&!app->screenshotAvoidance.prepared())||
+					!windows_shortcut::kClickThroughChord.matches(HIWORD(lParam),LOWORD(lParam)))return 0;
 				if (app->shortcutGuard.isRecordingPeek()) {
 					bool wasNote=app->recordingNote;
 					settings_ui::cancelPeekShortcutRecording(*app, true, 'P');
@@ -6487,17 +7776,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					return 0;
 				}
 				if (app->shortcutGuard.isWaitingForRelease()) return 0;
-				app->settings.fullClickThrough = !app->settings.fullClickThrough;
-				app->settings.saveToRegistry();
-				if (app->settings.fullClickThrough) {
-					showTrayBalloon(*app,
-						L"Cat-CXMT \u5DF2\u5F00\u542F\u5B8C\u5168\u9F20\u6807\u7A7F\u900F",
-						L"\u518D\u6B21\u6309 Ctrl+Alt+Shift+P \u6216\u6309\u4F4F Alt \u53F3\u952E\u5C0F\u732B\u5373\u53EF\u53D6\u6D88");
-				} else {
-					showTrayBalloon(*app,
-						L"Cat-CXMT \u5DF2\u53D6\u6D88\u5B8C\u5168\u9F20\u6807\u7A7F\u900F",
-						L"\u73B0\u5728\u53EF\u4EE5\u6B63\u5E38\u62D6\u52A8\u3001\u6478\u5934\u548C\u53F3\u952E\u6253\u5F00\u83DC\u5355\u4E86");
-				}
+				settings_ui::changeClickThrough(*app,!app->settings.fullClickThrough,true);
 			}
 			return 0;
 
@@ -6507,9 +7786,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			if (app && app->hwnd && (hwnd == app->menuOwnerHwnd || hwnd == app->hwnd)) {
 				// A wake request must not expose a still-active screen selection.
 				if (app->shielded()) updateScreenshotAvoidance(*app, nowSeconds());
+				if (menuProtection(*app)||concealForFullscreen(*app))return 1;
 				if (app->isTucked) togglePeek(*app);
-				if (!app->isVisible || app->hiddenByFullscreen) setPetVisible(*app, true);
-				if (!app->shielded()) settings_ui::showOpeningGreeting(*app);
+				if (!app->isVisible) setPetVisible(*app, true);
+				if (!app->shielded()&&!app->hiddenByFullscreen) settings_ui::showOpeningGreeting(*app);
 				return 1;
 			}
 			return 0;
@@ -6544,7 +7824,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 		case WM_DROPFILES:
 			if (app) syncSharing(*app);
-			if (app && !app->hiddenByShare) importDroppedFiles(*app, (HDROP)wParam);
+			if (app && !menuProtection(*app) && !app->sessionSuspended && !app->screensAsleep) importDroppedFiles(*app, (HDROP)wParam);
 			else DragFinish((HDROP)wParam);
 			return 0;
 
@@ -6556,6 +7836,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			if (hwnd == (app ? app->hwnd : nullptr)) {
 				KillTimer(hwnd, TIMER_RENDER);
 				if (app) {
+					app->audio->target.store(nullptr);
 					app->peekGreeting.dismiss();
 					if (app->sessionNotifyRegistered) {
 						WTSUnRegisterSessionNotification(hwnd);
@@ -6567,42 +7848,41 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 						UnhookWinEvent(app->foregroundHook);
 						app->foregroundHook = nullptr;
 					}
+					app->renewTray=false;
 					collectTrayIcon(*app);
 					if (!app->trayRequest.pending()) Shell_NotifyIconW(NIM_DELETE, &app->nid);
 					app->nid.hWnd = nullptr;
 					if (app->trayIcon) { DestroyIcon(app->trayIcon); app->trayIcon = nullptr; }
+					if (app->settingsWnd) DestroyWindow(app->settingsWnd);
+					settings_ui::removePetHotkeys(*app);
 					if (app->menuOwnerHwnd) {
-						UnregisterHotKey(app->menuOwnerHwnd, HOTKEY_CLICKTHROUGH_ID);
-						if (app->peekHotkeyId) UnregisterHotKey(app->menuOwnerHwnd, app->peekHotkeyId);
 						DestroyWindow(app->menuOwnerHwnd);
 						app->menuOwnerHwnd = nullptr;
 					}
-					if (app->settingsWnd) DestroyWindow(app->settingsWnd);
 					app->destroyBuffer();
 				}
 				PostQuitMessage(0);
 			}
 			return 0;
 	}
-	if (g_msgTaskbarCreated != 0 && msg == g_msgTaskbarCreated && app && hwnd == app->menuOwnerHwnd) {
-		app->trayIconRegistered = false;
-		registerTrayIcon(*app);
-		return 0;
-	}
 	return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 void CALLBACK onForegroundChanged(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
-	if (g_app && !g_app->inContextMenu) g_app->pendingTopmostTime = nowSeconds() + 0.4;
+	if(g_app&&!g_app->inContextMenu){
+		g_app->pendingTopmostTime=nowSeconds()+.4;
+		if(g_app->settings.autoHideFullscreen)g_app->nextHousekeepingTime=0;
+	}
 }
 
 bool isCursorOverCatForWheelZoom(const AppState& app, UINT mods) {
+	if(app.settings.dog||!app.settings.wheelZoom)return false;
 	if (!app.hwnd || !IsWindow(app.hwnd) || !app.isVisible || app.isTucked ||
 		app.hiddenByFullscreen || app.shielded()) {
 		return false;
 	}
 	const bool altHeld = ((mods & MOD_ALT) != 0) || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
-	if (app.settings.fullClickThrough && !altHeld) return false;
+	if (app.passing() && !altHeld) return false;
 	RECT wr{};
 	POINT cur{};
 	if (!GetWindowRect(app.hwnd, &wr) || !GetCursorPos(&cur) || !PtInRect(&wr, cur)) return false;
@@ -6625,7 +7905,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	boot::mark("entry");
 	{ // skins carrying a newer minAppVersion are refused with an upgrade hint
 		std::wstring v = APP_VERSION;
-		SkinSpec::appVersion.assign(v.begin(), v.end());
+		SkinSpec::appVersion().assign(v.begin(), v.end());
 	}
 	enableBestDpiAwareness();
 
@@ -6797,11 +8077,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	}
 	kuro_i18n::currentLanguage() = app.settings.isEnglish ? kuro_i18n::LANG_EN : kuro_i18n::LANG_ZH;
 	boot::mark("settings.end", startupPreferenceRead == ERROR_FILE_NOT_FOUND ? 0 : startupPreferenceRead);
-	app.keySound.configure(app.settings.keySoundProfile, app.settings.keySoundVolume);
-	app.keySound.configurePurr(app.settings.purrMode, app.settings.purrVolume);
-	if (app.settings.petName != CatSettings::defaultPetName) {
+	if (app.settings.petNameSaved) {
 		boot::mark("skill.begin");
-		cimi::syncInstalledSkillName(app.settings.petName, CatSettings::defaultPetName);
+		app.nameSyncFailed=cimi::syncInstalledSkillName(app.settings.petName, CatSettings::defaultPetName)==cimi::SkillSync::failed;
 		boot::mark("skill.end");
 	}
 	app.settings.enableDragAnimation = true;
@@ -6812,7 +8090,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	KeyboardLayout::levelKeyboard() = app.settings.levelKeyboard;
 	CatSettings::loadStatsFromRegistry(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
 	app.lastSavedPetSessions = app.physics.totalPetSessions;
-	app.libraries.start({SkinLibrary::customDir(), SkinSpec::appVersion, kuro_i18n::currentLanguage()});
+	app.libraries.start({SkinLibrary::customDir(), SkinSpec::appVersion(), kuro_i18n::currentLanguage()});
 	boot::mark("graphics.begin");
 	app.settings.obsCaptureMode = 0;
 	app.settings.obsHideDesktop = false;
@@ -6834,33 +8112,26 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 		return 1;
 	}
 
+	if(app.settings.dog){
+		if(!companion::prepare(app,companion::current(app.settings))){
+			app.settings.setForm(false);
+			app.settings.retryDogOnStartup=true;
+		}else {app.art.badges=app.settings.dogBadges;app.desk.sampleDog=true;}
+	}
 	app.input.onKeyDown = [&](PhysicalKey k) {
-		std::string today = CatSettings::todayDateString();
-		if (today != app.statsDay) {
-			app.statsDay = today;
-			app.input.totalKeystrokesToday = 1;
-			CatSettings::saveStatsToRegistry(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
-		} else if (app.input.totalKeystrokesToday % 10 == 0) {
-			CatSettings::saveStatsToRegistry(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
-		}
-		if (canPlayPetAudio(app))
-			app.keySound.keyDown(app.settings.keyboardPrivacy == KeyboardPrivacy::Off && isWideKeySound(k));
-		if (!app.isTucked && !app.hiddenByShare) app.physics.triggerKeyDown(k, app.settings, activeSkin(app).typingStyle == SkinTypingStyle::Douni, &app.input.activeKeys);
-	};
-	app.input.onKeyUp = [&](PhysicalKey key) {
-		if (canPlayPetAudio(app))
-			app.keySound.keyUp(app.settings.keyboardPrivacy == KeyboardPrivacy::Off && isWideKeySound(key));
+		syncDayStats(app,true);
+		if (app.input.canPresent(k)&&!app.isTucked && !app.hiddenByShare) app.physics.triggerKeyDown(k, app.settings, activeSkin(app).typingStyle == SkinTypingStyle::Douni, &app.input.activeKeys);
 	};
 	app.input.onMouseClick = [&](int btn, bool down) {
 		handleScreenshotMouseClick(app, btn, down);
-		if (!app.isTucked && !app.hiddenByShare) app.physics.triggerMouseClick(btn, down, app.settings, activeSkin(app).renderStyle == SkinRenderStyle::Douni || activeSkin(app).renderStyle == SkinRenderStyle::Beagle);
+		if (!app.input.presentationSuppressed()&&!app.isTucked && !app.hiddenByShare) app.physics.triggerMouseClick(btn, down, app.settings, activeSkin(app).renderStyle == SkinRenderStyle::Douni || activeSkin(app).renderStyle == SkinRenderStyle::Beagle);
 	};
 	app.input.onMouseWheel = [&](short wheelDelta, UINT mods) {
-		if (wheelDelta == 0) return;
+		if (wheelDelta == 0||app.input.presentationSuppressed()) return;
 		if ((mods & MOD_CONTROL) != 0 || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) return;
 		if (!app.isVisible || app.isTucked || app.hiddenByFullscreen || app.shielded() ||
 			app.screenshotAvoidance.isAvoiding() || app.screensAsleep || app.sessionSuspended ||
-			app.isDragging || app.peekDragging || app.isRotating || app.activeResizeCorner >= 0 ||
+			app.isDragging || app.pendingPetDrag || app.countdown.dragging() || app.desk.drag>=0 || app.peekDragging || app.isRotating || app.activeResizeCorner >= 0 ||
 			app.physics.isScruffDragging_) {
 			return;
 		}
@@ -6870,7 +8141,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 		const bool douniOrBeagle = activeSkin(app).renderStyle == SkinRenderStyle::Douni ||
 								 activeSkin(app).renderStyle == SkinRenderStyle::Beagle;
 		app.physics.triggerMouseWheel(wheelDelta, nowSeconds(), douniOrBeagle);
-		app.nextFrameTime = std::min(app.nextFrameTime, nowSeconds());
+		requestInputFrame(app);
 	};
 	app.input.onRawVKeyDown = [&](UINT vk, UINT mods) {
 		app.lastShortcutActivity = nowSeconds();
@@ -6921,14 +8192,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 		SetLayeredWindowAttributes(app.menuOwnerHwnd, 0, 0, LWA_ALPHA);
 	}
 
-	int initW = (int)std::round(CatPhysics::CanvasWidth * app.settings.scale);
-	int initH = (int)std::round(CatPhysics::CanvasHeight * app.settings.scale);
-	int initX = 0, initY = 0;
-	if (app.settings.posX != -99999 && app.settings.posY != -99999) {
-		initX = app.settings.posX; initY = app.settings.posY;
-	} else {
-		computeDefaultOrigin(initW, initH, initX, initY);
-	}
+ const auto firstFrame=pet_area::place(app.settings);
 
 	DWORD exStyle = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW
 				 | (app.settings.alwaysOnTop ? WS_EX_TOPMOST : 0);
@@ -6938,13 +8202,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 		wc.lpszClassName,
 		L"Cat-CXMT",
 		WS_POPUP,
-		initX, initY, initW, initH,
+		firstFrame.x,firstFrame.y,firstFrame.w,firstFrame.h,
 		nullptr, nullptr, hInst, nullptr
 	);
 	if (!app.hwnd) {
 		app.preparing = false;
 		boot::mark("window.failed", GetLastError());
 		if (app.menuOwnerHwnd) DestroyWindow(app.menuOwnerHwnd);
+		app.art.cleanup();
 		Gdiplus::GdiplusShutdown(gdipToken);
 		if (app.hostProcess) CloseHandle(app.hostProcess);
 		if (hMutex) CloseHandle(hMutex);
@@ -6959,11 +8224,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	// Preserve the usual first frame on fast local disks. On a redirected
 	// or slow profile, keep the saved skin IDs and use built-ins temporarily.
 	collectStartup(app, 120);
+	app.countdown.noteMinutes=[&app]{return app.notes.prefs.offwork;};
+	app.countdown.syncNotes=[&app](int minutes){
+		auto pref=app.notes.prefs;pref.offwork=minutes;
+		if(!app.notes.settings(pref))companion::notify(app,app.settings.isEnglish?L"Could not update notes.":L"未能同步便签的下班时间。");
+	};
 	const bool prepared = prepareNotes(app);
 	app.preparing = false;
 	if (!prepared) {
 		quitApp(app);
 		g_app = nullptr;
+		app.art.cleanup();
 		Gdiplus::GdiplusShutdown(gdipToken);
 		if (SUCCEEDED(comHr)) CoUninitialize();
 		if (app.hostProcess) CloseHandle(app.hostProcess);
@@ -6974,13 +8245,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	if (app.trayRequest.pending()) boot::mark("tray.pending");
 	DragAcceptFiles(app.hwnd, TRUE);   // import local .kurocat or .catdesk files
 	boot::mark("input.begin");
-	boot::mark(app.input.registerRawInput(app.hwnd) ? "input.ok" : "input.failed");
+	boot::mark(connectPetInput(app,nowSeconds()) ? "input.ok" : "input.failed");
 	configureSharing(app, true);
 	boot::mark(app.awaitShareCheck ? "share.pending" : "share.checked");
-	if(app.notes.readOnly&&app.notes.prefs.enabled)
-		showTrayBalloon(app,app.settings.isEnglish?L"Paw Notes":L"猫爪便签",
-				app.settings.isEnglish?L"Notes could not be loaded. Check your local Notes folder. No files were replaced.":
-				L"便签暂时无法读取，请检查本机便签目录。原有文件已保留。");
 
 	boot::mark("session.begin");
 	app.sessionNotifyRegistered = WTSRegisterSessionNotification(app.hwnd, NOTIFY_FOR_THIS_SESSION) != FALSE;
@@ -6988,18 +8255,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	app.foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
 										onForegroundChanged, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
-	if (app.menuOwnerHwnd) {
-		RegisterHotKey(app.menuOwnerHwnd, HOTKEY_CLICKTHROUGH_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 'P');
-		settings_ui::ensureRegisteredPeekHotkey(app, app.settings.hideHotkeyModifiers, app.settings.hideHotkeyVirtualKey);
-		settings_ui::resumeNoteKey(app);
-	}
-	if (app.settings.screenshotConflictOnUpgrade) {
-		showTrayBalloon(app,
-			app.settings.isEnglish ? L"Screenshot Shortcut Needs Re-Selection" : L"请重新选择截图避让快捷键",
-			app.settings.isEnglish
-				? L"The screenshot key conflicted with your Hide Mode shortcut. Hide Mode was kept; open Settings → System to choose another screenshot key."
-				: L"升级检测到截图避让快捷键与隐藏桌宠冲突，已先保留隐藏桌宠键，请在「设置 → 系统」重选截图避让键。");
-	}
+	settings_ui::installPetHotkeys(app);
+
+	observePlayback(app);
+	ensurePlaybackWorker(app,nowSeconds());
 
 	boot::mark("first_frame.begin");
 	app.lastTickTime = nowSeconds();
@@ -7008,7 +8267,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	app.input.lastMouseMoveTime = std::max(0.001, app.lastTickTime);
 	app.lastScreenshotPollTime = app.lastTickTime - 1.0;
 	updateScreenshotAvoidance(app, app.lastTickTime);
-	if (!app.shielded()) {
+	if (!app.shielded()&&!app.screensAsleep&&!app.sessionSuspended&&!concealForFullscreen(app)) {
 		ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
 		settings_ui::showOpeningGreeting(app);
 	} else if (app.startupNotifyPid) {
@@ -7019,11 +8278,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 	tickAndRender(app);
 	app.nextFrameTime = nowSeconds() + FRAME_INTERVAL;
 	bool renderTimerReady = SetTimer(app.hwnd, TIMER_RENDER, 16, nullptr) != 0;
-
-	updateMeetingAudioPolling(app);
-	auto audioOwner = new AudioRef(app.audio);
-	app.audioThread = CreateThread(nullptr, 0, pollMeetingAudioThread, audioOwner, 0, nullptr);
-	if (!app.audioThread) delete audioOwner;
 
 	MSG msg = {};
 	int exitCode = 0;
@@ -7048,8 +8302,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 			if (!app.captureExclusionConfirmed && app.captureRetries < 3 && app.nextCaptureRetry > now)
 				due = std::min(due, app.nextCaptureRetry);
 		}
-		if (!app.desk.delivery.path.empty() && app.desk.drag < 0 && !app.sessionSuspended &&
-				!app.screensAsleep && !app.shielded() && !urgent)
+		// A deferred poll cannot advance its deadline. Using its expired time
+		// here would keep the UI thread spinning until the gesture, dialog
+		// or hidden session ends. Match the renderer's eligibility exactly.
+		if (!app.desk.delivery.path.empty() && !urgent && !companion::deferDelivery(app))
 			due = std::min(due, app.desk.delivery.check);
 		const double waitSec = due - now;
 		if (waitSec > 0.0) {
@@ -7070,7 +8326,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 			if (settings_ui::handleSettingsShortcutMessage(app, msg)) continue;
 			if (app.settingsWnd && (msg.hwnd == app.settingsWnd || IsChild(app.settingsWnd, msg.hwnd))
 				&& (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) && msg.wParam == VK_TAB
-				&& IsDialogMessageW(app.settingsWnd, &msg)) {
+				&& !app.nameComposing && IsDialogMessageW(app.settingsWnd, &msg)) {
 				settings_view::reveal(app, GetFocus());
 				continue;
 			}
@@ -7092,9 +8348,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 		CloseHandle(app.audioThread);
 		app.audioThread = nullptr;
 	}
-	app.keySound.shutdown();
 
 	CatSettings::saveStatsToRegistry(app.statsDay, app.input.totalKeystrokesToday, app.physics.totalPetSessions);
+	if(app.fetch.active())app.fetch.stop();
+	app.countdown.cleanup();app.art.cleanup();
 	app.wall.dispose();app.notePanel.close();
 	g_app = nullptr;
 	app.desk.stop();

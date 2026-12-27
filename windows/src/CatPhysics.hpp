@@ -5,9 +5,11 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <initializer_list>
 #include <unordered_map>
 #include <algorithm>
 #include "KeyMap.hpp"
+#include "PetNames.hpp"
 #include "InputEngine.hpp"
 #include "WindowsShortcutLogic.hpp"
 #include "SecretPose.hpp"
@@ -41,10 +43,63 @@ enum class KeyboardPrivacy : int { Off, Low, High };
 enum class KeyboardMarqueeMode : DWORD { Sweep, Loop, Ripple, All };
 
 struct CatSettings {
+	// The old keys always describe the cat, even when quitting in dog mode.
+	struct Geometry {
+		bool mirror = false, level = false;
+		float size = .70f, angle = 0;
+	} catPose, dogPose{true, false, .70f, 0};
+	bool separateDogSize = false;
+	bool dogAutoDirection = true;
+	// If startup cannot read the outfit, show a cat for this session only.
+	bool retryDogOnStartup = false;
+	bool dog = false, audioTitles = false, wheelZoom = true;
+	bool audioTitlesSaveFailed = false;
+	mutable bool persistedAudioTitles = false;
+	int breed = 0, dogKeyboard = 0, dogBadges = 0, catBadges = 0;
+	int sleepDelay = 45, dogSleepDelay = 45;
+	int badgeMode() const {return dog ? dogBadges : catBadges;}
+	int sleepSeconds() const {return dog ? dogSleepDelay : sleepDelay;}
+	std::string dogSkinId, dogKeyboardId;
+	bool keepAwake = false; // transient, never persisted
+
+	Geometry geometry() const { return {flipHorizontal, levelKeyboard, scale, rotationDeg}; }
+	Geometry formGeometry(bool asDog) const {
+		if (dog == asDog) return geometry();
+		auto p = asDog ? dogPose : catPose;
+		if (!separateDogSize) {
+			p.size = scale;
+			p.angle = rotationDeg;
+		}
+		return p;
+	}
+	bool dogPeekFlipped() const {
+		return formGeometry(!dogAutoDirection).mirror;
+	}
+	void rememberDogPose(bool enabled) {
+		if (!dog || separateDogSize == enabled) return;
+		// Both modes start at the current size and angle. Never copy the
+		// dog's mirror or keyboard setting into the cat's profile.
+		catPose.size = scale;
+		catPose.angle = rotationDeg;
+		separateDogSize = enabled;
+	}
+	void setForm(bool asDog) {
+		if (dog == asDog) return;
+		const auto p = formGeometry(asDog);
+		(dog ? dogPose : catPose) = geometry();
+		dog = asDog;
+		flipHorizontal = p.mirror;
+		KeyboardLayout::levelKeyboard() = levelKeyboard = p.level;
+		scale = p.size;
+		rotationDeg = p.angle;
+	}
 	static constexpr std::wstring_view defaultPetName = L"二狗";
 	static constexpr size_t maxPetNameLength = 16;
 	std::wstring petName{defaultPetName};
+	bool petNameSaved=false;
 	KeyboardPrivacy keyboardPrivacy = KeyboardPrivacy::Off;
+	bool privacyNeedsConfirmation = false, privacySaveFailed = false;
+	mutable int persistedPrivacy = 0;
 	int interactionMode = 0;
 	bool secretMoments = true;
 	bool dailyGreetingEnabled = true;
@@ -65,19 +120,27 @@ struct CatSettings {
 	bool autoHideFullscreen = false;
 	bool autoHeadphonesOnMusic = true;
 	bool autoTuckInMeeting = false;
-	bool autoMuteInMeeting = true;
 	bool hideInScreenshots = true;
 	bool hideWhenSharing = true;
 	bool manualPrivacy = false;
+	enum Shield : unsigned {Manual,Sharing,Screenshots,Fullscreen,ShieldCount};
+	struct ShieldOption {const wchar_t* name;bool CatSettings::*field;bool initial;};
+	inline static constexpr ShieldOption shields[]={
+		{L"ManualPrivacy",&CatSettings::manualPrivacy,false},
+		{L"HideWhenSharing",&CatSettings::hideWhenSharing,true},
+		{L"HideInScreenshots",&CatSettings::hideInScreenshots,true},
+		{L"AutoHideFullscreen",&CatSettings::autoHideFullscreen,false},
+	};
+	mutable unsigned uncertainShields=0,failedShields=0;
+	mutable bool persistedShields[ShieldCount]={false,true,true,false};
 	UINT screenshotHotkeyVirtualKey = 'A';
 	UINT screenshotHotkeyModifiers = MOD_CONTROL | MOD_SHIFT;
 	bool screenshotHotkeyConfigured = false;
 	bool screenshotConflictOnUpgrade = false;
+	mutable windows_shortcut::Chord savedPeek=windows_shortcut::kDefaultPeekChord;
+	mutable windows_shortcut::Chord savedShot=windows_shortcut::kDefaultScreenshotChord;
+	mutable bool savedShotConfigured=false;
 	bool alwaysHunt = false;
-	int keySoundProfile = 0;
-	int keySoundVolume = 60;
-	int purrMode = 0;
-	int purrVolume = 55;
 	bool suppressAutoUpdatePrompt = false;
 	int tabletMode = 2; // This edition always uses the mouse layout.
 	bool flipHorizontal = false;
@@ -99,40 +162,36 @@ struct CatSettings {
 	std::string customSkin;
 	std::string customKeyboard;
 	std::string customSkinsDir;
+	// Only persist an outfit component after a local change. An unrelated
+	// slider must not clear a damaged profile or replace a synced selection.
+	mutable std::string savedSkin,savedKeyboard,savedDir,savedDogSkin,savedDogKeys;
 	int posX = -99999;
 	int posY = -99999;
 
-	static std::wstring normalizedPetName(std::wstring_view input) {
-		std::wstring name;
-		for (size_t index = 0; index < input.size(); ++index) {
-			const wchar_t code = input[index];
-			if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || code == 0x2028 || code == 0x2029) continue;
-			if (code >= 0xd800 && code <= 0xdbff) {
-				if (index + 1 < input.size() && input[index + 1] >= 0xdc00 && input[index + 1] <= 0xdfff) {
-					name.append(input.substr(index, 2));
-					++index;
-				}
-			} else if (code < 0xdc00 || code > 0xdfff) {
-				name += code;
-			}
-		}
-		constexpr std::wstring_view spaces = L" \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000";
-		const auto first = name.find_first_not_of(spaces);
-		if (first == name.npos) return std::wstring(defaultPetName);
-		name = name.substr(first, name.find_last_not_of(spaces) - first + 1);
-		if (name.size() > maxPetNameLength) {
-			const wchar_t last = name[maxPetNameLength - 1];
-			name.resize(maxPetNameLength - (last >= 0xd800 && last <= 0xdbff ? 1 : 0));
-			name.resize(name.find_last_not_of(spaces) + 1);
-		}
-		return name.empty() ? std::wstring(defaultPetName) : name;
+	static std::wstring normalizedPetName(std::wstring_view input,size_t* used=nullptr) {
+		auto name=pet_names::cut(input,maxPetNameLength);
+		if(used)*used=name.size();
+		if(name.empty())name=defaultPetName;
+		return name;
 	}
 
-	static std::wstring loadPetName() {
-		wchar_t name[maxPetNameLength + 1]{};
-		DWORD size = sizeof(name);
-		if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Cat.V1_CXMT", L"PetName", RRF_RT_REG_SZ,
-						nullptr, name, &size) != ERROR_SUCCESS) return std::wstring(defaultPetName);
+	static std::wstring loadPetName(bool* saved=nullptr) {
+		if(saved)*saved=false;
+		wchar_t name[maxPetNameLength+1]{};
+		HKEY key=nullptr;
+		if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Cat.V1_CXMT",0,KEY_QUERY_VALUE,&key)!=ERROR_SUCCESS)
+			return std::wstring(defaultPetName);
+		DWORD type=0,bytes=sizeof(name);
+		const auto rc=RegQueryValueExW(key,L"PetName",nullptr,&type,(LPBYTE)name,&bytes);
+		RegCloseKey(key);
+		// A partial roaming profile must never register a prefix as a wake name.
+		if(rc!=ERROR_SUCCESS||type!=REG_SZ||bytes<sizeof(wchar_t)||bytes%sizeof(wchar_t))
+			return std::wstring(defaultPetName);
+		const int length=int(bytes/sizeof(wchar_t))-1;
+		if(name[length]||std::find(name,name+length,L'\0')!=name+length||
+		   (length&&!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,name,length,nullptr,0,nullptr,nullptr)))
+			return std::wstring(defaultPetName);
+		if(saved)*saved=true;
 		return normalizedPetName(name);
 	}
 
@@ -140,54 +199,86 @@ struct CatSettings {
 		auto name = normalizedPetName(input);
 		if (RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Cat.V1_CXMT", L"PetName", REG_SZ,
 							name.c_str(), static_cast<DWORD>((name.size() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS) return false;
-		petName = std::move(name);
+		petName = std::move(name);petNameSaved=true;
 		return true;
 	}
 
 	void loadFromRegistry() {
-		petName = loadPetName();
+		petName = loadPetName(&petNameSaved);
 		HKEY hKey = nullptr;
-		if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Cat.V1_CXMT", 0, KEY_READ, &hKey) != ERROR_SUCCESS) return;
-		auto readDword = [&](const wchar_t* name, DWORD defVal) -> DWORD {
-			DWORD val = defVal, sz = sizeof(val);
-			if (RegQueryValueExW(hKey, name, nullptr, nullptr, (LPBYTE)&val, &sz) == ERROR_SUCCESS) return val;
-			return defVal;
+		const auto opened = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Cat.V1_CXMT", 0, KEY_READ, &hKey);
+		privacySaveFailed = false;
+		audioTitlesSaveFailed = audioTitles = persistedAudioTitles = false;
+		persistedPrivacy = 0;
+		privacyNeedsConfirmation = opened != ERROR_SUCCESS && opened != ERROR_FILE_NOT_FOUND && opened != ERROR_PATH_NOT_FOUND;
+		keyboardPrivacy = privacyNeedsConfirmation ? KeyboardPrivacy::High : KeyboardPrivacy::Off;
+		// Keep missing keys at first-use defaults. Treat a malformed value
+		// as protected without silently overwriting its bytes on another edit.
+		uncertainShields=failedShields=0;
+		for(unsigned i=0;i<ShieldCount;++i){
+			const auto& option=shields[i];
+			DWORD value=0,type=0,size=sizeof(value);
+			const auto rc=opened==ERROR_SUCCESS?
+				RegQueryValueExW(hKey,option.name,nullptr,&type,(LPBYTE)&value,&size):opened;
+			bool keep=option.initial;
+			if(rc==ERROR_SUCCESS&&type==REG_DWORD&&size==sizeof(value)&&value<=1)keep=value!=0;
+			else if(rc!=ERROR_FILE_NOT_FOUND&&rc!=ERROR_PATH_NOT_FOUND){
+				uncertainShields|=1u<<i;keep=true;
+			}
+			this->*(option.field)=persistedShields[i]=keep;
+		}
+		if (opened != ERROR_SUCCESS) return;
+		auto number = [&](const wchar_t* name, DWORD missing, DWORD invalid, bool* found=nullptr) -> DWORD {
+			DWORD val=0,sz=sizeof(val),type=0;
+			const auto rc=RegQueryValueExW(hKey,name,nullptr,&type,(LPBYTE)&val,&sz);
+			const bool valid=rc==ERROR_SUCCESS&&type==REG_DWORD&&sz==sizeof(val);
+			if(found)*found=valid;
+			return valid?val:rc==ERROR_FILE_NOT_FOUND?missing:invalid;
 		};
-		keyboardPrivacy = static_cast<KeyboardPrivacy>(std::clamp((int)readDword(L"KeyboardPrivacy", 0), 0, 2));
+		auto readDword = [&](const wchar_t* name,DWORD fallback){return number(name,fallback,fallback);};
+		auto flag = [&](const wchar_t* name,bool fallback){
+			const auto value=readDword(name,fallback);
+			return value<=1?value==1:fallback;
+		};
+		// An absent key is first use. A malformed saved value must fail closed.
+		DWORD privacy=0, privacyType=0, privacySize=sizeof(privacy);
+		auto status=RegQueryValueExW(hKey,L"KeyboardPrivacy",nullptr,&privacyType,(LPBYTE)&privacy,&privacySize);
+		if(status==ERROR_FILE_NOT_FOUND) privacy=0;
+		else if(status!=ERROR_SUCCESS||privacyType!=REG_DWORD||privacySize!=sizeof(privacy)||privacy>2) {
+			privacyNeedsConfirmation = true;
+			privacy = 2;
+		}
+		keyboardPrivacy=static_cast<KeyboardPrivacy>(privacy);
+		persistedPrivacy = privacyNeedsConfirmation ? -1 : int(privacy);
 		const DWORD mode = readDword(L"InteractionMode", 0);
 		interactionMode = mode <= 2 ? static_cast<int>(mode) : 0;
-		secretMoments = readDword(L"SecretMoments", 1) != 0;
-		dailyGreetingEnabled = readDword(L"DailyGreeting", 1) != 0;
-		hourlyAnnouncement = readDword(L"HourlyAnnouncement", 1) != 0;
-		hideHotkeyVirtualKey = readDword(L"HideHotkeyKey", VK_OEM_3);
-		hideHotkeyModifiers = readDword(L"HideHotkeyModifiers", MOD_CONTROL) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN);
-		showKeyBadges    = readDword(L"ShowKeyBadges", 1) != 0;
-		showMouseClickBubbles = readDword(L"ShowMouseClickBubbles", 0) != 0;
+		secretMoments = flag(L"SecretMoments", true);
+		dailyGreetingEnabled = flag(L"DailyGreeting", true);
+		hourlyAnnouncement = flag(L"HourlyAnnouncement", true);
+		hideHotkeyVirtualKey = readDword(L"HideHotkeyKey", 0);
+		hideHotkeyModifiers = readDword(L"HideHotkeyModifiers", 0);
+		showKeyBadges    = number(L"ShowKeyBadges",1,0)==1;
+		showMouseClickBubbles = flag(L"ShowMouseClickBubbles", false);
 		showKeyLegends = true;
-		footEasterEgg    = readDword(L"FootEasterEgg", 1) != 0;
-		tailEasterEgg    = readDword(L"TailEasterEgg", 1) != 0;
-		keyboardMarquee  = readDword(L"KeyboardMarquee", 1) != 0;
+		footEasterEgg    = flag(L"FootEasterEgg", true);
+		tailEasterEgg    = flag(L"TailEasterEgg", true);
+		keyboardMarquee  = flag(L"KeyboardMarquee", true);
 		const DWORD savedMarquee = readDword(L"MarqueeMode", static_cast<DWORD>(KeyboardMarqueeMode::All));
 		if (savedMarquee <= static_cast<DWORD>(KeyboardMarqueeMode::All)) {
 			marqueeMode = static_cast<KeyboardMarqueeMode>(savedMarquee);
 		}
-		levelKeyboard    = readDword(L"LevelKeyboard", 1) != 0;
+		levelKeyboard    = flag(L"LevelKeyboard", true);
 		KeyboardLayout::levelKeyboard() = levelKeyboard;
 		obsCaptureMode = 0;
 		obsHideDesktop = false;
-		autoHideFullscreen = readDword(L"AutoHideFullscreen", 0) != 0;
-		autoHeadphonesOnMusic = readDword(L"AutoHeadphonesOnMusic", 1) != 0;
-		autoTuckInMeeting = readDword(L"AutoTuckInMeeting", 0) != 0;
-		autoMuteInMeeting = readDword(L"AutoMuteInMeeting", 1) != 0;
-		hideWhenSharing = readDword(L"HideWhenSharing", 1) != 0;
-		manualPrivacy = readDword(L"ManualPrivacy", 0) != 0;
-		hideInScreenshots = readDword(L"HideInScreenshots", 1) != 0;
+		autoHeadphonesOnMusic = flag(L"AutoHeadphonesOnMusic", true);
+		autoTuckInMeeting = flag(L"AutoTuckInMeeting", false);
 		{
-			DWORD cfgVal = 0, cfgSz = sizeof(cfgVal);
-			screenshotHotkeyConfigured =
-				(RegQueryValueExW(hKey, L"ScreenshotHotkeyConfigured", nullptr, nullptr, (LPBYTE)&cfgVal, &cfgSz) == ERROR_SUCCESS && cfgVal != 0);
+			screenshotHotkeyConfigured=flag(L"ScreenshotHotkeyConfigured",false);
 			const UINT loadedSsKey = readDword(L"ScreenshotHotkeyKey", 0);
-			const UINT loadedSsMods = readDword(L"ScreenshotHotkeyModifiers", 0) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN);
+			UINT loadedSsMods = readDword(L"ScreenshotHotkeyModifiers", 0);
+			if(loadedSsMods&~windows_shortcut::kAllowedMods)loadedSsMods=0;
+			if(hideHotkeyModifiers&~windows_shortcut::kAllowedMods)hideHotkeyModifiers=0;
 			const auto resolved = windows_shortcut::resolveStartupShortcuts(
 				{ hideHotkeyVirtualKey, hideHotkeyModifiers },
 				{ loadedSsKey, loadedSsMods },
@@ -197,26 +288,25 @@ struct CatSettings {
 			screenshotHotkeyVirtualKey = resolved.screenshotChord.vk;
 			screenshotHotkeyModifiers = resolved.screenshotChord.mods;
 			screenshotConflictOnUpgrade = resolved.screenshotConflictOnUpgrade;
+			savedPeek=resolved.hideChord;
+			savedShot=resolved.screenshotChord;
+			savedShotConfigured=screenshotHotkeyConfigured;
 		}
-		alwaysHunt = readDword(L"AlwaysHunt", 0) != 0;
-		keySoundProfile = static_cast<int>(std::min(readDword(L"KeySoundProfile", 0), DWORD{4}));
-		keySoundVolume = static_cast<int>(std::min(readDword(L"KeySoundVolume", 60), DWORD{100}));
-		purrMode = static_cast<int>(std::min(readDword(L"PurrMode", 0), DWORD{2}));
-		purrVolume = static_cast<int>(std::min(readDword(L"PurrVolume", 55), DWORD{100}));
-		suppressAutoUpdatePrompt = readDword(L"SuppressAutoUpdatePrompt", 0) != 0;
+		alwaysHunt = flag(L"AlwaysHunt", false);
+		suppressAutoUpdatePrompt = flag(L"SuppressAutoUpdatePrompt", false);
 		tabletMode = 2;
-		flipHorizontal   = readDword(L"FlipHorizontal", 0) != 0;
+		flipHorizontal   = flag(L"FlipHorizontal", false);
 		{
 			int rotTenths = (int)readDword(L"RotationTenths", 0);
 			rotationDeg = std::clamp((float)rotTenths / 10.0f, -180.0f, 180.0f);
 		}
-		whiteOutline     = readDword(L"WhiteOutline", 1) != 0;
+		whiteOutline     = flag(L"WhiteOutline", true);
 		enableAnger = true;
 		enableDragAnimation = true;
-		isEnglish        = readDword(L"LanguageEnglish", 0) != 0;
-		petInteraction   = readDword(L"PetInteraction", 1) != 0;
-		fullClickThrough = readDword(L"FullClickThrough", 0) != 0;
-		alwaysOnTop      = readDword(L"AlwaysOnTop", 1) != 0;
+		isEnglish        = flag(L"LanguageEnglish", false);
+		petInteraction   = flag(L"PetInteraction", true);
+		fullClickThrough = flag(L"FullClickThrough", false);
+		alwaysOnTop      = flag(L"AlwaysOnTop", true);
 		runAsAdmin = false;
 		scale            = std::clamp((float)readDword(L"ScalePct", 70) / 100.0f, 0.45f, 2.50f);
 		const DWORD savedCoat = readDword(L"CoatTheme", 0);
@@ -226,56 +316,174 @@ struct CatSettings {
 			: static_cast<CatCoatTheme>(savedCoat);
 		keyboardTheme    = (KeyboardTheme)std::clamp((int)readDword(L"KeyboardTheme", 0), 0, 2);
 		eyeTheme         = (EyeColorTheme)std::clamp((int)readDword(L"EyeTheme", 0), 0, (int)EyeColorTheme::OliveGold);
-		overrideSkinIris = readDword(L"OverrideSkinIris", 0) != 0;
-		{
-			wchar_t buf[32] = {0};
-			DWORD type = 0, sz = sizeof(buf) - sizeof(wchar_t);
-			customSkin.clear();
-			if (RegQueryValueExW(hKey, L"CustomSkin", nullptr, &type, (LPBYTE)buf, &sz) == ERROR_SUCCESS && type == REG_SZ) {
-				for (int i = 0; buf[i] && i < 16; ++i) {
-					wchar_t c = buf[i];
-					if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'))) { customSkin.clear(); break; }
-					customSkin += (char)c;
-				}
-				if (customSkin.size() != 16) customSkin.clear();
-			}
-		}
+		overrideSkinIris = flag(L"OverrideSkinIris", false);
+		auto readText=[&](const wchar_t* name){
+			wchar_t value[1024]{};
+			DWORD bytes=sizeof(value),type=0;
+			if(RegQueryValueExW(hKey,name,nullptr,&type,(LPBYTE)value,&bytes)!=ERROR_SUCCESS||
+			   type!=REG_SZ||bytes%sizeof(wchar_t)||bytes<=sizeof(wchar_t))return std::string{};
+			const int len=int(bytes/sizeof(wchar_t))-1;
+			if(value[len]||std::find(value,value+len,L'\0')!=value+len)return std::string{};
+			const int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value,len,nullptr,0,nullptr,nullptr);
+			std::string result(size,'\0');
+			if(size)WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value,len,result.data(),size,nullptr,nullptr);
+			return result;
+		};
+		auto catId=[&](const wchar_t* name){
+			auto id=readText(name);
+			if(id.size()!=16||id.find_first_not_of("0123456789abcdef")!=std::string::npos)id.clear();
+			return id;
+		};
+		savedSkin=customSkin=catId(L"CustomSkin");
+		savedKeyboard=customKeyboard=catId(L"CustomKeyboard");
+		savedDir=customSkinsDir=readText(L"CustomSkinsDir");
 		if (legacyCoat && customSkin.empty() && !overrideSkinIris) {
 			eyeTheme = coatTheme == CatCoatTheme::Shorthair ? EyeColorTheme::ReferenceHazel : EyeColorTheme::NeonChartreuse;
 		}
-		{
-			wchar_t buf[32] = {0};
-			DWORD type = 0, sz = sizeof(buf) - sizeof(wchar_t);
-			customKeyboard.clear();
-			if (RegQueryValueExW(hKey, L"CustomKeyboard", nullptr, &type, (LPBYTE)buf, &sz) == ERROR_SUCCESS && type == REG_SZ) {
-				for (int i = 0; buf[i] && i < 16; ++i) {
-					wchar_t c = buf[i];
-					if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'))) { customKeyboard.clear(); break; }
-					customKeyboard += (char)c;
-				}
-				if (customKeyboard.size() != 16) customKeyboard.clear();
-			}
-		}
-		{
-			wchar_t pathBuf[1024] = {0};
-			DWORD type = 0, sz = sizeof(pathBuf) - sizeof(wchar_t);
-			customSkinsDir.clear();
-			if (RegQueryValueExW(hKey, L"CustomSkinsDir", nullptr, &type, (LPBYTE)pathBuf, &sz) == ERROR_SUCCESS && type == REG_SZ && pathBuf[0]) {
-				int len = WideCharToMultiByte(CP_UTF8, 0, pathBuf, -1, nullptr, 0, nullptr, nullptr);
-				if (len > 1) {
-					customSkinsDir.assign((size_t)(len - 1), '\0');
-					WideCharToMultiByte(CP_UTF8, 0, pathBuf, -1, &customSkinsDir[0], len, nullptr, nullptr);
-				}
-			}
-		}
-		DWORD hasPos     = readDword(L"HasPos", 0);
-		if (hasPos) {
-			posX = (int)readDword(L"PosX", 0);
-			posY = (int)readDword(L"PosY", 0);
-		}
+  auto coordinate=[&](const wchar_t* name,int& value){
+   DWORD raw=0,bytes=sizeof(raw),type=0;
+   if(RegQueryValueExW(hKey,name,nullptr,&type,(LPBYTE)&raw,&bytes)!=ERROR_SUCCESS||
+      bytes!=sizeof(raw)||type!=REG_DWORD)return false;
+   value=static_cast<int>(raw);
+   return value>-10000000&&value<10000000&&value!=-99999;
+  };
+  // A missing half must never be interpreted as an explicit zero.
+  if(readDword(L"HasPos",0)!=1||!coordinate(L"PosX",posX)||!coordinate(L"PosY",posY))
+   posX=posY=-99999;
+		auto dogId=[&](const wchar_t* name){
+			auto id=readText(name);
+			if(id.size()<2||id.size()>32||id.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz_-")!=std::string::npos)
+				id.clear();
+			return id;
+		};
+		savedDogSkin=dogSkinId=dogId(L"DogSkinId");
+		savedDogKeys=dogKeyboardId=dogId(L"DogKeyboardId");
+		breed = int(std::min<DWORD>(readDword(L"DogBreed", 0), 9));
+		dogKeyboard = int(std::min<DWORD>(readDword(L"DogKeyboard", 0), 6));
+		dogBadges = int(std::min<DWORD>(number(L"DogBadges", 0, 2), 2));
+		catBadges = int(std::min<DWORD>(number(L"CatBadges", showKeyBadges?0:2, 2), 2));
+		// The old single switch is now represented by the per-form choice.
+		showKeyBadges=true;
+		dogSleepDelay = int(readDword(L"DogSleepDelay",45));
+		if(dogSleepDelay!=30&&dogSleepDelay!=120)dogSleepDelay=45;
+		DWORD titles=0,titlesType=0,titlesSize=sizeof(titles);
+		audioTitles=RegQueryValueExW(hKey,L"AudioNoteTitles",nullptr,&titlesType,(LPBYTE)&titles,&titlesSize)==ERROR_SUCCESS&&
+			titlesType==REG_DWORD&&titlesSize==sizeof(titles)&&titles==1;
+		persistedAudioTitles=audioTitles;
+		wheelZoom = flag(L"CatWheelZoom", true);
+		sleepDelay = int(readDword(L"SleepDelay", 45));
+		if (sleepDelay != 30 && sleepDelay != 120) sleepDelay = 45;
+		// An incomplete roaming profile is not an explicit choice of direction or size.
+		bool hasMirror=false,hasScale=false,hasAngle=false;
+		const auto mirror=number(L"DogMirror",1,1,&hasMirror);
+		dogPose.mirror=mirror!=0;
+		dogAutoDirection=dogPose.mirror&&flag(L"DogAutoDirection",!hasMirror||mirror>1);
+		dogPose.level=false;
+		const DWORD size=DWORD(scale*100+.5f);
+		dogPose.size=std::clamp(number(L"DogScalePct",size,size,&hasScale)/100.f,.45f,2.5f);
+		dogPose.angle=std::clamp(int(number(L"DogAngle",0,0,&hasAngle))/10.f,-180.f,180.f);
+		// 11700–11702 saved independent poses without a separate switch.
+		separateDogSize=flag(L"SeparateDogSize",hasScale||hasAngle);
+		dog = false;
+		retryDogOnStartup = false;
+		setForm(readDword(L"PetForm", 0) == 1);
 		RegCloseKey(hKey);
 	}
 
+	// A privacy selection must stand on its own. A denied write to an
+	// unrelated field says nothing about the state of this control.
+	static bool verifiedPreference(const wchar_t* field,DWORD value) {
+		constexpr wchar_t path[]=L"Software\\Cat.V1_CXMT";
+		if(RegSetKeyValueW(HKEY_CURRENT_USER,path,field,REG_DWORD,&value,sizeof(value))!=ERROR_SUCCESS)return false;
+		DWORD stored=0,sz=sizeof(stored);
+		if(RegGetValueW(HKEY_CURRENT_USER,path,field,RRF_RT_REG_DWORD,nullptr,&stored,&sz)!=ERROR_SUCCESS||
+		   sz!=sizeof(stored)||stored!=value)return false;
+		return true;
+	}
+	bool savePrivacy(KeyboardPrivacy mode) const {
+		const DWORD value=static_cast<DWORD>(mode);
+		if(value>2||!verifiedPreference(L"KeyboardPrivacy",value))return false;
+		persistedPrivacy=int(value);
+		return true;
+	}
+	bool saveAudioTitles(bool show) const {
+		if(!verifiedPreference(L"AudioNoteTitles",show))return false;
+		persistedAudioTitles=show;
+		return true;
+	}
+
+	bool saveShield(Shield key)const{
+		const auto& option=shields[key];
+		const bool value=this->*(option.field);
+		const unsigned bit=1u<<key;
+		if(!verifiedPreference(option.name,value)){failedShields|=bit;return false;}
+		persistedShields[key]=value;
+		uncertainShields&=~bit;failedShields&=~bit;
+		return true;
+	}
+	// Preserve the individual DWORD names read by earlier releases. A failed
+	// modifier or enable flag must not leave half a new shortcut in the profile.
+	struct ShortcutWord { const wchar_t* name; DWORD value; };
+	static bool storeShortcut(std::initializer_list<ShortcutWord> group) {
+		HKEY key{};
+		if(group.size()==0||group.size()>3||
+		   RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\Cat.V1_CXMT",0,nullptr,0,
+		                   KEY_QUERY_VALUE|KEY_SET_VALUE,nullptr,&key,nullptr)!=ERROR_SUCCESS)return false;
+		struct Before {
+			DWORD type=0;
+			std::vector<BYTE> bytes;
+			bool exists=false;
+		} old[3];
+		size_t index=0,written=0;
+		bool ok=true;
+		for(const auto& field:group){
+			auto& prior=old[index++];
+			DWORD length=0;
+			auto status=RegQueryValueExW(key,field.name,nullptr,&prior.type,nullptr,&length);
+			if(status==ERROR_FILE_NOT_FOUND)continue;
+			if(status!=ERROR_SUCCESS||length>65536){ok=false;break;}
+			prior.exists=true;
+			prior.bytes.resize(length);
+			if(RegQueryValueExW(key,field.name,nullptr,&prior.type,prior.bytes.data(),&length)!=ERROR_SUCCESS||
+			   prior.bytes.size()!=length){ok=false;break;}
+		}
+		auto matches=[&](const ShortcutWord& field){
+			DWORD value=0,type=0,size=sizeof(value);
+			return RegQueryValueExW(key,field.name,nullptr,&type,(BYTE*)&value,&size)==ERROR_SUCCESS&&
+			       type==REG_DWORD&&size==sizeof(value)&&value==field.value;
+		};
+		if(ok)for(const auto& field:group){
+			if(RegSetValueExW(key,field.name,0,REG_DWORD,(const BYTE*)&field.value,sizeof(DWORD))!=ERROR_SUCCESS){
+				ok=false;break;
+			}
+			++written;
+		}
+		if(ok)for(const auto& field:group)if(!matches(field)){ok=false;break;}
+		if(!ok)while(written){
+			const auto& prior=old[--written];
+			const auto& field=group.begin()[written];
+			// Never undo a different value another session wrote in between.
+			if(!matches(field))continue;
+			if(prior.exists)RegSetValueExW(key,field.name,0,prior.type,prior.bytes.data(),DWORD(prior.bytes.size()));
+			else RegDeleteValueW(key,field.name);
+		}
+		RegCloseKey(key);
+		return ok;
+	}
+	bool saveSideRestKey()const {
+		if(!storeShortcut({{L"HideHotkeyKey",hideHotkeyVirtualKey},
+		                   {L"HideHotkeyModifiers",hideHotkeyModifiers}}))return false;
+		savedPeek={hideHotkeyVirtualKey,hideHotkeyModifiers};
+		return true;
+	}
+	bool saveCaptureKey()const {
+		if(!storeShortcut({{L"ScreenshotHotkeyKey",screenshotHotkeyVirtualKey},
+		                   {L"ScreenshotHotkeyModifiers",screenshotHotkeyModifiers},
+		                   {L"ScreenshotHotkeyConfigured",screenshotHotkeyConfigured?1u:0u}}))return false;
+		savedShot={screenshotHotkeyVirtualKey,screenshotHotkeyModifiers};
+		savedShotConfigured=screenshotHotkeyConfigured;
+		return true;
+	}
 	bool saveToRegistry() const {
 		HKEY hKey = nullptr;
 		if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Cat.V1_CXMT", 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) return false;
@@ -283,13 +491,17 @@ struct CatSettings {
 		auto writeDword = [&](const wchar_t* name, DWORD val) {
 			if (RegSetValueExW(hKey, name, 0, REG_DWORD, (const BYTE*)&val, sizeof(val)) != ERROR_SUCCESS) ok = false;
 		};
-		writeDword(L"KeyboardPrivacy", static_cast<DWORD>(keyboardPrivacy));
+		// Unrelated edits must not silently acknowledge unreadable privacy settings.
+		for(unsigned i=0;i<ShieldCount;++i){
+			if((failedShields|uncertainShields)&(1u<<i))continue;
+			if(persistedShields[i]!=this->*(shields[i].field)&&!saveShield(Shield(i)))ok=false;
+		}
+		if (!privacyNeedsConfirmation && int(keyboardPrivacy)!=persistedPrivacy && !savePrivacy(keyboardPrivacy)) ok=false;
 		writeDword(L"InteractionMode", static_cast<DWORD>(interactionMode));
 		writeDword(L"SecretMoments", secretMoments ? 1 : 0);
 		writeDword(L"DailyGreeting", dailyGreetingEnabled ? 1 : 0);
 		writeDword(L"HourlyAnnouncement", hourlyAnnouncement ? 1 : 0);
-		writeDword(L"HideHotkeyKey", hideHotkeyVirtualKey);
-		writeDword(L"HideHotkeyModifiers", hideHotkeyModifiers);
+		if((savedPeek.vk!=hideHotkeyVirtualKey||savedPeek.mods!=hideHotkeyModifiers)&&!saveSideRestKey())ok=false;
 		writeDword(L"ShowKeyBadges", showKeyBadges ? 1 : 0);
 		writeDword(L"ShowMouseClickBubbles", showMouseClickBubbles ? 1 : 0);
 		writeDword(L"ShowKeyLegends", showKeyLegends ? 1 : 0);
@@ -297,28 +509,47 @@ struct CatSettings {
 		writeDword(L"TailEasterEgg", tailEasterEgg ? 1 : 0);
 		writeDword(L"KeyboardMarquee", keyboardMarquee ? 1 : 0);
 		writeDword(L"MarqueeMode", static_cast<DWORD>(marqueeMode));
-		writeDword(L"LevelKeyboard", levelKeyboard ? 1 : 0);
+		const auto cat = formGeometry(false), pup = formGeometry(true);
+		writeDword(L"PetForm", dog || retryDogOnStartup);
+		writeDword(L"DogBreed", breed);
+		writeDword(L"DogKeyboard", dogKeyboard);
+		writeDword(L"DogBadges", dogBadges);
+		writeDword(L"DogMirror", pup.mirror);
+		writeDword(L"DogAutoDirection", dogAutoDirection);
+		writeDword(L"CatBadges",catBadges);
+		writeDword(L"DogSleepDelay",dogSleepDelay);
+		writeDword(L"SeparateDogSize", separateDogSize);
+		writeDword(L"DogScalePct", DWORD(pup.size * 100.f + .5f));
+		writeDword(L"DogAngle", DWORD(int(std::lround(pup.angle * 10.f))));
+		if(!audioTitlesSaveFailed && persistedAudioTitles!=audioTitles && !saveAudioTitles(audioTitles))ok=false;
+		writeDword(L"SleepDelay", sleepDelay);
+		writeDword(L"CatWheelZoom", wheelZoom);
+		auto writeText=[&](const wchar_t* name,const std::string& value,std::string& saved){
+			if(value==saved)return;
+			const int len=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,value.c_str(),-1,nullptr,0);
+			if(len<=0||len>1024||value.find('\0')!=std::string::npos){ok=false;return;}
+			std::wstring text(len,L'\0');
+			if(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,value.c_str(),-1,text.data(),len)!=len||
+			   RegSetValueExW(hKey,name,0,REG_SZ,(const BYTE*)text.data(),DWORD(len*sizeof(wchar_t)))!=ERROR_SUCCESS)ok=false;
+			else saved=value;
+		};
+		writeText(L"DogSkinId",dogSkinId,savedDogSkin);
+		writeText(L"DogKeyboardId",dogKeyboardId,savedDogKeys);
+		writeText(L"CustomSkin",customSkin,savedSkin);
+		writeText(L"CustomKeyboard",customKeyboard,savedKeyboard);
+		writeText(L"CustomSkinsDir",customSkinsDir,savedDir);
+		writeDword(L"LevelKeyboard", cat.level ? 1 : 0);
 		writeDword(L"OBSCaptureMode", (DWORD)obsCaptureMode);
 		writeDword(L"OBSHideDesktop", obsHideDesktop ? 1 : 0);
-		writeDword(L"AutoHideFullscreen", autoHideFullscreen ? 1 : 0);
 		writeDword(L"AutoHeadphonesOnMusic", autoHeadphonesOnMusic ? 1 : 0);
 		writeDword(L"AutoTuckInMeeting", autoTuckInMeeting ? 1 : 0);
-		writeDword(L"AutoMuteInMeeting", autoMuteInMeeting ? 1 : 0);
-		writeDword(L"HideWhenSharing", hideWhenSharing ? 1 : 0);
-		writeDword(L"ManualPrivacy", manualPrivacy ? 1 : 0);
-		writeDword(L"HideInScreenshots", hideInScreenshots ? 1 : 0);
-		writeDword(L"ScreenshotHotkeyKey", screenshotHotkeyVirtualKey);
-		writeDword(L"ScreenshotHotkeyModifiers", screenshotHotkeyModifiers);
-		writeDword(L"ScreenshotHotkeyConfigured", screenshotHotkeyConfigured ? 1 : 0);
+		if((savedShot.vk!=screenshotHotkeyVirtualKey||savedShot.mods!=screenshotHotkeyModifiers||
+		    savedShotConfigured!=screenshotHotkeyConfigured)&&!saveCaptureKey())ok=false;
 		writeDword(L"AlwaysHunt", alwaysHunt ? 1 : 0);
-		writeDword(L"KeySoundProfile", keySoundProfile);
-		writeDword(L"KeySoundVolume", keySoundVolume);
-		writeDword(L"PurrMode", purrMode);
-		writeDword(L"PurrVolume", purrVolume);
 		writeDword(L"SuppressAutoUpdatePrompt", suppressAutoUpdatePrompt ? 1 : 0);
 		writeDword(L"TabletMode", (DWORD)tabletMode);
-		writeDword(L"FlipHorizontal", flipHorizontal ? 1 : 0);
-		writeDword(L"RotationTenths", (DWORD)(int)std::lround(std::clamp(rotationDeg, -180.0f, 180.0f) * 10.0f));
+		writeDword(L"FlipHorizontal", cat.mirror ? 1 : 0);
+		writeDword(L"RotationTenths", (DWORD)(int)std::lround(std::clamp(cat.angle, -180.0f, 180.0f) * 10.0f));
 		writeDword(L"WhiteOutline", whiteOutline ? 1 : 0);
 		writeDword(L"EnableAnger", enableAnger ? 1 : 0);
 		writeDword(L"EnableDragAnimation", enableDragAnimation ? 1 : 0);
@@ -327,30 +558,11 @@ struct CatSettings {
 		writeDword(L"FullClickThrough", fullClickThrough ? 1 : 0);
 		writeDword(L"AlwaysOnTop", alwaysOnTop ? 1 : 0);
 		writeDword(L"RunAsAdmin", runAsAdmin ? 1 : 0);
-		writeDword(L"ScalePct", (DWORD)(scale * 100.0f + 0.5f));
+		writeDword(L"ScalePct", (DWORD)(cat.size * 100.0f + 0.5f));
 		writeDword(L"CoatTheme", (DWORD)coatTheme);
 		writeDword(L"KeyboardTheme", (DWORD)keyboardTheme);
 		writeDword(L"EyeTheme", (DWORD)eyeTheme);
 		writeDword(L"OverrideSkinIris", overrideSkinIris ? 1 : 0);
-		{
-			std::wstring id(customSkin.begin(), customSkin.end());
-			RegSetValueExW(hKey, L"CustomSkin", 0, REG_SZ, (const BYTE*)id.c_str(), (DWORD)((id.size() + 1) * sizeof(wchar_t)));
-		}
-		{
-			std::wstring id(customKeyboard.begin(), customKeyboard.end());
-			RegSetValueExW(hKey, L"CustomKeyboard", 0, REG_SZ, (const BYTE*)id.c_str(), (DWORD)((id.size() + 1) * sizeof(wchar_t)));
-		}
-		{
-			std::wstring dirW;
-			if (!customSkinsDir.empty()) {
-				int len = MultiByteToWideChar(CP_UTF8, 0, customSkinsDir.data(), (int)customSkinsDir.size(), nullptr, 0);
-				if (len > 0) {
-					dirW.assign((size_t)len, L'\0');
-					MultiByteToWideChar(CP_UTF8, 0, customSkinsDir.data(), (int)customSkinsDir.size(), &dirW[0], len);
-				}
-			}
-			RegSetValueExW(hKey, L"CustomSkinsDir", 0, REG_SZ, (const BYTE*)dirW.c_str(), (DWORD)((dirW.size() + 1) * sizeof(wchar_t)));
-		}
 		if (posX != -99999 && posY != -99999) {
 			writeDword(L"HasPos", 1);
 			writeDword(L"PosX", (DWORD)posX);
@@ -376,22 +588,16 @@ struct CatSettings {
 		petCount = 0;
 		HKEY hKey = nullptr;
 		if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Cat.V1_CXMT", 0, KEY_READ, &hKey) != ERROR_SUCCESS) return;
-		DWORD val = 0, sz = sizeof(val);
-		if (RegQueryValueExW(hKey, L"PetCount", nullptr, nullptr, (LPBYTE)&val, &sz) == ERROR_SUCCESS) {
-			petCount = (int)val;
-		}
-		wchar_t dayBuf[32] = {0};
-		DWORD type = 0, dsz = sizeof(dayBuf) - sizeof(wchar_t);
-		std::string savedDay;
-		if (RegQueryValueExW(hKey, L"StatsDay", nullptr, &type, (LPBYTE)dayBuf, &dsz) == ERROR_SUCCESS && type == REG_SZ) {
-			for (int i = 0; dayBuf[i] && i < 16; ++i) savedDay += (char)dayBuf[i];
-		}
-		if (savedDay == day) {
-			sz = sizeof(val);
-			if (RegQueryValueExW(hKey, L"TodayKeys", nullptr, nullptr, (LPBYTE)&val, &sz) == ERROR_SUCCESS) {
-				todayKeys = (int)val;
-			}
-		}
+		auto count=[&](const wchar_t* key){
+			DWORD value=0,size=sizeof(value);
+			return RegGetValueW(hKey,nullptr,key,RRF_RT_REG_DWORD,nullptr,&value,&size)==ERROR_SUCCESS&&
+				size==sizeof(value)&&value<=DWORD(std::numeric_limits<int>::max())?int(value):0;
+		};
+		petCount=count(L"PetCount");
+		wchar_t dayBuf[32]{};
+		DWORD size=sizeof(dayBuf);
+		if(RegGetValueW(hKey,nullptr,L"StatsDay",RRF_RT_REG_SZ,nullptr,dayBuf,&size)==ERROR_SUCCESS&&
+				std::wstring(day.begin(),day.end())==dayBuf)todayKeys=count(L"TodayKeys");
 		RegCloseKey(hKey);
 	}
 
@@ -444,6 +650,41 @@ struct FloatingKeycap {
 	float lifetime = 1.25f;
 	float rotation = 0.0f;
 	bool isMouseBadge = false;
+	PhysicalKey key=PhysicalKey::None;
+	Pt spread{};
+	float firstStep=0;
+	// Sample the mouse once. A badge must not chase the pointer.
+	Pt mouseAtPress{};
+	float flight()const{return std::max(0.f,age-firstStep);}
+	float launch()const{float t=std::clamp(flight()/.09f,0.f,1.f);return isMouseBadge?1:t*(2-t);}
+	float popScale()const{
+		if(age<.09f)return .72f+.38f*std::sin(age/.09f*3.14159265f*.65f);
+		return age<.18f?1.1f-.1f*((age-.09f)/.09f):1;
+	}
+	float opacity()const{return std::clamp((1-age/lifetime)/.38f,0.f,1.f);}
+	Pt center(Pt origin)const{
+		float t=launch();return {origin.x+t*spread.x,origin.y+t*spread.y};
+	}
+};
+
+// Integrate the decay between host edges. Reading lights every frame would
+// count a held key again and would lose rapid taps between draws.
+struct DogTyping {
+	double last=-1;
+	float energy=0,integrated=0;
+	void advance(double now,bool strike=false){
+		if(!std::isfinite(now))return;
+		if(last>=0&&now>=last&&energy>0){
+			float next=float(energy*std::exp(-1.35*(now-last)));
+			integrated+=(energy-next)/1.35f;energy=next<.00001f?0:next;
+		}
+		if(strike)energy=std::min(1.f,energy+.23f);
+		last=std::max(last,now);
+	}
+	float takeAverage(float dt){
+		float result=dt>0?std::min(1.f,integrated/dt):energy;
+		integrated=0;return result;
+	}
 };
 
 struct PurrSparkle {
@@ -555,10 +796,35 @@ public:
 	PhysicalKey kbSparkKey = PhysicalKey::None;
 
 	std::unordered_map<PhysicalKey, float> keyGlow;
+	std::vector<PhysicalKey> dogPressed;
 	std::vector<FloatingKeycap> floatingKeycaps;
 	std::vector<PurrSparkle> sparkles;
 
 	float time = 0.0f;
+	DogTyping dogTyping;
+	float dogPulse=0, dogTailStart=-10;
+	bool dogPoseActive=false;
+	void setSleep(float value,bool dog){
+		if(dog && sleepiness>=.5f && value<.5f){
+			isBlinking_=false;blinkProgress_=blinkTimer_=0;
+			nextBlinkTime_=time+randRange(2.6f,5.6f);
+		}
+		if(value<sleepiness&&sleepiness>.8f){
+			sparkles.erase(std::remove_if(sparkles.begin(),sparkles.end(),
+				[](const PurrSparkle& e){return e.isSleepZ;}),sparkles.end());
+			sleepZCooldown_=0;
+		}
+		sleepiness=value;
+	}
+	double idleBaseline=-1;
+	void dogTap(const CatSettings& settings){
+		if(!settings.dog||!settings.petInteraction)return;
+		setSleep(0,true);idleBaseline=-1;
+		headOffsetY.velocity=std::min(headOffsetY.velocity,-145.f);
+	}
+	static PhysicalKey catCell(PhysicalKey k){
+		return KeyboardLayout::findKeycap(k)?k:PhysicalKey::Unmarked;
+	}
 	float tailPhase = 0.0f;
 
 	double headTravel = 0;
@@ -621,8 +887,9 @@ public:
 		neckPendulumVel = std::clamp(curVel, -8.5f, 8.5f);
 	}
 
-	float effectiveEyeClosure() const {
-		float petClose = isMeetingOvertime ? 0.0f : std::max(petHeadIntensity, petBodyIntensity * 0.62f);
+	float effectiveEyeClosure(bool dog=false) const {
+		float petClose = isMeetingOvertime ? 0.0f : dog ? std::max(petHeadIntensity*.72f,petBodyIntensity*.29f)
+			: std::max(petHeadIntensity, petBodyIntensity * 0.62f);
 		float sleepClose = std::max(sleepiness * 0.92f, yawnAmount * 0.96f);
 		const float natural = std::min(1.0f, std::max(blinkProgress_, std::max(petClose, sleepClose)));
 		return secret.id < 0 ? natural : std::max(natural, secret.closure * secret.gain);
@@ -636,6 +903,13 @@ public:
 	bool isHappyClosedEyes() const { return !isMeetingOvertime && petHeadIntensity > 0.45f; }
 	bool isBlissfulSquint() const { return !isMeetingOvertime && petBodyIntensity > 0.35f && !isHappyClosedEyes(); }
 
+	// The mouse has its own switch, even with compact or hidden key labels.
+	void limitKeyBadges(int limit) {
+		int seen=0;
+		for(size_t i=floatingKeycaps.size();i>0;--i)
+			if(!floatingKeycaps[i-1].isMouseBadge&&++seen>limit)
+				floatingKeycaps.erase(floatingKeycaps.begin()+i-1);
+	}
 	void clearMouseBubbles() {
 		floatingKeycaps.erase(
 			std::remove_if(floatingKeycaps.begin(), floatingKeycaps.end(),
@@ -644,6 +918,7 @@ public:
 	}
 
 	void clearKeyPresentation() {
+		dogPressed.clear();dogTyping={};dogPulse=0;
 		keyGlow.clear();
 		floatingKeycaps.clear();
 		maskedKeys_.clear();
@@ -653,6 +928,26 @@ public:
 		kbSparkKey = PhysicalKey::None;
 		kbSparkTimer = 0.0f;
 		douniSlapTimer = 0.0f;
+		leftPaw=Spring2D{LeftPawRest};rightPaw=Spring2D{RightPawRest};
+		hindFoot=Spring2D{HindFootRest};hindFootActive=Spring1D{};
+		tailTip=Spring2D{{275,196}};tailTyping=Spring1D{};
+		leftPawTyping=rightPawTyping=leftPawOnMouse=false;
+		eyeGaze=Spring2D{};bodyShiftX=bodyTilt=headYaw=headPitch=headTilt=Spring1D{};
+		douniLeftRaise=douniRightRaise=kbImpactTilt=kbImpactY=Spring1D{};
+		douniLeftKeyTarget=Spring2D{{318,422}};douniRightKeyTarget=Spring2D{{512,462}};
+		mousePressLeft=mousePressRight=mousePressMiddle=Spring1D{};
+	}
+
+	void clearSpeciesTransitionState(bool dog){
+		clearScrollReading();clearKeyPresentation();
+		dogPoseActive=dog;dogTailStart=-10;
+		isCurrentlyPetting_=false;petStrokeAccum_=headStrokeAccum_=petSparkleCooldown_=0;
+		petHeadIntensity=petBodyIntensity=0;
+		sparkles.clear();earFold=huntIntensity=dizzyIntensity=scruffDizzyIntensity=Spring1D{};
+		fastMouseDuration_=dizzyTimer_=scruffDizzyTimer_=scruffShakeDuration=0;
+		isScruffDragging_=false;scruffDrag=scruffSwing=scruffSwingY=scruffTailSwing=Spring1D{};
+		scruffDropTimer=scruffHoldTime=scruffDragAccumX_=scruffDragAccumY_=scruffDragDx_=scruffDragDy_=0;
+		idleBaseline=-1;setSleep(0,dog);
 	}
 
 	void clearScrollReading() {
@@ -686,7 +981,7 @@ public:
 		}
 		if (std::fabs(scrollDeltaAccum_) < 0.16f) return;
 
-		sleepiness = 0.0f;
+		setSleep(0,dogPoseActive);
 		lastScrollTime_ = now;
 		const bool continuingSameDir = (!reversed && scrollReadHold_ > 0.25f);
 		scrollDirection_ = readingDir;
@@ -696,6 +991,7 @@ public:
 			0.35f, 1.0f);
 
 		const bool allowPawFlick = (scrollPawCooldown_ <= 0.0f) || (reversed && scrollPawCooldown_ <= 0.20f);
+		if(reversed && dogPoseActive)scrollPawFlick_=readingDir*4;
 		if (allowPawFlick) {
 			const float kickScale = continuingSameDir ? 0.72f : 1.0f;
 			leftPaw.y.velocity += readingDir * 78.0f * kickScale;
@@ -730,6 +1026,7 @@ public:
 	void triggerKeyDown(PhysicalKey key, const CatSettings& settings, bool douniTyping = false,
 						const std::unordered_set<PhysicalKey>* activeKeys = nullptr) {
 		double now = nowSeconds();
+		setSleep(0,settings.dog);
 		updatePrivacy(settings.keyboardPrivacy);
 		if (!settings.showMouseClickBubbles || privacy_ != KeyboardPrivacy::Off) {
 			clearMouseBubbles();
@@ -737,19 +1034,23 @@ public:
 		if (privacy_ == KeyboardPrivacy::High) {
 			auto held = activeKeys ? *activeKeys : std::unordered_set<PhysicalKey>{};
 			held.insert(key);
-			updateMaskedKeys(held);
+			updateMaskedKeys(held,settings.dog);
 			const auto it = maskedKeys_.find(key);
 			if (it == maskedKeys_.end()) return;
 			key = it->second;
 		}
-		PhysicalKey vk = visualKeyOf(key);
-		keyGlow[vk] = 1.0f;
+		PhysicalKey vk = settings.dog ? visualKeyOf(key) : catCell(key);
+		if(settings.dog)dogTyping.advance(now,true);
+		if(settings.dog||vk!=PhysicalKey::Unmarked||!douniTyping)
+			keyGlow[settings.dog?key:vk]=1.f;
 
 		Pt pt = KeyboardLayout::canvasPointForKey(vk);
 		hasLastTypedPoint_ = true;
 		lastTypedPoint_ = pt;
 
-		if (prefersViewerLeftPaw(key)) {
+		const bool reserveMouse = !settings.dog && !douniTyping &&
+			(mousePressLeft.target>0||mousePressRight.target>0||mousePressMiddle.target>0);
+		if (prefersViewerLeftPaw(vk)&&!reserveMouse) {
 			recentLeftKey_ = vk;
 			recentLeftTime_ = now;
 			leftPaw.y.velocity -= 180.0f;
@@ -818,15 +1119,15 @@ public:
 			headTilt.velocity += (prefersViewerLeftPaw(key) ? -1.4f : 1.4f);
 			pupilScale.target = 1.16f;
 		}
-		sleepiness = 0.0f;
 
-		if (settings.showKeyBadges && privacy_ == KeyboardPrivacy::Off) {
-			spawnFloatingKeycap(keyBadgeLabel(key), pt, now);
+		if (settings.showKeyBadges && settings.badgeMode()!=2 && privacy_ == KeyboardPrivacy::Off) {
+			spawnFloatingKeycap(keyBadgeLabel(key), pt, now, false, key);
+			if(settings.badgeMode()==1)limitKeyBadges(3);
 		}
 	}
 
 	void triggerMouseClick(int button, bool isDown, const CatSettings& settings, bool douniSkin = false) {
-		sleepiness = 0.0f;
+		setSleep(0,settings.dog);
 		if (isDown) {
 			updatePrivacy(settings.keyboardPrivacy);
 			if (douniSkin) {
@@ -847,11 +1148,11 @@ public:
 			} else {
 				mousePressMiddle.value = std::max(mousePressMiddle.value, 0.35f);
 				mousePressMiddle.target = 1.0f;
-				leftPaw.y.velocity += 115.0f;
+				leftPaw.y.velocity += 120.0f;
 			}
 			pupilScale.target = 1.12f;
 			earTwitch.velocity -= 2.2f;
-			if (settings.showMouseClickBubbles && privacy_ == KeyboardPrivacy::Off) {
+			if (button<=2 && settings.showMouseClickBubbles && privacy_ == KeyboardPrivacy::Off) {
 				const wchar_t* label = settings.isEnglish
 					? (button == 0 ? L"LMB" : (button == 1 ? L"RMB" : L"MMB"))
 					: (button == 0 ? L"左键" : (button == 1 ? L"右键" : L"中键"));
@@ -881,7 +1182,7 @@ public:
 			}
 			scruffDragAccumX_ += dragDx;
 			scruffDragAccumY_ += dragDy;
-			sleepiness = 0.0f;
+			setSleep(0,dogPoseActive);
 			dizzyTimer_ = 0.0f;
 			fastMouseDuration_ = 0.0f;
 			clearScrollReading();
@@ -956,7 +1257,7 @@ public:
 	// A mixed body/head gesture needs real head travel of its own. Return
 	// true once per session, even if the same stroke continues for minutes.
 	bool registerPetStroke(Pt canvasPoint, float delta, bool isHead, const CatSettings& settings,
-												 bool eligibleCat) {
+												 bool eligibleCat, float dogHeadX=206) {
 		if (!settings.petInteraction) return false;
 		bool firstHeadStroke = false;
 		if (eligibleCat && isHead && headStrokeAccum_ <= 45.0f) {
@@ -965,35 +1266,52 @@ public:
 		}
 		double now = nowSeconds();
 		lastPetTime_ = now;
-		sleepiness = 0.0f;
+		setSleep(0,settings.dog);
 
-		float energy = std::min(delta / 26.0f, 0.35f);
+		float energy = settings.dog ? std::max(delta,0.f)/20 : std::min(delta / 26.0f, 0.35f);
 		if (isHead) {
 			if (settings.interactionMode) headTravel += delta;
-			petHeadIntensity = std::min(1.0f, petHeadIntensity + energy + 0.08f);
-			petBodyIntensity = std::max(petBodyIntensity, petHeadIntensity * 0.6f);
+			petHeadIntensity = std::min(1.0f, petHeadIntensity + energy + (settings.dog?0.f:.08f));
+			petBodyIntensity = settings.dog ? std::max(0.f,petBodyIntensity-energy) : std::max(petBodyIntensity, petHeadIntensity * 0.6f);
 		} else {
-			petBodyIntensity = std::min(1.0f, petBodyIntensity + energy + 0.07f);
+			petBodyIntensity = std::min(1.0f, petBodyIntensity + energy + (settings.dog?0.f:.07f));
+			if(settings.dog)petHeadIntensity=std::max(0.f,petHeadIntensity-energy);
 		}
 
 		petStrokeAccum_ += delta;
 		if (!isCurrentlyPetting_ && petStrokeAccum_ > 45.0f) {
 			isCurrentlyPetting_ = true;
-			totalPetSessions++;
+			if(totalPetSessions<std::numeric_limits<int>::max())++totalPetSessions;
 		}
 
-		float dx = (canvasPoint.x - SeatAnchor.x) / 60.0f;
+		float dx = (canvasPoint.x - (settings.dog?dogHeadX:SeatAnchor.x)) / 60.0f;
 		headTilt.target = std::clamp(dx * 0.16f, -0.18f, 0.18f);
-		headOffsetY.velocity += 18.0f;
+		if(!settings.dog)headOffsetY.velocity += 18.0f;
 		return firstHeadStroke;
 	}
 
 	void step(float rawDt, const RECT& windowRect, InputEngine& engine, const CatSettings& settings,
 			 bool douniTyping = false, bool douniSkin = false, bool isClassicBuiltIn = false,
 			 bool beagleSkin = false, bool peeking = false, const Pt* peekPointer = nullptr, bool presentingNote = false) {
-		float dt = std::min(rawDt, 1.0f / 25.0f);
+		float total=std::clamp(rawDt,0.f,.15f);
+		dogPoseActive=settings.dog;
+		if(engine.presentationSuppressed()&&!presentationMuted_){
+			clearKeyPresentation();clearScrollReading();
+		}
+		presentationMuted_=engine.presentationSuppressed();
+		engine.pollMouse(total);
+		if(settings.dog&&!peeking){
+			dogTyping.advance(nowSeconds());dogPulse=dogTyping.takeAverage(total);
+		}
+		for(auto& b:floatingKeycaps)if(!b.isMouseBadge&&b.age==0)b.firstStep=total;
+		int steps=total>1.f/28?std::min(4,int(std::ceil(total*30))):1;
+		for(int i=0;i<steps;++i)stepSingle(total/steps,windowRect,engine,settings,douniTyping,douniSkin,
+			isClassicBuiltIn,beagleSkin,peeking,peekPointer,presentingNote);
+	}
+	void stepSingle(float dt,const RECT& windowRect,InputEngine& engine,const CatSettings& settings,
+			bool douniTyping,bool douniSkin,bool isClassicBuiltIn,bool beagleSkin,
+			bool peeking,const Pt* peekPointer,bool presentingNote){
 		time += dt;
-		engine.pollMouse(dt);
 
 		double now = nowSeconds();
 		updatePrivacy(settings.keyboardPrivacy);
@@ -1002,9 +1320,13 @@ public:
 		}
 		std::unordered_set<PhysicalKey> displayKeys;
 		std::vector<PhysicalKey> displayOrder;
+		const bool isolated=engine.isolated();
+		std::unordered_set<PhysicalKey> allowed;
+		if(isolated)for(auto k:engine.activeKeys)if(engine.canPresent(k))allowed.insert(k);
+		const auto& visible=isolated?allowed:engine.activeKeys;
 		const bool masked = !peeking && privacy_ == KeyboardPrivacy::High;
 		if (masked) {
-			updateMaskedKeys(engine.activeKeys);
+			updateMaskedKeys(visible,settings.dog);
 			for (auto key : engine.pressedOrder) {
 				const auto it = maskedKeys_.find(key);
 				if (it != maskedKeys_.end()) {
@@ -1013,8 +1335,16 @@ public:
 				}
 			}
 		}
-		const auto& activeKeys = masked || peeking ? displayKeys : engine.activeKeys;
-		const auto& orderedKeys = masked || peeking ? displayOrder : engine.pressedOrder;
+		if(!masked&&!peeking&&isolated)for(auto k:engine.pressedOrder){
+			if(visible.count(k))displayOrder.push_back(k);
+		}
+		const auto& activeKeys = masked || peeking ? displayKeys : visible;
+		const auto& physicalOrder = masked || peeking || isolated ? displayOrder : engine.pressedOrder;
+		std::vector<PhysicalKey> catOrder;
+		if(!settings.dog)for(auto k:physicalOrder)catOrder.push_back(catCell(k));
+		const auto& orderedKeys=settings.dog?physicalOrder:catOrder;
+		if (settings.dog) dogPressed.assign(orderedKeys.begin(), orderedKeys.end());
+		else dogPressed.clear();
 
 		if (now - lastPetTime_ > 0.28) {
 			petHeadIntensity = std::max(0.0f, petHeadIntensity - dt * 1.4f);
@@ -1035,10 +1365,16 @@ public:
 			}
 		}
 
-		double lastAny = std::max(engine.lastKeyActivityTime, std::max(engine.lastMouseMoveTime, lastPetTime_));
-		const bool alwaysHunt = !peeking && !isMusicPlaying && !presentingNote && settings.alwaysHunt;
+		const bool held = engine.presentingButton(0) || engine.presentingButton(1) || engine.presentingButton(2) || settings.keepAwake;
+		double lastAny = std::max({engine.lastKeyActivityTime, engine.lastMouseMoveTime, lastPetTime_,
+			engine.lastMouseClickTime, engine.lastMouseWheelTime});
+		if (held) lastAny = now;
+		if(idleBaseline<0||now<idleBaseline||(settings.dog&&(held||isScruffDragging_||!engine.activeKeys.empty())))
+			idleBaseline=now;
+		lastAny=std::max(lastAny,idleBaseline);
+		const bool alwaysHunt = !settings.dog && !peeking && !isMusicPlaying && !presentingNote && settings.alwaysHunt;
 		double idleSec = !peeking && !isMusicPlaying && !alwaysHunt && lastAny > 0.0 ? (now - lastAny) : 0.0;
-		if (!presentingNote && activeKeys.empty() && idleSec > 42.0 && !isYawning_ && !hasYawnedThisIdle_) {
+		if (!presentingNote && activeKeys.empty() && idleSec > settings.sleepSeconds() - 3.0 && !isYawning_ && !hasYawnedThisIdle_) {
 			isYawning_ = true;
 			hasYawnedThisIdle_ = true;
 			yawnTimer_ = 0.0f;
@@ -1046,7 +1382,7 @@ public:
 		if (presentingNote || !activeKeys.empty() || idleSec < 5.0) {
 			// Wake through the same springs as real input, without resetting the idle clock.
 			isYawning_ = false;
-			hasYawnedThisIdle_ = presentingNote && idleSec > 42.0;
+			hasYawnedThisIdle_ = presentingNote && idleSec > settings.sleepSeconds() - 3.0;
 			yawnAmount = std::max(0.0f, yawnAmount - dt * 6.0f);
 		} else if (isYawning_) {
 			yawnTimer_ += dt;
@@ -1065,22 +1401,25 @@ public:
 		} else {
 			yawnAmount = std::max(0.0f, yawnAmount - dt * 4.0f);
 		}
-		if (!presentingNote && activeKeys.empty() && idleSec > 45.0) {
-			float targetSleep = std::min(1.0f, (float)((idleSec - 45.0) / 35.0));
+		if (!presentingNote && activeKeys.empty() && idleSec > settings.sleepSeconds()) {
+			float targetSleep = std::min(1.0f, (float)((idleSec - settings.sleepSeconds()) / 35.0));
 			sleepiness += (targetSleep - sleepiness) * dt * 1.5f;
 			if (sleepiness > 0.8f) {
 				sleepZCooldown_ -= dt;
 				if (sleepZCooldown_ <= 0.0f) {
 					sleepZCooldown_ = 2.6f;
-					sparkles.push_back({ { SeatAnchor.x + 42.0f, 100.0f }, { 12.0f, -18.0f }, 0.0f, 1.1f, true });
+					sparkles.push_back({ { SeatAnchor.x + 42.0f, 100.0f }, { 12.0f, -18.0f }, 0.0f, .9f, true });
 				}
 			}
 		} else {
-			sleepiness = std::max(0.0f, sleepiness - dt * 5.0f);
+			setSleep(std::max(0.0f, sleepiness - dt * 5.0f),settings.dog);
 		}
 
 		float mouseSpeed = peeking ? 0.0f : std::hypot(engine.mouseVelocity.x, engine.mouseVelocity.y);
-		if (alwaysHunt) {
+		if (settings.dog) {
+			huntIntensity.target=dizzyIntensity.target=fastMouseDuration_=dizzyTimer_=0;
+			scruffShakeDuration=scruffDizzyTimer_=scruffDizzyIntensity.target=0;
+		} else if (alwaysHunt) {
 			huntIntensity.target = 1.0f;
 			fastMouseDuration_ = 0.0f;
 			dizzyTimer_ = 0.0f;
@@ -1094,7 +1433,7 @@ public:
 		huntIntensity.step(dt, 85.0f, 16.0f);
 		float hunt = std::clamp(huntIntensity.value, 0.0f, 1.0f);
 
-		if (!alwaysHunt && !isScruffDragging_ && dizzyTimer_ <= 0.0f && hunt > 0.42f) {
+		if (!settings.dog && !alwaysHunt && !isScruffDragging_ && dizzyTimer_ <= 0.0f && hunt > 0.42f) {
 			fastMouseDuration_ += dt;
 			if (fastMouseDuration_ >= 10.0f) {
 				dizzyTimer_ = 6.0f;
@@ -1119,8 +1458,20 @@ public:
 		dizzyIntensity.step(dt, 75.0f, 14.0f);
 		float dizzy = std::clamp(dizzyIntensity.value, 0.0f, 1.0f);
 
-		if (!settings.enableDragAnimation && isScruffDragging_) {
+		if (!settings.dog && !settings.enableDragAnimation && isScruffDragging_) {
 			isScruffDragging_ = false;
+		}
+		if(!settings.dog && isScruffDragging_ && dt>0){
+			float length=std::hypot(scruffDragDx_,scruffDragDy_);
+			float speed=length/std::max(dt,1.f/120.f);
+			if(speed>420 && length>3.5f){
+				Pt dir{scruffDragDx_/length,scruffDragDy_/length};
+				if(dir.x*scruffShakeDir_.x+dir.y*scruffShakeDir_.y<-.25f)scruffShakeLastReversal_=time;
+				scruffShakeDir_=dir;
+			}
+			if(speed>650 && time-scruffShakeLastReversal_<.65f)scruffShakeDuration+=dt;
+			else scruffShakeDuration=std::max(0.f,scruffShakeDuration-.45f*dt);
+			if(scruffShakeDuration+1e-6f>=1.2f){scruffDizzyTimer_=2.5f;scruffShakeDuration=.96f;}
 		}
 		if (isScruffDragging_) {
 			scruffHoldTime += dt;
@@ -1133,25 +1484,6 @@ public:
 			scruffDragDx_ = scruffDragDx_ * 0.52f + instDx * 0.85f;
 			scruffDragDy_ = scruffDragDy_ * 0.52f + instDy * 0.85f;
 
-			float shakeSpeed = std::hypot(instDx, instDy);
-			if (shakeSpeed > 9.0f) {
-				float dirDot = instDx * scruffShakeDir_.x + instDy * scruffShakeDir_.y;
-				if ((scruffShakeDir_.x != 0.0f || scruffShakeDir_.y != 0.0f) && dirDot < -16.0f) {
-					scruffShakeLastReversal_ = time;
-					scruffShakeDir_ = { instDx, instDy };
-				} else if (scruffShakeDir_.x == 0.0f && scruffShakeDir_.y == 0.0f) {
-					scruffShakeDir_ = { instDx, instDy };
-				}
-			}
-			if (shakeSpeed > 7.5f && (time - scruffShakeLastReversal_) <= 0.48f) {
-				scruffShakeDuration += dt;
-				if (scruffShakeDuration >= 1.2f) {
-					scruffDizzyTimer_ = 2.5f;
-					scruffShakeDuration = 0.0f;
-				}
-			} else {
-				scruffShakeDuration = std::max(0.0f, scruffShakeDuration - dt * 1.4f);
-			}
 		} else {
 			scruffDropTimer = std::max(0.0f, scruffDropTimer - dt);
 			if (scruffDrag.value < 0.02f) scruffHoldTime = 0.0f;
@@ -1166,7 +1498,7 @@ public:
 		} else {
 			scruffDizzyIntensity.target = 0.0f;
 		}
-		scruffDizzyIntensity.step(dt, 90.0f, 15.0f);
+		scruffDizzyIntensity.step(dt, 75.0f, 14.0f);
 		scruffDrag.target = isScruffDragging_ ? 1.0f : 0.0f;
 		scruffSwing.target = isScruffDragging_ ? 0.92f * std::tanh(scruffDragDx_ / 18.0f) : 0.0f;
 		scruffSwingY.target = isScruffDragging_ ? 0.78f * std::tanh(-scruffDragDy_ / 18.0f) : 0.0f;
@@ -1239,12 +1571,14 @@ public:
 			scrollHeadPitchOffset.step(dt, 48.0f, 14.5f);
 		}
 		bool scrollRecent = !peeking && (now - lastScrollTime_ < 1.8);
-		bool mouseRecent = (now - engine.lastMouseMoveTime < 2.2) || scrollRecent || engine.leftMouseDown || engine.rightMouseDown || engine.otherMouseDown;
-		bool mouseActivelyUsed = (now - engine.lastMouseMoveTime < 0.75) || scrollRecent || engine.leftMouseDown || engine.rightMouseDown || engine.otherMouseDown;
+		bool mouseRecent = (engine.lastMouseMoveTime>0 && now - engine.lastMouseMoveTime < 2.2) || scrollRecent || engine.presentingButton(0) || engine.presentingButton(1) || engine.presentingButton(2);
+		bool mouseActivelyUsed = (engine.lastMouseMoveTime>0 && now - engine.lastMouseMoveTime < 0.75) || scrollRecent || engine.presentingButton(0) || engine.presentingButton(1) || engine.presentingButton(2);
 
+		bool reserveMouse=!settings.dog&&!douniSkin&&!beagleSkin&&
+			(engine.presentingButton(0)||engine.presentingButton(1)||engine.presentingButton(2));
 		std::vector<PhysicalKey> leftCands, rightCands;
 		for (PhysicalKey k : orderedKeys) {
-			if (prefersViewerLeftPaw(k)) leftCands.push_back(k);
+			if (prefersViewerLeftPaw(k)&&!reserveMouse) leftCands.push_back(k);
 			else rightCands.push_back(k);
 		}
 
@@ -1268,7 +1602,7 @@ public:
 			rightKey = sorted.back();
 		}
 
-		if (settings.footEasterEgg) {
+		if (!settings.dog && settings.footEasterEgg) {
 			if (orderedKeys.size() >= 3) {
 				for (PhysicalKey k : orderedKeys) {
 					if (k != leftKey && k != rightKey) { footKey = k; break; }
@@ -1286,11 +1620,12 @@ public:
 		if (recentRightKey_ != PhysicalKey::None && now - recentRightTime_ >= tapHoldWindow) {
 			recentRightKey_ = PhysicalKey::None;
 		}
-		if (leftKey == PhysicalKey::None && recentLeftKey_ != PhysicalKey::None) {
+		if (!reserveMouse && leftKey == PhysicalKey::None && recentLeftKey_ != PhysicalKey::None) {
 			leftKey = recentLeftKey_;
 		}
 		if (rightKey == PhysicalKey::None && recentRightKey_ != PhysicalKey::None) {
-			rightKey = recentRightKey_;
+			if(leftKey!=recentRightKey_)rightKey = recentRightKey_;
+			else recentRightKey_=PhysicalKey::None;
 		}
 
 		bool hasRot = std::fabs(settings.rotationDeg) > 0.05f;
@@ -1305,6 +1640,7 @@ public:
 		mouseOffset.step(dt, 120.0f, 16.0f);
 		mousePressLeft.step(dt, 400.0f, 24.0f);
 		mousePressRight.step(dt, 400.0f, 24.0f);
+		mousePressMiddle.target=engine.presentingButton(2)?1.f:0.f;
 		mousePressMiddle.step(dt, 400.0f, 24.0f);
 
 		Pt liveMouse = { MouseBaseCenter.x + mouseOffset.point().x, MouseBaseCenter.y + mouseOffset.point().y };
@@ -1443,7 +1779,7 @@ public:
 		}
 
 		bool tailOnlyTrigger = !settings.footEasterEgg && (orderedKeys.size() >= 3 || (mouseActivelyUsed && leftKey == PhysicalKey::None && orderedKeys.size() >= 2 && rightKey != PhysicalKey::None));
-		bool tailActiveNow = settings.tailEasterEgg && (activeKeys.size() >= 4 || tailOnlyTrigger);
+		bool tailActiveNow = !settings.dog && settings.tailEasterEgg && (activeKeys.size() >= 4 || tailOnlyTrigger);
 		tailTyping.target = tailActiveNow ? 1.0f : 0.0f;
 		tailTyping.step(dt, 180.0f, 24.0f);
 		if (settings.keyboardMarquee) {
@@ -1516,8 +1852,8 @@ public:
 		earFold.step(dt, 120.0f, 16.0f);
 		earTwitch.step(dt, 320.0f, 16.0f);
 
-		bool typingRecently = !peeking && (!activeKeys.empty() || (now - engine.lastKeyActivityTime < 0.65));
-		bool mouseMovedRecently = (now - engine.lastMouseMoveTime < 1.2);
+		bool typingRecently = !peeking && (!activeKeys.empty() || (engine.lastKeyActivityTime>0 && now - engine.lastKeyActivityTime < 0.65));
+		bool mouseMovedRecently = (engine.lastMouseMoveTime>0 && now - engine.lastMouseMoveTime < 1.2);
 		Pt eyeOrigin = { SeatAnchor.x + bodyShiftX.value, 124.0f + headOffsetY.value };
 
 		float winW = std::max(1.0f, (float)(windowRect.right - windowRect.left));
@@ -1635,7 +1971,10 @@ public:
 		tailPhase += dt * tailSpeed;
 
 		std::unordered_set<PhysicalKey> visualActive;
-		for (PhysicalKey k : activeKeys) visualActive.insert(visualKeyOf(k));
+		for (PhysicalKey k : activeKeys)visualActive.insert(settings.dog?k:catCell(k));
+		if(!settings.dog&&(douniSkin||beagleSkin)){
+			visualActive.erase(PhysicalKey::Unmarked);keyGlow.erase(PhysicalKey::Unmarked);
+		}
 		for (auto it = keyGlow.begin(); it != keyGlow.end(); ) {
 			if (visualActive.count(it->first)) {
 				it->second = 1.0f;
@@ -1651,8 +1990,9 @@ public:
 		for (int i = (int)floatingKeycaps.size() - 1; i >= 0; --i) {
 			auto& b = floatingKeycaps[i];
 			b.age += dt;
-			b.position.x += b.velocity.x * dt;
-			b.position.y += b.velocity.y * dt;
+			auto& points=b.isMouseBadge?b.position:b.spread;
+			points.x += b.velocity.x * dt;
+			points.y += b.velocity.y * dt;
 			b.velocity.x *= (1.0f - dt * 2.4f);
 			b.velocity.y *= (1.0f - dt * 1.6f);
 			if (b.age >= b.lifetime) floatingKeycaps.erase(floatingKeycaps.begin() + i);
@@ -1669,6 +2009,7 @@ public:
 
 private:
 	KeyboardPrivacy privacy_ = KeyboardPrivacy::Off;
+	bool privateDogDeck_=false,presentationMuted_=false;
 	std::unordered_set<PhysicalKey> sourceKeys_;
 	std::unordered_map<PhysicalKey, PhysicalKey> maskedKeys_;
 
@@ -1680,17 +2021,37 @@ private:
 		else if (privacy != KeyboardPrivacy::Off) floatingKeycaps.clear();
 	}
 
-	void updateMaskedKeys(const std::unordered_set<PhysicalKey>& held) {
-		if (held == sourceKeys_) return;
-		sourceKeys_ = held;
+	void updateMaskedKeys(const std::unordered_set<PhysicalKey>& held,bool dog) {
+		if (held == sourceKeys_ && dog==privateDogDeck_) return;
+		if(dog!=privateDogDeck_)clearKeyPresentation();
+		privateDogDeck_=dog;sourceKeys_ = held;
 		std::unordered_set<PhysicalKey> blocked;
 		for (auto key : held) {
+			blocked.insert(key);
+			keyGlow.erase(key);
 			const auto shown = visualKeyOf(key);
 			blocked.insert(shown);
 			keyGlow.erase(shown);
 		}
+		// The comic deck merges several physical keys into one painted cell.
+		auto comic=[](PhysicalKey k){
+			auto q=KeyboardLayout::v2KeyCellInfo(k);
+			return q.row*8+q.col;
+		};
+		std::unordered_set<int> cells;
+		for(auto k:held)cells.insert(comic(k));
+		for(auto& cap:KeyboardLayout::keycaps()){
+			if(!cells.count(comic(cap.key)))continue;
+			blocked.insert(cap.key);
+			keyGlow.erase(cap.key);
+		}
 		if (blocked.count(recentLeftKey_)) recentLeftKey_ = PhysicalKey::None;
 		if (blocked.count(recentRightKey_)) recentRightKey_ = PhysicalKey::None;
+		if(blocked.count(kbSparkKey)){kbSparkKey=PhysicalKey::None;kbSparkTimer=0;}
+		if(hasLastTypedPoint_)for(auto k:blocked){
+			auto v=KeyboardLayout::canvasPointForKey(k);
+			if(v.x==lastTypedPoint_.x&&v.y==lastTypedPoint_.y){hasLastTypedPoint_=false;break;}
+		}
 
 		std::unordered_set<PhysicalKey> reserved = blocked;
 		for (auto it = maskedKeys_.begin(); it != maskedKeys_.end();) {
@@ -1704,8 +2065,12 @@ private:
 
 		std::vector<PhysicalKey> choices;
 		for (const auto& key : KeyboardLayout::keycaps()) {
-			if (!reserved.count(key.key)) choices.push_back(key.key);
+			if(dog && (key.key==PhysicalKey::ArrowUp||key.key==PhysicalKey::ArrowDown||
+				key.key==PhysicalKey::ArrowLeft||key.key==PhysicalKey::ArrowRight))continue;
+			if(!reserved.count(key.key)&&!blocked.count(visualKeyOf(key.key)))choices.push_back(key.key);
 		}
+		if(dog)for(auto k:{PhysicalKey::Fn,PhysicalKey::RightControl})
+			if(!reserved.count(k)&&!blocked.count(visualKeyOf(k))&&!cells.count(comic(k)))choices.push_back(k);
 		for (size_t i = choices.size(); i > 1; --i) {
 			std::swap(choices[i - 1], choices[static_cast<size_t>(nextRand64() % i)]);
 		}
@@ -1757,7 +2122,7 @@ private:
 		return a + (b - a) * u;
 	}
 
-	void spawnFloatingKeycap(const std::wstring& label, Pt pt, double now, bool isMouseBadge = false) {
+	void spawnFloatingKeycap(const std::wstring& label, Pt pt, double now, bool isMouseBadge = false, PhysicalKey key=PhysicalKey::None) {
 		if (label.empty()) return;
 		if (now - lastBadgeTime_ < 0.38) badgeCascade_ = (badgeCascade_ + 1) % 6;
 		else badgeCascade_ = 0;
@@ -1765,14 +2130,15 @@ private:
 
 		static const float spread[6] = { -10.0f, 14.0f, -22.0f, 26.0f, 2.0f, 36.0f };
 		float dx = spread[badgeCascade_] + randRange(-3.0f, 3.0f);
-		float startX = std::clamp(pt.x + dx * 0.45f, 55.0f, 315.0f);
-		float startY = pt.y - 26.0f - (float)(badgeCascade_ % 2) * 8.0f;
+		float startX = pt.x + dx * .45f;
+		float startY = pt.y - 26.0f - float(badgeCascade_ % 2) * 8.0f;
 
 		floatingKeycaps.push_back({
 			label,
-			{ startX, startY },
+			isMouseBadge?Pt{ pt.x, pt.y - 26.f }:pt,
 			{ dx * 0.65f, -36.0f - randRange(0.0f, 14.0f) },
-			0.0f, 1.25f, randRange(-0.07f, 0.07f), isMouseBadge
+			0.0f, 1.25f, randRange(-0.07f, 0.07f), isMouseBadge,key,
+			isMouseBadge?Pt{}:Pt{startX-pt.x,startY-pt.y},0,mouseOffset.point()
 		});
 		if (floatingKeycaps.size() > 16) {
 			floatingKeycaps.erase(floatingKeycaps.begin(), floatingKeycaps.begin() + (floatingKeycaps.size() - 16));

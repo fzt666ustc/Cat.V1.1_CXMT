@@ -19,7 +19,7 @@ class Panel {
 		enum Page { List,Edit,Health,Appearance };
 		enum Cmd { None,Close,NewNote,Water,Stretch,Drink,Quiet,HealthButton,OpenList,CompletedList,Sort,
 				Complete,More,Modify,ConfirmErase,Erase,Keep,Undo,Front,ResetPlace,Pin,PutAway,ReturnWall,
-				Snooze,Dismiss,Scroll,Save,Field,Never,Half,Hour,Manual,Repeat,Detect,Follow,Second,Reset,Shortcut,
+				Snooze,Dismiss,Scroll,Save,Field,Never,Half,Hour,Manual,Repeat,Detect,Follow,Second,Reset,Shortcut,NextChoice,Reload,QuietHere,ResumeHere,
 				ColorChoice=60,Tilt=70,Style=80,SizeSlider=90,LeftSlider,RightSlider,
 				Schedule=100,Weekday=110,Segment=120,StepUp=140,StepDown=150,Option=160 };
 		enum Paint { Plain,Chip,Selected,Primary,Danger,Subtle };
@@ -41,26 +41,28 @@ class Panel {
 		HFONT editFont=nullptr;
 		HBRUSH cardBrush=nullptr;
 		Book* book=nullptr;
-		bool english=false,protect=false,selecting=false,suspended=false,composing=false,skip=false;
+		bool dog=false,english=false,protect=false,selecting=false,suspended=false,composing=false,skip=false;
 		bool sharing=false;
-		bool toList=false,done=false,priority=true,undo=false,lastQuiet=false;
+		bool toList=false,done=false,priority=true,undo=false,lastQuiet=false,lastReadOnly=false;
 		Page page=List;
 		Theme c;
 		RECT anchor{};
 		int height=353,scroll=0,content=0,view=118;
 		float scale=1;
 		uint64_t revision=0;
-		time_t updateAt=0,healthChecked=0;
+		time_t updateAt=0,healthChecked=0,shownQuietEnd=0;
 		Text lastHealthHint;
 		Id deleting=0,editing=0;
 		Menu menu;
 		Text error;
 		Prefs options;
-		Draft draft,initial;
+		Draft draft,initial,saveTarget,saveProposal;
 		// In-memory only. At most one unsaved draft per open note plus the
 		// quick-entry draft. Never write unsubmitted text to the notes file.
 		struct PendingEdit {
 				Id id;Draft before,after;int mode;bool calendar;DWORD start=0,end=0;
+				std::vector<Draft> options;
+				size_t choice=0;
 		};
 		std::vector<PendingEdit> pending;
 		void pruneDrafts(){
@@ -77,12 +79,15 @@ class Panel {
 				keepDraft=false;
 				if(!dirty())return;
 				PendingEdit d{editing,initial,draft,source,showDate};
+				if(source==Detect){d.options=std::move(choices);d.choice=chosen;}
 				if(input)SendMessageW(input,EM_GETSEL,WPARAM(&d.start),LPARAM(&d.end));
 				pending.push_back(std::move(d));
 				pruneDrafts();
 		}
 		bool keepDraft=false,showDate=false,overdue=false,second=true,tracking=false;
 		int source=Detect;
+		std::vector<Draft> choices;
+		size_t chosen=0;
 		std::vector<Note> rows;
 		std::vector<Id> queued;
 		bool waiting(const Note& n)const {
@@ -177,8 +182,10 @@ class Panel {
 				if(m==WM_NCDESTROY)RemoveWindowSubclass(h,editProc,id);
 				// The EDIT child has its own queue. Delayed keystrokes must not
 				// submit a note or alter the draft while its parent is shielded.
-				if((p->sharing||p->suspended)&&(m==WM_KEYDOWN||m==WM_CHAR||m==WM_PASTE||
-						m==WM_CUT||m==WM_CLEAR||m==WM_UNDO||m==WM_COPY))return 0;
+				if((m==WM_KEYDOWN||m==WM_CHAR||m==WM_PASTE||m==WM_CUT||m==WM_CLEAR||
+					m==WM_UNDO||m==WM_COPY||m==WM_CONTEXTMENU||m==WM_IME_COMPOSITION||
+					m==WM_LBUTTONDOWN||m==WM_LBUTTONUP||m==WM_PRINT||m==WM_PRINTCLIENT)&&
+				   (p->sharing||p->suspended||p->blockPrivateAction()))return 0;
 				if(m==WM_LBUTTONDOWN&&p->menu.cmd)p->dismissMenu();
 				if(m==WM_IME_STARTCOMPOSITION)p->composing=true;
 				if(m==WM_SETFOCUS&&p->focus.id!=Field){p->focus={Field};p->digits=0;p->invalidate();}
@@ -257,7 +264,7 @@ class Panel {
 				MONITORINFO mi{sizeof(mi)};
 				if(!GetMonitorInfoW(monitor,&mi))SystemParametersInfoW(SPI_GETWORKAREA,0,&mi.rcWork,0);
 				RECT area=mi.rcWork;InflateRect(&area,-8,-8);
-				int base=page==List?235+view+((undo||!error.empty())?46:0):
+				int base=page==List?235+view+((book->readOnly||undo||!error.empty())?46:0):
 						page==Edit?191+(showDate?38:0)+(overdue?42:0):
 						page==Health?477+(options.schedule==2?42:0):476;
 				height=(menu.cmd==Repeat)?std::max(base,268):base;
@@ -284,10 +291,15 @@ class Panel {
 		}
 		void show(Page which,bool back){
 				if(sharing||!book||!create())return;
+				if(audioBlocked&&audioBlocked()){
+					back=false;
+					if(which==Edit||which==List){protectAudio();return;}
+				}
 				if(pressed.id)endGesture();
 				if(which!=Edit)parkDraft();
 				page=which;toList=back;deleting=0;wheelField=wheelUnits=0;
 				menu={};error.clear();focus=pressed=hot={};digits=0;
+				saveTarget=saveProposal={};
 				hits.clear();suspended=false;
 				if(page==List)refresh();else fit();
 				if(sharing)return;
@@ -301,23 +313,29 @@ class Panel {
 		}
 		void beginEdit(Id id,bool back){
 				if(sharing||!book)return;
+				if(audioBlocked&&audioBlocked()){protectAudio();return;}
 				const auto* n=book->get(id);
 				if(id&&(!n||n->completed))return;
 				parkDraft();
 				pruneDrafts();
 				draft=initial=n?static_cast<const Draft&>(*n):Draft{};
-				showDate=false;source=n?Manual:Detect;
+				showDate=false;source=n?Manual:Detect;choices.clear();chosen=0;
 				editing=id;
 				bool restored=false;DWORD from=0,to=0;
 				for(auto it=pending.begin();it!=pending.end();++it)if(it->id==id){
 						// Only reinstate fields that were edited. Completing a cycle
 						// or snoozing elsewhere must not restore a stale deadline.
 						const auto& old=it->before;const auto& edit=it->after;
-						if(edit.title!=old.title)draft.title=edit.title;
-						if(edit.color!=old.color)draft.color=edit.color;
-						if(initial.date==old.date && initial.cadence==old.cadence){
+						if(edit.title!=old.title){initial.title=old.title;draft.title=edit.title;}
+						if(edit.color!=old.color){initial.color=old.color;draft.color=edit.color;}
+						if(edit.date!=old.date||edit.cadence!=old.cadence||
+						   (initial.date==old.date&&initial.cadence==old.cadence)){
+								initial.date=old.date;initial.cadence=old.cadence;
 								draft.date=edit.date;draft.cadence=edit.cadence;
 								source=it->mode;showDate=it->calendar;
+								if(source==Detect&&it->choice<it->options.size()){
+										choices=std::move(it->options);chosen=it->choice;
+								}
 						}
 						restored=true;from=it->start;to=it->end;
 						pending.erase(it);break;
@@ -344,7 +362,10 @@ class Panel {
 				if(page!=List||!book)return;
 				pruneDrafts();
 				rows=book->list(done,priority);
-				undo=book->canUndo();revision=book->revision;lastQuiet=book->quiet();
+				const time_t end=book->quietEnd();
+				if(end!=shownQuietEnd&&(pressed.id==Quiet||pressed.id==ResumeHere||pressed.id==QuietHere))endGesture();
+				shownQuietEnd=end;
+				undo=book->canUndo();revision=book->revision;lastQuiet=end!=0;lastReadOnly=book->readOnly;
 				auto now=time(nullptr);updateAt=now+60-(now%60);
 				content=0;heights.clear();queued=done?std::vector<Id>{}:book->waitingForWall(now);
 				for(const auto& n:rows){
@@ -376,30 +397,46 @@ class Panel {
 		}
 		void detect(){
 				if(source!=Detect)return;
-				auto parsed=book->parse(draft.title);
-				draft.date=parsed.date;draft.cadence=parsed.cadence;
-		}
-		Text cleanTitle()const{
-				// Display the same count we store, including text copied from a table.
-				Text s=paw::detail::trim(draft.title);
-				size_t out=0;
-				for(size_t i=0;i<s.size();++i){
-						auto ch=s[i];
-						if(ch==L'\r'&&i+1<s.size()&&s[i+1]==L'\n')++i;
-						s[out++]=ch==L'\t'||ch==L'\r'||ch==L'\n'||ch==0x2028||ch==0x2029?L' ':ch;
+				auto title=cleanTitle();
+				bool picked=chosen>0&&chosen<choices.size();
+				choices.clear();chosen=0;
+				if(paw::length(title)<=45)choices=book->suggestions(title);
+				if(picked)for(size_t i=0;i<choices.size();++i){
+						if(choices[i].date==draft.date&&choices[i].cadence==draft.cadence){chosen=i;break;}
 				}
-				s.resize(out);
-				return s;
+				draft.date=choices.empty()?0:choices[chosen].date;
+				draft.cadence=choices.empty()?0:choices[chosen].cadence;
 		}
-		bool dirty()const{
-				return draft.title!=initial.title||draft.date!=initial.date||
-							 draft.cadence!=initial.cadence||draft.color!=initial.color;
+		Text cleanTitle()const{return normalizedTitle(draft.title);}
+		static bool sameDraft(const Draft& a,const Draft& b){
+				return a.title==b.title&&a.color==b.color&&a.date==b.date&&a.cadence==b.cadence;
+		}
+		bool dirty()const{return !sameDraft(draft,initial);}
+		bool canReload()const{
+			return page==List&&book&&book->readOnly&&!hasAttachedDraft();
+		}
+		bool blocked(int id)const{
+			if(!book||!book->readOnly)return false;
+			switch(id){
+			case NewNote:return !hasDraft(0);
+			case Water:case Stretch:case Drink:case Quiet:case Complete:case More:case ConfirmErase:
+			case Erase:case Undo:case Pin:case PutAway:case ReturnWall:case Snooze:case Dismiss:
+			case Save:case Front:case ResetPlace:return true;
+			default:return false;
+			}
 		}
 		Text warning()const{
+				if(book&&book->readOnly)return tr(L"只读，请回纸盒重新读取。",L"Read-only. Reload from Paw Notes.");
 				if(page==Edit){
 						if(!editing&&std::count_if(book->notes.begin(),book->notes.end(),[](const Note& n){return !n.completed;})>=50)
 								return tr(L"已有 50 张待办，先完成或删除一张。",L"50 open notes. Finish or delete one first.");
-						if(paw::length(cleanTitle())>45)return tr(L"请缩短到 45 字以内。",L"Keep your note to 45 characters.");
+						const auto title=cleanTitle();bool visible=false;
+						int n=paw::length(title,&visible);
+						if(n<0)return tr(L"文字不完整，请重新粘贴。",L"Incomplete text. Please paste again.");
+						if(!title.empty()&&!visible)return tr(L"请写入可见的文字或表情。",L"Enter visible text or emoji.");
+						if(n>45)return tr(L"请缩短到 45 字以内。",L"Keep your note to 45 characters.");
+						if(!title.empty()&&!detail::valid(Draft{title}))
+							return tr(L"旧版无法读取，请减少组合字符。",L"Shorten combined characters for older versions.");
 				}
 				if(page==Health){
 						if(options.schedule==2&&!options.weekdays)return tr(L"请选择至少一天。",L"Choose at least one day.");
@@ -414,7 +451,30 @@ class Panel {
 				if(page==Edit){
 						Draft p=draft;p.title=cleanTitle();
 						if(p.title.empty())return;
-						if(record(book->save(editing,p))){
+						auto now=time(nullptr);
+						if(editing){
+								if(!book->refresh(now)){record(false);return;}
+								// A snooze or a new occurrence can arrive while typing.
+								if(auto* n=book->get(editing);n&&!n->completed){
+										bool conflict=false;
+										if(p.title==initial.title)p.title=n->title;
+										else if(n->title!=initial.title&&p.title!=n->title)conflict=true;
+										if(p.color==initial.color)p.color=n->color;
+										else if(n->color!=initial.color&&p.color!=n->color)conflict=true;
+										if(p.date==initial.date&&p.cadence==initial.cadence){
+												p.date=n->date;p.cadence=n->cadence;
+										}else if((n->date!=initial.date||n->cadence!=initial.cadence)&&
+										         (p.date!=n->date||p.cadence!=n->cadence))conflict=true;
+										// A second Save confirms only the versions shown at the warning.
+										if(conflict){
+												auto msg=tr(L"便签已更新，再次保存将覆盖冲突项。",L"Note changed. Save again to replace.");
+												if(error!=msg||!sameDraft(saveTarget,*n)||!sameDraft(saveProposal,p)){
+														saveTarget=*n;saveProposal=p;error=msg;invalidate();return;
+												}
+										}
+								}
+						}
+						if(record(book->save(editing,p,now))){
 								if(!editing)toList=false;
 								cancel();
 						}
@@ -441,12 +501,14 @@ class Panel {
 				return paw::label(date,english)+(cadence?L" · "+repeatText(cadence):Text{});
 		}
 		void registerHit(Key key,Rect r,Canvas& a){
+				if(blocked(key.id))return;
 				int y=std::max(a.clipTop,r.y),h=std::min(a.clipBottom,r.y+r.h)-y;
 				if(h>0&&(!menu.cmd||key.id>=Option))hits.push_back({{r.x,y,r.w,h},key});
 		}
 		void button(Canvas& a,int id,Rect r,const Text& label,Paint style=Plain,Id row=0,RGB24 ink=0,
 								float size=13,int symbol=-1,bool on=true,UINT align=DT_CENTER){
 				Key k{id,row};
+				on=on&&!blocked(id);
 				bool over=on&&k==hot,down=over&&k==pressed;
 				// Both lines are one interactive row with one keyboard stop.
 				if(on)registerHit(k,page==List&&id==Modify?Rect{r.x,r.y,r.w,51}:r,a);
@@ -504,7 +566,7 @@ class Panel {
 						a.label(!done&&n.cadence?tr(L"删除整张周期便签？",L"Delete this recurring note?"):
 											tr(L"删除这张便签？",L"Delete this note?"),{23,y+7,198,22},c.ink,13,true);
 						a.label(n.title,{23,y+29,198,20},c.detail,12);
-						button(a,Keep,{225,y+13,72,32},tr(L"取消",L"Cancel"));
+						button(a,Keep,{225,y+13,72,32},tr(L"取消",L"Cancel"),Plain,n.id);
 						button(a,Erase,{302,y+13,78,32},tr(L"删除",L"Delete"),Danger,n.id);
 						return;
 				}
@@ -529,10 +591,12 @@ class Panel {
 		void drawList(Canvas& a){
 				button(a,NewNote,{249,12,102,31},hasDraft(0)?tr(L"继续写",L"Resume"):tr(L"＋ 写一张",L"+ New Note"),Primary);
 				careCard(a,true);careCard(a,false);
-				bool silent=book->quiet();
-				button(a,Quiet,{17,140,141,30},silent?tr(L"结束静默",L"End Quiet Time"):tr(L"会议静默 1 小时",L"Quiet for 1 hour"),
+				bool silent=shownQuietEnd!=0;
+				const bool local=book->localQuiet()||(!silent&&book->readOnly);
+				button(a,local?(silent?ResumeHere:QuietHere):Quiet,{17,140,141,30},silent?tr(L"结束静默",L"End Quiet Time"):
+						local?tr(L"本次静默 1 小时",L"Quiet here · 1 h"):tr(L"会议静默 1 小时",L"Quiet for 1 hour"),
 							 silent?Selected:Plain,0,c.detail,12.5f,int(silent?Mark::bell:Mark::muted));
-				if(silent)a.label(tr(L"至 ",L"Until ")+hm(minute(book->quietUntil)),{158,140,91,30},c.detail,12,false,DT_CENTER);
+				if(silent)a.label((local?tr(L"本次至 ",L"To "):tr(L"至 ",L"Until "))+hm(minute(shownQuietEnd)),{158,140,91,30},c.detail,12,false,DT_CENTER);
 				button(a,HealthButton,{250,140,137,30},tr(L"健康设置",L"Health Settings"),Plain,0,c.detail,12.5f,int(Mark::tune));
 				a.box({18,178,368,1},c.rule);
 				auto count=std::count_if(book->notes.begin(),book->notes.end(),[](const Note& n){return !n.completed;});
@@ -564,10 +628,16 @@ class Panel {
 						}
 						a.g.Restore(state);a.clipTop=0;a.clipBottom=1000;
 				}
-				if(!error.empty()||undo){
+				if(book->readOnly||!error.empty()||undo){
 						int y=view+227;
 						a.box({17,y,370,39},c.soft,11);
-						if(!error.empty())a.label(error,{28,y,348,39},c.danger,12.5f);
+						if(book->readOnly){
+							if(canReload()){
+								auto hint=error.empty()?tr(L"只读。请确认文件后重读。",L"Read-only. Check files and reload."):error;
+								a.label(hint,{27,y,243,39},c.danger,12);
+								button(a,Reload,{274,y+4,103,31},tr(L"重新读取",L"Reload"),Chip,0,c.accent,12.5f);
+							}else a.label(tr(L"只读。请先复制旧签草稿，再取消编辑。",L"Read-only. Copy pending edits, then cancel editing."),{25,y,354,39},c.danger,12);
+						}else if(!error.empty())a.label(error,{28,y,348,39},c.danger,12.5f);
 						else{
 								a.label(tr(L"已完成一张便签",L"Note completed"),{30,y,230,39},c.ink);
 								button(a,Undo,{294,y+4,86,31},tr(L"撤销",L"Undo"),Plain,0,c.accent,13,int(Mark::back));
@@ -614,7 +684,7 @@ class Panel {
 				Rect field{17,53,370,44};
 				registerHit({Field},field,a);
 				a.box(field,c.card,10,GetFocus()==input?paper::blend(c.rule,c.accent,40):c.rule,1);
-				int len=paw::length(cleanTitle());
+				int len=std::max(0,paw::length(cleanTitle()));
 				a.label(num(len)+L"/45",{324,53,51,44},len>45?c.danger:c.detail,12,false,DT_RIGHT);
 				button(a,Never,{16,104,70,30},tr(L"不提醒",L"None"),draft.date?Chip:Selected);
 				button(a,Half,{90,104,55,30},L"+30m",source==Half?Selected:Chip);
@@ -631,13 +701,15 @@ class Panel {
 				Text feedback=invalid.empty()?error:invalid;
 				bool warn=!feedback.empty();
 				if(feedback.empty()){
-						time_t first=draft.date;
-						if(first&&draft.cadence==2&&book->workday)
-								for(int i=0;i<31&&!book->workday(first);++i)first=paw::at(first,1,minute(first));
+						time_t first=editing&&draft.date==initial.date&&draft.cadence==initial.cadence?
+								draft.date:book->firstReminder(draft);
 						if(first)feedback=first<=time(nullptr)?tr(L"已到点 · ",L"Due · "):tr(L"提醒 · ",L"Remind · ");
 						feedback+=details(first,draft.cadence);
 				}
-				a.label(feedback,{20,y,268,34},warn?c.danger:c.detail,12.5f,true);
+				if(!warn&&source==Detect&&choices.size()>1){
+						button(a,NextChoice,{16,y,63,33},num(int(chosen+1))+L"/"+num(int(choices.size()))+L" ›",Chip,0,0,12);
+						a.label(details(draft.date,draft.cadence),{85,y,206,34},c.detail,12.f,true);
+				}else a.label(feedback,{20,y,268,34},warn?c.danger:c.detail,12.5f,true);
 				button(a,Save,{296,y,92,33},editing?tr(L"保存",L"Save"):tr(L"贴上",L"Add"),Primary,0,0,13,int(Mark::enter),
 							 !composing&&len>0&&invalid.empty());
 				if(overdue){
@@ -791,7 +863,8 @@ class Panel {
 						if(pressed.id!=k.id)drawSlider(a,k.id);
 				}
 				button(a,Reset,{17,427,93,33},tr(L"恢复默认",L"Reset"),Chip);
-				if(!error.empty())a.label(error,{112,427,178,33},c.danger,12);
+				if(book->readOnly)a.label(tr(L"只读，请回纸盒重读。",L"Read-only. Reload notes."),{112,427,178,33},c.danger,12);
+				else if(!error.empty())a.label(error,{112,427,178,33},c.danger,12);
 				else if(shortcut)button(a,Shortcut,{138,427,128,33},tr(L"设置快捷键",L"Set Shortcut"),Plain,0,c.detail,12.5f);
 				button(a,Save,{294,427,93,33},tr(L"保存",L"Save"),Primary);
 		}
@@ -835,14 +908,22 @@ class Panel {
 				if(k.id==Repeat)y=103;
 				else if(y+h+8>height)y=std::max(8,at->r.y-h-3);
 				pop.pos={x,y,width,h};
+				const bool keyboard=focus==k;
 				menu=std::move(pop);focus=pressed=hot={};
+				if(keyboard){
+						focus={Option};
+						for(size_t i=0;i<menu.items.size();++i)
+								if(menu.items[i].value==menu.selected)focus={Option+int(i)};
+				}
 				if(k.id==Repeat){fit();SetFocus(win);}else invalidate();
 		}
 		void dismissMenu(){
 				bool resize=menu.cmd==Repeat;
-				menu={};focus=hot={};
+				const bool keyboard=focus.id>=Option;
+				focus=keyboard?Key{menu.cmd,menu.row}:Key{};
+				menu={};hot={};
 				if(resize)fit();else invalidate();
-				if(input)SetFocus(input);
+				if(input&&!keyboard)SetFocus(input);
 		}
 		void drawMenu(Canvas& a){
 				Rect r=menu.pos;
@@ -924,8 +1005,18 @@ class Panel {
 				}
 				invalidate();
 		}
+		void resetChangedList(){
+				menu={};deleting=0;endGesture();hot=focus={};refresh();
+		}
 		void run(Key k){
 				int n=k.id;Id id=k.row;
+				// A second window or a repeat can change the task after
+				// mouse-down. Resolve the occurrence before a destructive action.
+				if(page==List&&(id||n==Undo||menu.cmd==More)&&!book->readOnly){
+						if(!book->refresh()){record(false);return;}
+						if(revision!=book->revision){resetChangedList();return;}
+				}
+				if(blocked(n))return;
 				if(menu.cmd){choose(n-Option);return;}
 				if(composing)return;
 				if(n>=Segment&&n<StepUp){part=n-Segment;digits=0;focus=k;invalidate();return;}
@@ -938,22 +1029,68 @@ class Panel {
 				if(n>=Weekday&&n<Weekday+7)options.weekdays^=1<<((n-Weekday+1)%7);
 				if(n>=Schedule&&n<Schedule+3){options.schedule=n-Schedule;fit();}
 				if(n==Complete||n==Dismiss||n==Snooze){
-						if(page==Edit&&dirty())return;
+						if(page==Edit){
+								if(dirty())return;
+								if(!book->refresh()){record(false);return;}
+								const auto* live=book->get(id);
+								if(!live||live->completed||editing!=id||initial.title!=live->title||
+								   initial.date!=live->date||initial.cadence!=live->cadence){
+										error=tr(L"便签已变更，请重新打开。",L"Note changed. Reopen it first.");
+										overdue=false;fit();return;
+								}
+						}
 						bool ok=n==Complete?book->complete(id):n==Dismiss?book->dismiss(id):book->snooze(id);
 						if(record(ok)&&page==Edit)cancel();
 						return;
 				}
 				switch(n){
+				case Reload:{
+					if(!canReload())return;
+					if(!book->reload()){
+						error=book->message(english);
+						refresh();return;
+					}
+					if(reloaded)reloaded();
+					deleting=0;error.clear();focus=pressed=hot={};scroll=0;
+					if(changed)changed();
+					if(!book->prefs.enabled)close();else refresh();
+					return;
+				}
 				case Close:cancel();return;
 				case NewNote:beginEdit(0,true);return;
 				case Modify:beginEdit(id,true);return;
-				case Quiet:record(book->silence(!book->quiet()));return;
+				case QuietHere:case ResumeHere:{
+					const bool start=n==QuietHere;
+					const auto now=time(nullptr);
+					if(shownQuietEnd!=book->quietEnd(now)){resetChangedList();return;}
+					if(book->silenceHere(start,now)){
+						if(changed)changed();
+						if(start)close();else refresh();
+					}
+					return;
+				}
+				case Quiet:{
+					const auto now=time(nullptr);
+					if(shownQuietEnd!=book->quietEnd(now)||book->localQuiet(now)){resetChangedList();return;}
+					const bool start=shownQuietEnd==0;
+					if(record(book->silence(start,now))&&start)close();
+					return;
+				}
 				case Drink:record(book->drank());return;
 				case HealthButton:beginHealth(true);return;
+				case NextChoice:
+						if(source==Detect&&!choices.empty()){
+								chosen=(chosen+1)%choices.size();
+								draft.date=choices[chosen].date;draft.cadence=choices[chosen].cadence;
+								invalidate();
+						}
+						return;
 				case Water:case Stretch:case Sort:case More:case Repeat:openMenu(k);return;
 				case OpenList:case CompletedList:done=n==CompletedList;scroll=0;deleting=0;error.clear();refresh();return;
-				case ConfirmErase:deleting=id;break;
-				case Keep:deleting=0;break;
+				case ConfirmErase:deleting=id;focus={Keep,id};break;
+				case Keep:
+						if(deleting)focus={done?ConfirmErase:More,deleting};
+						deleting=0;break;
 				case Erase:if(deleting==id){deleting=0;record(book->erase(id));}return;
 				case Undo:record(book->undo());return;
 				case Pin:if(auto item=book->get(id))record(book->pin(id,!item->pinned));return;
@@ -1015,7 +1152,7 @@ class Panel {
 						Canvas a(buffer,scale*fac,english);
 						a.g.Clear(paper::rgb(c.rule));
 						a.box({0,0,width,height},c.sheet,18,c.rule,1);
-						a.cat();a.label(pageTitle(),{59,8,170,35},c.ink,16.5f,true);
+						a.pet(dog);a.label(pageTitle(),{59,8,170,35},c.ink,16.5f,true);
 						button(a,Close,{358,10,34,34},L"",Plain,0,c.detail,13,int(Mark::close));
 						switch(page){
 								case List:drawList(a);break;
@@ -1088,6 +1225,58 @@ class Panel {
 		}
 		static bool sliderId(int id){return id>=SizeSlider&&id<=RightSlider;}
 		bool isSegment()const{return focus.id>=Segment&&focus.id<StepUp;}
+		// The pointer sees clipped rectangles. Keyboard traversal needs
+		// the whole task list, including the tall rows in the archive.
+		bool listKey(WPARAM vk){
+				if(page!=List||menu.cmd||rows.empty())return false;
+				const int count=int(rows.size());
+				Key next{};
+				if(vk==VK_TAB){
+						std::vector<Key> order;
+						for(const auto& hit:hits)
+								if(!hit.key.row&&hit.key.id!=Scroll&&hit.key.id!=Undo&&hit.key.id!=Reload)order.push_back(hit.key);
+						for(const auto& n:rows){
+								auto add=[&](int cmd){if(!blocked(cmd))order.push_back({cmd,n.id});};
+								if(n.id==deleting){add(Keep);add(Erase);}
+								else if(done)add(ConfirmErase);
+								else {add(Complete);add(Modify);add(More);}
+						}
+						for(const auto& hit:hits)if(hit.key.id==Undo||hit.key.id==Reload)order.push_back(hit.key);
+						if(order.empty())return true;
+						const bool back=GetKeyState(VK_SHIFT)<0;
+						auto i=std::find(order.begin(),order.end(),focus);
+						if(back)next=i==order.begin()?order.back():*(i-1);
+						else next=i==order.end()||i+1==order.end()?order.front():*(i+1);
+				}else{
+						if(!focus.row)return false;
+						int at=0;while(at<count&&rows[at].id!=focus.row)++at;
+						if(at==count)return false;
+						if(vk==VK_HOME)at=0;
+						else if(vk==VK_END)at=count-1;
+						else if(vk==VK_UP||vk==VK_DOWN)at=std::clamp(at+(vk==VK_UP?-1:1),0,count-1);
+						else if(vk==VK_PRIOR||vk==VK_NEXT){
+								int step=vk==VK_PRIOR?-1:1;
+								for(int travel=0;travel<view&&at+step>=0&&at+step<count;at+=step)
+										travel+=heights[at];
+						}else return false;
+						int cmd=focus.id==Erase||focus.id==Keep?(done?ConfirmErase:Modify):focus.id;
+						if(rows[at].id==deleting)cmd=Keep;
+						if(blocked(cmd))return false;
+						next={cmd,rows[at].id};
+				}
+				if(next.row){
+						int y=0;
+						for(int i=0;i<count;++i){
+								if(rows[i].id==next.row){
+										scrollTo(std::clamp(scroll,y+heights[i]-view,y));
+										break;
+								}
+								y+=heights[i];
+						}
+				}
+				focus=next;digits=0;SetFocus(win);invalidate();
+				return true;
+		}
 		void key(WPARAM vk,LPARAM flags=0){
 				// One physical press for commands. Repeating navigation, numeric
 				// entry and slider steps still use the system keyboard rate.
@@ -1101,7 +1290,16 @@ class Panel {
 				// Hit targets may just have changed after completing or archiving a row.
 				UpdateWindow(win);
 				if(focus.id&&std::none_of(hits.begin(),hits.end(),[&](const Hit& h){return h.key==focus;}))focus={};
-				if(vk==VK_ESCAPE){cancel();return;}
+				if(vk==VK_ESCAPE){
+						if(!menu.cmd&&page==List&&deleting)run({Keep,deleting});
+						else cancel();
+						return;
+				}
+				if(menu.cmd&&(vk==VK_HOME||vk==VK_END)){
+						focus={vk==VK_HOME?int(Option):Option+int(menu.items.size())-1};
+						invalidate();return;
+				}
+				if(listKey(vk))return;
 				if(vk==VK_TAB||((vk==VK_UP||vk==VK_DOWN)&&menu.cmd)){
 						int step=(vk==VK_UP||(vk==VK_TAB&&(GetKeyState(VK_SHIFT)&0x8000)))?-1:1;
 						int n=int(hits.size()),i=step>0?-1:0;
@@ -1146,12 +1344,23 @@ class Panel {
 						if(vk==VK_END)scrollTo(content);
 				}
 		}
+		// The audio sample can change between press and release, before
+		// the next paint. Closing a private page also parks its draft.
+		bool blockPrivateAction(){
+			if(!audioBlocked||!audioBlocked())return false;
+			const bool blocked=page==Edit||page==List;
+			protectAudio();
+			return blocked;
+		}
 		LRESULT dispatch(UINT m,WPARAM w,LPARAM l){
 				// Esc, mouse-up and WM_CLOSE can arrive after the panel was hidden.
 				// They must not reopen the list, commit a change or discard an edit.
 				if((m==WM_CLOSE||m==WM_KEYDOWN||m==WM_LBUTTONDOWN||m==WM_LBUTTONUP||
 					m==WM_MOUSEWHEEL||m==WM_MOUSEMOVE)&&(sharing||!visible()))return 0;
-				if(sharing&&(m==WM_PRINT||m==WM_PRINTCLIENT))return 0;
+				if((m==WM_PRINT||m==WM_PRINTCLIENT)&&(sharing||!visible()))return 0;
+				if((m==WM_CLOSE||m==WM_KEYDOWN||m==WM_LBUTTONDOWN||m==WM_LBUTTONUP||
+					m==WM_MOUSEWHEEL||m==WM_MOUSEMOVE||m==WM_PRINT||m==WM_PRINTCLIENT)&&
+					blockPrivateAction())return 0;
 				switch(m){
 				case WM_ERASEBKGND:return 1;
 				case WM_PAINT:{
@@ -1288,7 +1497,8 @@ class Panel {
 				return DefWindowProcW(win,m,w,l);
 		}
 public:
-		std::function<void()> changed,shortcut;
+		std::function<void()> changed,shortcut,reloaded;
+		std::function<bool()> audioBlocked;
 		std::function<int(Id)> wallStatus;
 		std::function<void(Id,bool)> raise;
 		std::function<void(Gdiplus::Graphics&,const NotePreview&,bool)> sample;
@@ -1301,11 +1511,22 @@ public:
 				if(cardBrush)DeleteObject(cardBrush);
 		}
 		void bind(Book& b){book=&b;}
+		void setForm(bool canine){if(dog!=canine){dog=canine;invalidate();}}
+		bool hasAttachedDraft()const {
+			return (page==Edit&&keepDraft&&editing&&dirty())||
+				std::any_of(pending.begin(),pending.end(),[](const PendingEdit& d){return d.id!=0;});
+		}
 		HWND hwnd() const{return win;}
+		bool focusedEditor(HWND h)const{return h&&h==input&&page==Edit&&visible()&&!sharing&&!suspended;}
+		bool composingText()const{return composing;}
 		bool visible() const{return win&&IsWindowVisible(win);}
 		void setSharing(bool active){
 				sharing=active;
 				if(active)close();
+		}
+		void protectAudio(){
+				toList=false;
+				if((visible()||suspended)&&(page==Edit||page==List))close();
 		}
 		void close(){
 				toList=false;
@@ -1313,6 +1534,7 @@ public:
 				if(!win)return;
 				endGesture();
 				parkDraft();
+				saveTarget=saveProposal={};
 				ShowWindow(win,SW_HIDE);
 				KillTimer(win,1);
 				menu={};pressed=hot=focus={};
@@ -1333,13 +1555,26 @@ public:
 				if(!visible())return;
 				if(relabel&&!composing)fit();
 				auto now=time(nullptr);
+				if(page==Edit&&editing&&!composing&&!pressed.id&&!menu.cmd){
+						const auto* n=book->get(editing);
+						bool due=n&&!n->completed&&n->date&&n->date<=now;
+						if(overdue!=due){overdue=due;fit();}
+				}
 				if(page==Health&&now!=healthChecked){
 						healthChecked=now;
 						if(lastHealthHint!=healthHint(now))invalidate();
 				}
+				if(page==List&&(lastReadOnly!=book->readOnly||
+				   (revision!=book->revision&&(deleting||pressed.id||menu.cmd==More)))){
+						resetChangedList();return;
+				}
 				if(page==List&&(revision!=book->revision||undo!=book->canUndo()||lastQuiet!=book->quiet()||now>=updateAt))refresh();
 		}
 		void quickEntry(RECT at){
+				if(book&&book->readOnly&&!hasDraft(0)){
+					if(visible())SetForegroundWindow(win);else if(!suspended)drawer(at);
+					return;
+				}
 				if(!visible()){if(!suspended)edit(at);return;}
 				if(page==List&&!deleting&&!menu.cmd)beginEdit(0,true);
 				else SetForegroundWindow(win);
@@ -1347,7 +1582,10 @@ public:
 		void drawer(RECT at){
 				anchor=at;done=false;scroll=0;show(List,false);
 		}
-		void edit(RECT at,Id id=0){anchor=at;if(book)beginEdit(id,false);}
+		void edit(RECT at,Id id=0){
+			if(book&&book->readOnly&&!id&&!hasDraft(0)){drawer(at);return;}
+			anchor=at;if(book)beginEdit(id,false);
+		}
 		void health(RECT at){anchor=at;if(book)beginHealth(false);}
 		void appearance(RECT at){anchor=at;if(book){options=book->prefs;show(Appearance,false);}}
 };

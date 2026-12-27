@@ -61,16 +61,13 @@ struct IAudioMeterInformation : IUnknown {
 };
 #endif
 
-#ifndef AUDCLNT_S_NO_SINGLE_PROCESS
-#define AUDCLNT_S_NO_SINGLE_PROCESS ((HRESULT)0x0889000dL)
-#endif
-
 namespace meeting_audio {
 
 struct Sample {
   bool playing = false;
   bool sessionActive = false;
   bool accessDenied = false;
+  bool unavailable = false;
 };
 
 namespace detail {
@@ -142,9 +139,11 @@ enum class SessionStatus { Ignored, ActiveSilent, ActiveAudible };
 
 inline SessionStatus inspectSession(IAudioSessionControl& session, IMMDevice& device,
                   EndpointMeterState& epMeter, DWORD ownPid,
-                  bool catHoldingAudio, bool& denied) {
+                  bool& denied) {
   AudioSessionState state = AudioSessionStateInactive;
-  if (FAILED(session.GetState(&state)) || state != AudioSessionStateActive) {
+  const HRESULT stateResult = session.GetState(&state);
+  denied |= (stateResult == E_ACCESSDENIED);
+  if (FAILED(stateResult) || state != AudioSessionStateActive) {
     return SessionStatus::Ignored;
   }
 
@@ -160,12 +159,8 @@ inline SessionStatus inspectSession(IAudioSessionControl& session, IMMDevice& de
   if (pid != 0 && pid == ownPid) {
     return SessionStatus::Ignored;
   }
-  if (hr == E_ACCESSDENIED) {
-  } else if (FAILED(hr)) {
-    return SessionStatus::Ignored;
-  } else if (pid == 0 && hr != AUDCLNT_S_NO_SINGLE_PROCESS) {
-    if (catHoldingAudio) return SessionStatus::Ignored;
-  }
+  // Some managed sessions deny PID lookup but still report a playback level.
+  if (FAILED(hr) && hr != E_ACCESSDENIED) return SessionStatus::Ignored;
 
   ComPtr<ISimpleAudioVolume> volume;
   if (SUCCEEDED(session.QueryInterface(sessionVolumeId, volume.address())) && volume &&
@@ -179,21 +174,26 @@ inline SessionStatus inspectSession(IAudioSessionControl& session, IMMDevice& de
   if (SUCCEEDED(hr) && meter) {
     UINT channels = 0;
     float peak = 0.0f;
-    if (SUCCEEDED(meter->GetMeteringChannelCount(&channels)) && channels > 0 &&
-      SUCCEEDED(meter->GetPeakValue(&peak)) && peak > 0.0001f) {
-      return SessionStatus::ActiveAudible;
+    hr = meter->GetMeteringChannelCount(&channels);
+    if (SUCCEEDED(hr) && channels > 0) {
+      hr = meter->GetPeakValue(&peak);
+      // A working per-session meter knows which application is silent.
+      // The endpoint also mixes system sounds and unrelated sessions.
+      if (SUCCEEDED(hr) && peak >= 0 && peak <= 1)
+        return peak > 0.0001f ? SessionStatus::ActiveAudible : SessionStatus::ActiveSilent;
     }
+    denied |= (hr == E_ACCESSDENIED);
   }
 
   queryEndpointMeter(device, epMeter);
-  if (!catHoldingAudio && epMeter.supported && epMeter.peak > 0.0001f) {
+  if (epMeter.supported && epMeter.peak > 0.0001f) {
     return SessionStatus::ActiveAudible;
   }
 
   return SessionStatus::ActiveSilent;
 }
 
-inline bool inspectDevice(IMMDevice& device, DWORD ownPid, bool catHoldingAudio,
+inline bool inspectDevice(IMMDevice& device, DWORD ownPid,
              bool& anySessionActive, bool& denied) {
   ComPtr<IAudioEndpointVolume> volume;
   if (SUCCEEDED(device.Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
@@ -224,7 +224,7 @@ inline bool inspectDevice(IMMDevice& device, DWORD ownPid, bool catHoldingAudio,
     denied |= (hr == E_ACCESSDENIED);
     if (FAILED(hr) || !session) continue;
 
-    const SessionStatus status = inspectSession(*session, device, epMeter, ownPid, catHoldingAudio, denied);
+    const SessionStatus status = inspectSession(*session, device, epMeter, ownPid, denied);
     if (status == SessionStatus::ActiveAudible) {
       anySessionActive = true;
       return true;
@@ -237,28 +237,30 @@ inline bool inspectDevice(IMMDevice& device, DWORD ownPid, bool catHoldingAudio,
 }
 } // namespace detail
 
-inline Sample sampleExternalPlayback(bool catHoldingAudio = false) {
+inline Sample sampleExternalPlayback() {
   using namespace detail;
   ComPtr<IMMDeviceEnumerator> enumerator;
   HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                  __uuidof(IMMDeviceEnumerator), enumerator.address());
-  if (FAILED(hr) || !enumerator) return {false, false, hr == E_ACCESSDENIED};
+  if (FAILED(hr) || !enumerator) return {false, false, hr == E_ACCESSDENIED, true};
 
   ComPtr<IMMDeviceCollection> devices;
   hr = enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, devices.out());
-  if (FAILED(hr) || !devices) return {false, false, hr == E_ACCESSDENIED};
+  if (FAILED(hr) || !devices) return {false, false, hr == E_ACCESSDENIED, true};
 
   UINT deviceCount = 0;
   hr = devices->GetCount(&deviceCount);
-  if (FAILED(hr)) return {false, false, hr == E_ACCESSDENIED};
+  if (FAILED(hr)) return {false, false, hr == E_ACCESSDENIED, true};
 
   const DWORD ownPid = GetCurrentProcessId();
   bool denied = false;
   bool anySessionActive = false;
   for (UINT deviceIndex = 0; deviceIndex < deviceCount; ++deviceIndex) {
     ComPtr<IMMDevice> device;
-    if (FAILED(devices->Item(deviceIndex, device.out())) || !device) continue;
-    if (inspectDevice(*device, ownPid, catHoldingAudio, anySessionActive, denied)) {
+    hr = devices->Item(deviceIndex, device.out());
+    denied |= (hr == E_ACCESSDENIED);
+    if (FAILED(hr) || !device) continue;
+    if (inspectDevice(*device, ownPid, anySessionActive, denied)) {
       return {true, true, false};
     }
   }

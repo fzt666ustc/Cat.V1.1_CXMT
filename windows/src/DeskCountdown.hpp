@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <objidl.h>
 #include <gdiplus.h>
+#include "CjkFace.hpp"
 #include "../../shared/SkinSpec.hpp"
 #endif
 
@@ -156,8 +157,8 @@ inline Gdiplus::Bitmap* calendarTile(const SkinDecoration& d,std::time_t now) {
   g.ScaleTransform(2,2);g.TranslateTransform(-12,-22);
   SolidBrush white(Color(255,255,255,255)), green(Color(255,24,115,99)), jade(Color(255,20,87,73)), purple(Color(255,86,53,104));
   g.FillRectangle(&white,12,58,136,60);
-  FontFamily ui(L"Microsoft YaHei UI"), regular(L"Microsoft YaHei"), song(L"SimSun");
-  const auto* family=ui.IsAvailable()?&ui:regular.IsAvailable()?&regular:song.IsAvailable()?&song:nullptr;
+  FontFamily ui(paw::paper::speechFace()), regular(L"Microsoft YaHei"), song(L"SimSun");
+  const auto* family=paw::paper::hasSpeechFace()&&ui.IsAvailable()?&ui:regular.IsAvailable()?&regular:song.IsAvailable()?&song:nullptr;
   StringFormat fmt(StringFormat::GenericTypographic());
   fmt.SetAlignment(StringAlignmentCenter);fmt.SetLineAlignment(StringAlignmentCenter);
   fmt.SetFormatFlags(StringFormatFlagsNoWrap|StringFormatFlagsNoClip);

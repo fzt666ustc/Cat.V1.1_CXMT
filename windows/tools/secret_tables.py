@@ -29,6 +29,11 @@ def array(text, name, width=1):
     return [values[i:i+width] for i in range(0, len(values), width)]
 
 
+# Generated payloads repeat in long runs. Wider rows compress better
+# in the complete source ZIP without changing any compiled bytes.
+PAYLOAD_WIDTH = 320
+
+
 def emit(kind, name, values, width):
     items = ["{" + ",".join(map(str, v)) + "}" if isinstance(v, (list, tuple))
              else str(v) for v in values]
@@ -190,7 +195,7 @@ def encode_art(layers):
     return ("// 60 Hz vector layers. Rebuild with windows/tools/secret_tables.py.\n"
             f"inline constexpr unsigned MaxDepth = {max_depth}, MaxWords = {max_words};\n"
             f"inline constexpr unsigned MaxBlock = {max_block}, MaxCols = {max_cols}, MaxSamples = {max_samples};\n"
-            + emit("Track", "Tracks", tracks, 6) + emit("unsigned char", "ArtBytes", payload, 40))
+            + emit("Track", "Tracks", tracks, 6) + emit("unsigned char", "ArtBytes", payload, PAYLOAD_WIDTH))
 
 
 def decode_art(text):
@@ -295,8 +300,8 @@ def encode_pose(doc):
             f'inline constexpr unsigned KeyCount = {len(doc["keys"])};\n'
             + emit("uint16_t", "ranges", ranges, 12) + emit("uint16_t", "scales", scales, 12)
             + emit("Track", "tracks", doc["tracks"], 9)
-            + emit("unsigned char", "TickGaps", times, 40)
-            + emit("unsigned char", "Residuals", values, 40))
+            + emit("unsigned char", "TickGaps", times, PAYLOAD_WIDTH)
+            + emit("unsigned char", "Residuals", values, PAYLOAD_WIDTH))
 
 
 def decode_pose(text):

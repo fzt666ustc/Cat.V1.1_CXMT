@@ -4,7 +4,7 @@
 
 namespace catdesk {
 struct Visit {Target target{};int act=-1;};
-inline Visit choose(const Book& b,const Layout& shown,int day,std::int64_t now,bool night,Reach reach){
+inline Visit choose(const Book& b,const Layout& shown,int day,std::int64_t now,bool night,Reach reach,bool dog=false,int lastGlance=-1){
   if(!b.enabled||!b.care||b.total>=Limit||day!=b.day||now<b.lastVisit||!shown.count)return {};
   const auto dt=now-b.lastVisit;
   int ids[Capacity]{},n=0,obj=-1;
@@ -12,6 +12,22 @@ inline Visit choose(const Book& b,const Layout& shown,int day,std::int64_t now,b
     const auto& it=b.data[k];
     return Target{k,it.stage,shown.items[shown.index(k)].p,it.flowering(k,night)};
   };
+  if(dog){
+    if(dt<1800)return {};
+    const int choices=shown.count-(shown.count>1&&shown.index(lastGlance)>=0?1:0);
+    int next=-1,hits=Limit+1;
+    for(int i=0;i<shown.count;i++){
+      const int k=shown.items[i].id;
+      if(shown.count>1&&k==lastGlance)continue;
+      if(choices>1&&b.total&&k==b.visitors[b.total-1])continue;
+      const int times=int(std::count(b.visitors,b.visitors+b.total,k));
+      if(times<hits){hits=times;next=k;}
+    }
+    if(next<0)return {};
+    const auto target=make(next);
+    for(int a:{Tap,Sniff})if(b.data[next].lastKind!=a&&target.dogCan(a,reach))return {target,a};
+    return {target,Watch};
+  }
   auto waiting=[&](int k,bool regular=false){const auto& p=b.data[k];return p.age-(regular?p.lastOther:p.last);};
   for(int i=0;i<shown.count;i++){
     int k=shown.items[i].id;
@@ -120,6 +136,8 @@ struct Dew {
 constexpr int CarePose=70;
 struct Moment : Visit {
   float t=0,blend=1;
+  bool dog=false;
+  Pos touch{};
   double clock=0;
   float rise(float a,float b)const{return ease((t-a)/(b-a));}
   float hold(float a,float b,float c,float d)const{return rise(a,b)*(1-rise(c,d));}
@@ -211,7 +229,8 @@ struct Moment : Visit {
       case Tap:{
         lift=hold(.59,1.41,3.54,4.53);
         float a=hold(1.31,2,3.16,3.85),b=beat(1.91,2.18,2.43)+.68f*beat(2.83,3.09,3.27);
-        focus=hand;hand.x-=s*(19-12*a-8*b);hand.y+=-13+7*a+6*b;
+        if(dog)hand=touch;
+        focus=hand;hand.x-=s*(19-12*a-8*b);hand.y+=-13+7*a+6*b+(dog?4:0);
         lean=a;roll=.096f*b;v.pupil=.28f*a;v.closure=.76f*beat(3.04,3.27,3.64);
         bow=4*b-2.5f*beat(3.45,3.97,4.76);v.tailY=-12*a-6*b;break;
       }
@@ -296,26 +315,36 @@ struct Moment : Visit {
 };
 struct Director {
   double lastTick=-1,quiet=-1,started=0,stop=-1;
-  bool tried=false,committed=false;
+  bool tried=false,committed=false,drawn=false;
+  int lastGlance=-1;
+  void painted(){
+    if(m.dog&&running()&&m.t>=contact[m.act]&&m.blend>.99f)drawn=true;
+  }
   Moment m;
   bool running()const {return m.act>=0;}
-  void pause(){m={};lastTick=quiet=stop=-1;committed=tried=false;}
+  void pause(){m={};lastTick=quiet=stop=-1;committed=tried=drawn=false;}
   // Exactly one look per natural rest. An aborted approach does not spend
   // a slot. Losing focus, entering a meeting, etc. does not queue a visit.
   bool step(Book& b,const Layout& shown,double now,int day,std::int64_t stamp,
-            bool dark,Reach reach,bool allowed,bool busy,double clock){
+            bool dark,Reach reach,bool allowed,bool busy,double clock,bool dog=false){
     if(!allowed||!b.enabled||!b.care||!shown.count||day!=b.day||
         (lastTick>=0&&(now<lastTick||now-lastTick>=1.5))){pause();return false;}
     lastTick=now;
     if(running()){
       int k=m.target.id,i=shown.index(k);
-      if(i<0||!shown.items[i].p.same(m.target.p)){pause();return false;}
+      if(m.dog!=dog||i<0||!shown.items[i].p.same(m.target.p)){pause();return false;}
       if(busy&&stop<0)stop=now;
       m.blend=stop<0?1:1-ease(float((now-stop)/.19));
       m.t=float(now-started);m.clock=clock;
       if(m.blend<=0||m.t>=duration[m.act]){pause();return false;}
       if(!committed&&stop<0&&m.t>=contact[m.act]){
-        committed=true;
+        // Dogs only use a visit after the contact was actually drawn. An
+        // unreachable planter must not monopolize the next idle interval.
+        if(dog&&!drawn)return false;
+        if(dog&&m.act==Watch&&nearby(k)&&!m.target.dogReachable(reach)){
+          lastGlance=k;return false;
+        }
+        committed=true;lastGlance=-1;
         return b.mark(k,m.act,stamp,day);
       }
       return false;
@@ -325,7 +354,9 @@ struct Director {
     if(tried||now-quiet<6)return false;
     tried=true;
     if(now-quiet>=9)return false;
-    static_cast<Visit&>(m)=choose(b,shown,day,stamp,dark,reach);
+    static_cast<Visit&>(m)=choose(b,shown,day,stamp,dark,reach,dog,lastGlance);
+    m.dog=dog;drawn=false;
+    if(dog&&m.act==Tap)m.touch=m.target.dogTouch(reach);
     started=now;m.clock=clock;return false;
   }
 };

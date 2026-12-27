@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <cmath>
 
 class MeetingAudioTimeline {
 public:
@@ -8,6 +9,19 @@ public:
   }
 
   void update(double now, bool audibleOutput, bool sessionActive) {
+    // Never turn the time spent sleeping or waiting on a device into
+    // evidence of uninterrupted speech. Normal samples are 250 ms apart.
+    if (!std::isfinite(now) || now < 0) { *this = {}; return; }
+    if (lastSampleAt_ >= 0) {
+      const double gap = now - lastSampleAt_;
+      if (gap < 0 || gap >= sessionEndDelay) *this = {};
+      else if (gap > activationDelay) {
+        outputSince_ = -1;
+        activeDuration_ = 0;
+        if (meetingActive() && silenceSince_ < 0) silenceSince_ = lastSampleAt_;
+        lastOutputAt_ = -1;
+      }
+    }
     if (audibleOutput) sessionActive = true;
 
     const double curEndDelay = (meetingActive() && sessionActive) ? sessionEndDelay : endDelay;
@@ -46,7 +60,10 @@ public:
   bool meetingActive() const { return meetingSince_ >= 0; }
   bool headphonesOn() const { return meetingActive() && outputSince_ >= 0; }
   bool shouldAutoTuck(double now) const {
-    return headphonesOn() && now - outputSince_ >= tuckDelay &&
+    // The headphone grace period avoids flicker. It must not by itself
+    // cause a new change in pose after a short notification has finished.
+    return headphonesOn() && lastOutputAt_ == lastSampleAt_ &&
+       now - outputSince_ >= tuckDelay &&
        activeDuration_ >= minActiveForTuck;
   }
   bool overtime(double now) const { return headphonesOn() && now - meetingSince_ >= overtimeDelay; }
@@ -80,8 +97,12 @@ public:
 
     if (!canChange) return Change::None;
     if (state_ == State::PendingRestore) {
+      if (enabled && meetingActive && shouldAutoTuck && !manuallyChanged_) {
+        state_ = State::AutoTucked;
+        return tucked ? Change::None : Change::Tuck;
+      }
       state_ = State::Idle;
-      return Change::Restore;
+      return tucked ? Change::Restore : Change::None;
     }
     if (enabled && shouldAutoTuck && !tucked && state_ == State::Idle && !manuallyChanged_) {
       state_ = State::AutoTucked;

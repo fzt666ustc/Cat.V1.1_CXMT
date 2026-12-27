@@ -19,11 +19,14 @@ enum class PhysicalKey {
   LeftControl, LeftOption, LeftCommand, Space, RightCommand, RightOption, Fn, ArrowLeft, ArrowDown, ArrowRight,
   Grave, RightControl, ForwardDelete,
   F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
-  None
+  PadPlus, PadMultiply,
+  None, Unmarked
 };
 
 inline std::wstring keyBadgeLabel(PhysicalKey k) {
   switch (k) {
+    case PhysicalKey::PadPlus: return L"+";
+    case PhysicalKey::PadMultiply: return L"*";
     case PhysicalKey::Escape: return L"ESC";
     case PhysicalKey::Grave: return L"~";
     case PhysicalKey::K1: return L"1"; case PhysicalKey::K2: return L"2";
@@ -82,9 +85,11 @@ inline std::wstring keyBadgeLabel(PhysicalKey k) {
 
 inline PhysicalKey visualKeyOf(PhysicalKey k) {
   switch (k) {
+    case PhysicalKey::PadPlus:
+    case PhysicalKey::PadMultiply: return PhysicalKey::Unmarked;
     case PhysicalKey::Grave: return PhysicalKey::Escape;
     case PhysicalKey::ForwardDelete: return PhysicalKey::Backspace;
-    case PhysicalKey::RightControl: return PhysicalKey::RightOption;
+    case PhysicalKey::RightControl: return PhysicalKey::Fn;
     case PhysicalKey::F1: return PhysicalKey::K1;
     case PhysicalKey::F2: return PhysicalKey::K2;
     case PhysicalKey::F3: return PhysicalKey::K3;
@@ -193,6 +198,10 @@ inline PhysicalKey mapRawInputKey(USHORT makeCode, USHORT flags, USHORT vkey) {
       case 0x34: return PhysicalKey::Period;
       case 0x35: return PhysicalKey::Slash;
       case 0x36: return PhysicalKey::RightShift;
+      case 0x37: if(vkey==VK_MULTIPLY||!vkey)return PhysicalKey::PadMultiply;break;
+      case 0x4A: return PhysicalKey::Minus;
+      case 0x4E: return PhysicalKey::PadPlus;
+      case 0x56: return PhysicalKey::Backslash;
       case 0x38: return PhysicalKey::LeftOption;   // Left Alt
       case 0x39: return PhysicalKey::Space;
       case 0x3A: return PhysicalKey::CapsLock;
@@ -220,6 +229,47 @@ inline PhysicalKey mapRawInputKey(USHORT makeCode, USHORT flags, USHORT vkey) {
       case 0x52: return PhysicalKey::K0;
       case 0x53: return PhysicalKey::Period;
       default: break;
+    }
+  }
+
+  // Some number pads use extra keys absent from the small painted deck.
+  // Preserve the real badge and shortcut, without lighting an unrelated cap.
+  if(vkey==VK_OEM_NEC_EQUAL)return PhysicalKey::Equal;
+  if(vkey==VK_SEPARATOR)return PhysicalKey::Comma;
+  // Some remote/virtual devices provide only a virtual key. Physical
+  // scan codes still take precedence, including the Num Lock off keypad.
+  if (!makeCode) {
+    if (vkey >= VK_F1 && vkey <= VK_F12) return PhysicalKey(int(PhysicalKey::F1)+vkey-VK_F1);
+    if (vkey >= VK_NUMPAD0 && vkey <= VK_NUMPAD9) vkey = '0' + vkey - VK_NUMPAD0;
+    if (vkey >= '1' && vkey <= '9') return PhysicalKey(int(PhysicalKey::K1)+vkey-'1');
+    switch (vkey) {
+      case '0': return PhysicalKey::K0;
+      case VK_CONTROL: return isE0?PhysicalKey::RightControl:PhysicalKey::LeftControl;
+      case VK_LCONTROL: return PhysicalKey::LeftControl;
+      case VK_RCONTROL: return PhysicalKey::RightControl;
+      case VK_MENU: return isE0?PhysicalKey::RightOption:PhysicalKey::LeftOption;
+      case VK_LMENU: return PhysicalKey::LeftOption;
+      case VK_RMENU: return PhysicalKey::RightOption;
+      case VK_LSHIFT: case VK_SHIFT: return PhysicalKey::LeftShift;
+      case VK_RSHIFT: return PhysicalKey::RightShift;
+      case VK_LWIN: return PhysicalKey::LeftCommand;
+      case VK_RWIN: return PhysicalKey::RightCommand;
+      case VK_CAPITAL: return PhysicalKey::CapsLock;
+      case VK_TAB: return PhysicalKey::Tab;
+      case VK_DELETE: return PhysicalKey::ForwardDelete;
+      case VK_OEM_3: return PhysicalKey::Grave;
+      case VK_OEM_COMMA: return PhysicalKey::Comma;
+      case VK_OEM_PERIOD: case VK_DECIMAL: return PhysicalKey::Period;
+      case VK_OEM_MINUS: case VK_SUBTRACT: return PhysicalKey::Minus;
+      case VK_ADD: return PhysicalKey::PadPlus;
+      case VK_MULTIPLY: return PhysicalKey::PadMultiply;
+      case VK_OEM_PLUS: return PhysicalKey::Equal;
+      case VK_OEM_2: case VK_DIVIDE: return PhysicalKey::Slash;
+      case VK_OEM_1: return PhysicalKey::Semicolon;
+      case VK_OEM_4: return PhysicalKey::LeftBracket;
+      case VK_OEM_5: case VK_OEM_102: return PhysicalKey::Backslash;
+      case VK_OEM_6: return PhysicalKey::RightBracket;
+      case VK_OEM_7: return PhysicalKey::Quote;
     }
   }
 
@@ -292,6 +342,7 @@ public:
   }
 
   static Pt canvasPointForKey(PhysicalKey key) {
+    if (key == PhysicalKey::Unmarked) return screenQuadPoint(-.02f, .5f);
     if (const VisualKeycap* cap = findKeycap(visualKeyOf(key))) {
       Pt c = cap->normalizedCenter();
       return canvasPoint(c.x, c.y);
@@ -321,6 +372,7 @@ public:
     constexpr float wellU0 = 0.31f, wellU1 = 0.95f;
     constexpr float wellV0 = 0.11f, wellV1 = 0.87f;
     PhysicalKey vk = visualKeyOf(key);
+    if (vk == PhysicalKey::Unmarked) return {1, 0, v2KbPoint(.29f,.5f)};
     if (vk == PhysicalKey::Space) {
       float su = wellU0 + (wellU1 - wellU0) * (4.0f / 8.0f);
       float sv = wellV0 + (wellV1 - wellV0) * (3.5f / 4.0f);

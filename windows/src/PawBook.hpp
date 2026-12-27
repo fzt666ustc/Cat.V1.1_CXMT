@@ -15,6 +15,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "PetNames.hpp"
 
 namespace paw {
 using Id = uint64_t;
@@ -98,7 +99,8 @@ inline std::wstring label(time_t date,bool english=false,time_t now=std::time(nu
 		std::swprintf(time,16,L"%02d:%02d",t.tm_hour,t.tm_min);
 		if (dayKey(t)==dayKey(now)) return std::wstring(english?L"Today ":L"今天 ")+time;
 		if (dayKey(t)==dayKey(at(now,1,720))) return std::wstring(english?L"Tomorrow ":L"明天 ")+time;
-		return std::to_wstring(t.tm_mon+1)+L"/"+std::to_wstring(t.tm_mday)+L" "+time;
+		const auto year=t.tm_year==local(now).tm_year?std::wstring{}:std::to_wstring(t.tm_year+1900)+L"/";
+		return year+std::to_wstring(t.tm_mon+1)+L"/"+std::to_wstring(t.tm_mday)+L" "+time;
 }
 inline std::wstring shortLabel(const Note& n,bool english=false,time_t now=std::time(nullptr)) {
 		if (!n.date) return n.pinned?(english?L"Pinned":L"置顶"):(english?L"Note":L"便签");
@@ -108,9 +110,64 @@ inline std::wstring shortLabel(const Note& n,bool english=false,time_t now=std::
 		return s;
 }
 
-// Count surrogate pairs, flags, emoji modifiers and ZWJ sequences as a
-// single character. Reject truncated UTF-16 before serializing a note.
-inline int length(const std::wstring& s) {
+// Keep the v1 file validator independent. Old notes, even ones containing
+// only invisible characters, must not render the entire book unreadable.
+inline bool edgeSpace(unsigned c) {
+    return (c>=9&&c<=13)||c==32||c==0x85||c==0xa0||c==0x1680||(c>=0x2000&&c<=0x200a)||
+           c==0x2028||c==0x2029||c==0x202f||c==0x205f||c==0x3000;
+}
+inline std::wstring normalizedTitle(const std::wstring& s) {
+    size_t i=0,j=s.size();
+    while(i<j&&edgeSpace(s[i]))++i;
+    while(j>i&&edgeSpace(s[j-1]))--j;
+    std::wstring text;text.reserve(j-i);
+    while(i<j){
+        const auto c=s[i++];
+        if(c=='\r'&&i<j&&s[i]=='\n')++i;
+        text+=((c>=9&&c<=13)||c==0x85||c==0x2028||c==0x2029)?L' ':c;
+    }
+    return text;
+}
+inline bool visibleScalar(unsigned cp){
+    static constexpr pet_names::Span invisible[]={
+        {0x34f,0x34f},{0x115f,0x1160},{0x17b4,0x17b5},{0x180b,0x180f},
+        {0x200b,0x200f},{0x2060,0x206f},{0x2800,0x2800},{0x3164,0x3164},
+        {0xfe00,0xfe0f},{0xffa0,0xffa0},{0xfff0,0xfff8},{0xe0000,0xe0fff}
+    };
+    return !edgeSpace(cp)&&!pet_names::has(pet_names::controls,cp)&&!pet_names::has(invisible,cp);
+}
+inline int length(const std::wstring& s,bool* visible=nullptr) {
+    int count=0;
+    bool flag=false,emoji=false,afterJoin=false,link=false,wasControl=false;
+    unsigned prev=0,last=0;
+    if(visible)*visible=false;
+    for(size_t i=0;i<s.size();) {
+        unsigned cp=s[i++];
+        if(cp>=0xd800&&cp<=0xdbff){
+            if(i==s.size()||s[i]<0xdc00||s[i]>0xdfff)return -1;
+            cp=0x10000+((cp-0xd800)<<10)+s[i++]-0xdc00;
+        }else if((cp>=0xdc00&&cp<=0xdfff)||cp==0)return -1;
+        if(visible&&!*visible&&visibleScalar(cp))*visible=true;
+        const bool tag=cp>=0xe0020&&cp<=0xe007f;
+        const bool extend=pet_names::has(pet_names::marks,cp)||cp==0x200c||tag;
+        const bool join=cp==0x200d,regional=cp>=0x1f1e6&&cp<=0x1f1ff;
+        const bool control=!extend&&!join&&pet_names::has(pet_names::controls,cp);
+        const auto next=pet_names::jamo(cp);
+        const bool syllable=(prev==1&&(next==1||next==2||next>=4))||
+                 ((prev==2||prev==4)&&(next==2||next==3))||((prev==3||prev==5)&&next==3);
+        const bool pict=pet_names::pictogram(cp)&&!regional;
+        const bool continuation=extend||join||syllable||(regional&&flag)||(afterJoin&&pict)||
+                                (link&&cp>=0x915&&cp<=0x939);
+        if(!count||((wasControl||control||!continuation)&&!(last==13&&cp==10)))++count;
+        flag=regional&&!flag;prev=next;last=cp;wasControl=control;
+        afterJoin=join&&emoji;
+        if(!join&&!extend){emoji=pict;link=false;}
+        if(cp==0x94d)link=true;
+    }
+    return count;
+}
+
+inline int storageLength(const std::wstring& s) {
 		int count=0;
 		bool joined=false, flag=false;
 		for (size_t i=0;i<s.size();++i) {
@@ -160,6 +217,8 @@ inline int numeral(wchar_t c) {
 struct Expression {
 		std::wstring s;
 		size_t start=0,end=0;
+		bool nextDay=false;
+		int lead=0;
 		explicit Expression(const std::wstring& text):s(text) {
 				for (auto& c:s) {
 						if (c>=0xff01 && c<=0xff5e) c-=0xfee0;
@@ -197,7 +256,7 @@ struct Expression {
 				static const wchar_t* en[]={L"sunday",L"monday",L"tuesday",L"wednesday",L"thursday",L"friday",L"saturday"};
 				for (size_t i=0;i<s.size();++i) {
 						size_t p=i;
-						if (take(p,L"周") || take(p,L"星期")) {
+						if (take(p,L"周") || take(p,L"星期") || take(p,L"礼拜")) {
 								int d=ch(p)==L'天'||ch(p)==L'日'?7:numeral(ch(p));
 								if (d>=1 && d<=7) {if (last) *last=p+1; return d%7;}
 						}
@@ -221,6 +280,7 @@ struct Expression {
 						bool one=en && take(p,L"one",true);
 						int val=(half||one)?1:number(p,6,en);
 						if (val<0) continue;
+						const bool plusHalfHour=!half&&(take(p,L".5")||(en&&one&&take(p,L" and a half",true)));
 						p=spaces(p);
 						int unit=0,extra=0;
 						// A space between the hour and minute must not silently shorten
@@ -265,6 +325,12 @@ struct Expression {
 								p=spaces(p);
 								if (!take(p,L"之")) take(p,L"以");
 								if (!take(p,L"后")) continue;
+								// In 九点三十分后 the minutes belong to the clock.
+								if(unit==1 && i && (ch(i-1)==L'点'||ch(i-1)==L'时') && s.find(L'钟',i)>p)continue;
+						}
+						if (plusHalfHour) {
+								if (unit!=60 || extra) continue;
+								extra=30;
 						}
 						if (unit) {start=i; end=p; return half?unit/2:val*unit+extra;}
 				}
@@ -322,6 +388,29 @@ struct Expression {
 				}
 				return false;
 		}
+		// A duration directly after 下班前/后 overrides the default lead.
+		// Don't consume the quantity of work in e.g. 下班前3份报告.
+		int shiftOffset(size_t& pos) const {
+				auto p=spaces(pos);
+				bool half=take(p,L"半");
+				int n=half?0:number(p,3);
+				if(n<0)return -1;
+				p=spaces(p);
+				if(take(p,L"个"))p=spaces(p);
+				if(!half)half=take(p,L"半");
+				if(take(p,L"小时")){
+						n=n*60+(half?30:0);
+						size_t q=spaces(p);
+						int extra=number(q,2);
+						q=spaces(q);
+						if(!half&&extra>=0&&extra<60&&take(q,L"分")){take(q,L"钟");p=q;n+=extra;}
+				}else if(!half&&take(p,L"刻钟"))n*=15;
+				else if(!half&&take(p,L"分钟")){}
+				else return -1;
+				if(n>1440)return -1;
+				pos=p;
+				return n;
+		}
 		int clock(int offwork) {
 				size_t afterWeek=0;
 				weekday(&afterWeek);
@@ -346,7 +435,7 @@ struct Expression {
 								} else if (mode==1) {
 										if (take(p,L"点")) {
 												// “三点建议” and “两点要求” describe a list, not 03:00.
-												if (!digit(ch(i)) && !has({L"上午",L"下午",L"早上",L"晚上",L"凌晨",L"今天",L"明天"})) {
+												if (!has({L"上午",L"下午",L"早上",L"晚上",L"凌晨",L"今天",L"明天",L"后天",L"中午",L"午夜",L"今晚",L"明晚",L"周",L"星期"})) {
 														auto q=spaces(p);
 														if(take(q,L"建议")||take(q,L"要求")||take(q,L"意见")||take(q,L"注意事项")||
 																take(q,L"说明")||take(q,L"原因")||take(q,L"想法")) continue;
@@ -366,7 +455,7 @@ struct Expression {
 												else if(spaced){m=0;p=hourEnd;}
 										}
 								}
-								if (h>23 || m<0 || m>59) return -1;
+								if (h>23 || m<0 || m>59) { if(mode==2)continue; return -1; }
 								size_t q=spaces(p);
 								if (mode!=1 && (take(q,L"am",true) || take(q,L"pm",true))) {
 										if (h<1 || h>12) return -1;
@@ -383,20 +472,45 @@ struct Expression {
 										}
 										auto period=[&](const wchar_t* tag){return best && !s.compare(best-2,2,tag);};
 										bool night=period(L"晚上")||period(L"今晚")||period(L"明晚");
-										if(h==12 && (period(L"凌晨")||period(L"午夜")||night))h=0;
+										if((h==12||h==0) && (period(L"凌晨")||period(L"午夜")||night)){h=0;nextDay=night||period(L"午夜");}
 										else if(h<12 && (night||period(L"下午")||period(L"傍晚")||(h<5&&period(L"中午"))))h+=12;
 								}
 								start=i; end=p; return h*60+m;
 						}
 				}
-				for (auto token:{L"下班",L"before work ends",L"end of work"}) {
-						auto i=s.find(token);
-						if (i!=s.npos) {
-								start=i; end=i+std::wcslen(token); take(end,L"前");
-								return (offwork+1430)%1440;
+				for(size_t i=0;i<s.size();++i){
+						size_t p=i;
+						bool before=false;
+						if(take(p,L"下班")){
+								p=spaces(p);if(!take(p,L"之"))take(p,L"以");
+								before=take(p,L"前");
+								if(before?(ch(p)==L'后'||ch(p)==L'往'):!take(p,L"后"))continue;
+						}else{
+								if(i&&word(ch(i-1)))continue;
+								before=take(p,L"before work ends",true);
+								if(!before&&!take(p,L"after work ends",true)&&!take(p,L"after work",true)&&!take(p,L"end of work",true))continue;
 						}
+						const int offset=shiftOffset(p);
+						start=i;end=p;lead=offset>=0?(before?offset:-offset):(before?10:0);
+						return offwork>=0&&offwork<1440?offwork:1050;
 				}
 				return -1;
+		}
+		bool workDay()const{
+				if(has({L"weekdays",L"every weekday"}))return true;
+				for(size_t i=s.find(L"工作日");i!=s.npos;i=s.find(L"工作日",i+3)){
+						auto j=i;while(j&&ch(j-1)==' ')--j;
+						if(j&&ch(j-1)==L'个')--j;
+						if((j&&ch(j-1)==L'每')||ch(i+3)<0x3400||ch(i+3)>0x9fff||numeral(ch(i+3))>=0)return true;
+						for(auto tag:{L"早上",L"今早",L"明早",L"上午",L"凌晨",L"午夜",L"中午",L"下午",L"晚上",L"傍晚",L"今晚",L"明晚",L"重复",L"提醒",L"下班"})
+								if(!s.compare(i+3,2,tag))return true;
+				}
+				return false;
+		}
+		bool hasDay(time_t now)const{
+				time_t date=0;
+				return weekday()>=0||workDay()||calendar(now,0,date)||has({L"今早",L"今天",L"今晚",L"明天",L"明早",L"明晚",L"明日",L"后天",
+							L"每天",L"每日",L"today",L"tomorrow",L"daily",L"weekly"});
 		}
 };
 } // detail
@@ -410,13 +524,13 @@ inline std::wstring shortTitle(const Note& n) {
 		if(s.start) s.calendar(n.date,0,explicitDate,&i);
 		while ((i=s.spaces(i))<s.start) {
 				size_t old=i;
-				for (auto v:{L"明天",L"后天",L"今天",L"明日",L"每天",L"每日",L"工作日",L"早上",L"明早",L"今早",L"明晚",L"今晚",
+				for (auto v:{L"明天",L"大后天",L"后天",L"午夜",L"每个工作日",L"今天",L"明日",L"每天",L"每日",L"工作日",L"早上",L"明早",L"今早",L"明晚",L"今晚",
 										L"上午",L"下午",L"中午",L"傍晚",L"晚上",L"凌晨",L"tomorrow ",L"today ",L"daily ",L"weekdays ",L"every ",L"at "}) {
 						if (s.take(i,v)) break;
 				}
 				if (i==old) {
-						if (!s.take(i,L"每个") && !s.take(i,L"每")) s.take(i,L"下");
-						if (s.take(i,L"星期") || s.take(i,L"周")) ++i;
+						if (!s.take(i,L"每个") && !s.take(i,L"每")) if (!s.take(i,L"下个")) s.take(i,L"下");
+						if (s.take(i,L"星期") || s.take(i,L"周") || s.take(i,L"礼拜")) ++i;
 						else return n.title;
 				}
 		}
@@ -445,7 +559,7 @@ inline bool validPoint(float x,float y) {
 inline bool valid(const Draft& d) {
 		if (d.title.size()>2048 || d.title.empty() || d.cadence<0 || d.cadence>3 ||
 				(d.cadence && !d.date) || d.color<0 || d.color>3 || !validTime(d.date)) return false;
-		int size=length(d.title);
+		int size=storageLength(d.title);
 		return size>0 && size<=45 && !trim(d.title).empty();
 }
 inline bool priority(const Note& a,const Note& b) {
@@ -547,31 +661,55 @@ inline bool encode(State& s,Bytes& data) {
 		return true;
 }
 enum class Read {missing,invalid,newer,good};
-inline Read read(const std::wstring& file,Bytes& data,State& s) {
-		DWORD attrs=GetFileAttributesW(file.c_str());
-		if (attrs==INVALID_FILE_ATTRIBUTES) {
-				DWORD e=GetLastError();
-				return (e==ERROR_FILE_NOT_FOUND||e==ERROR_PATH_NOT_FOUND)?Read::missing:Read::invalid;
+struct Snapshot {
+	bool accessible=false,present=false;
+	Bytes bytes;
+	static Snapshot capture(const std::wstring& path) {
+		Snapshot s;
+		HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+		if(f==INVALID_HANDLE_VALUE){
+			DWORD e=GetLastError();
+			s.accessible=(e==ERROR_FILE_NOT_FOUND||e==ERROR_PATH_NOT_FOUND);
+			return s;
 		}
-		if (attrs&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) return Read::invalid;
-		HANDLE f=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
-		if (f==INVALID_HANDLE_VALUE) return Read::invalid;
-		LARGE_INTEGER len{};
-		bool good=GetFileSizeEx(f,&len) && len.QuadPart>=12 && len.QuadPart<=int64_t(maxBytes);
-		DWORD got=0;
-		if (good) {
-				data.resize(size_t(len.QuadPart));
-				good=ReadFile(f,data.data(),DWORD(data.size()),&got,nullptr) && got==data.size();
+		s.present=true;
+		LARGE_INTEGER size{};
+		BY_HANDLE_FILE_INFORMATION info{};
+		if(GetFileInformationByHandle(f,&info)&&!(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&
+		   GetFileSizeEx(f,&size)&&size.QuadPart>=0&&size.QuadPart<=int64_t(maxBytes)){
+			DWORD got=0;
+			s.bytes.resize(size_t(size.QuadPart));
+			s.accessible=s.bytes.empty()||(ReadFile(f,s.bytes.data(),DWORD(s.bytes.size()),&got,nullptr)&&got==s.bytes.size());
 		}
 		CloseHandle(f);
-		if (!good) return Read::invalid;
-		uint32_t header[3]{};
-		std::memcpy(header,data.data(),12);
-		if (header[0]!=magic) return Read::invalid;
-		if (header[1]!=format) return Read::newer;
-		if (header[2]!=checksum(data) || !Stream{data,true}.transfer(s)) return Read::invalid;
+		return s;
+	}
+	bool same(const Snapshot& other) const {
+		return accessible&&other.accessible&&other.present==present&&bytes==other.bytes;
+	}
+	Read decode(State& state) {
+		if(!accessible)return Read::invalid;
+		if(!present)return Read::missing;
+		if(bytes.size()<12)return Read::invalid;
+		uint32_t header[3]{};std::memcpy(header,bytes.data(),12);
+		if(header[0]!=magic)return Read::invalid;
+		if(header[1]!=format)return Read::newer;
+		if(header[2]!=checksum(bytes)||!Stream{bytes,true}.transfer(state))return Read::invalid;
 		return Read::good;
-}
+	}
+};
+// The two data files are replaced during a commit. Keep the lock on a
+// stable empty file instead, and never wait for another process in the UI.
+struct WriteGuard {
+	HANDLE file=INVALID_HANDLE_VALUE;
+	explicit WriteGuard(const std::wstring& dir){
+		file=CreateFileW((dir+L"\\notes.lock").c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,
+						 OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+	}
+	~WriteGuard(){if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);}
+	WriteGuard(const WriteGuard&)=delete;
+	WriteGuard& operator=(const WriteGuard&)=delete;
+};
 inline bool write(const std::wstring& file,const Bytes& data) {
 		auto temp=file+L".tmp-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
 		HANDLE f=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -594,7 +732,7 @@ inline bool ensureFolder(const std::wstring& dir) {
 class Book : public detail::State {
 		using State = detail::State;
 		using Bytes = detail::Bytes;
-		enum class Error {none, invalid, full, missing, expired, storage};
+		enum class Error {none, invalid, full, missing, expired, storage, busy, conflict, gone, schema, divergent, damaged};
 		Error error=Error::none;
 		struct Undo {Note prior; Id archive=0; time_t when=0;} previous;
 		struct Health {
@@ -606,11 +744,31 @@ class Book : public detail::State {
 		} health;
 		Scene currentScene{};
 		std::wstring dir,file;
-		bool usePrivate=false;
+		bool usePrivate=false,mirrored=false;
+		detail::Snapshot observed,mirror;
 		time_t nextRefresh=0, lastNow=0;
 		double nextOffer=0, coolUntil=0, lastTick=-1;
 		bool wasSuppressed=false;
 		std::vector<std::pair<Id,time_t>> offered;
+		// A short lock at the end of a reminder must not start the same
+		// forty-second animation again. Retain identifiers and times only,
+		// never a stale book image or a copy of the user's title.
+		struct Receipt {Id id;time_t date,prior,shown;bool final;};
+		std::vector<Receipt> receipts;
+		double retryReceiptAt=0;
+		bool flushReceipts(time_t now){
+				if(receipts.empty())return true;
+				State s=*this;bool changed=false;
+				for(const auto& item:receipts){
+						auto n=s.find(item.id);
+						if(!n||n->date!=item.date||n->lastShown!=item.prior||n->dismissed||n->completed)continue;
+						n->stored=false;n->dismissed=item.final;n->lastShown=item.shown;
+						changed=true;
+				}
+				if(changed&&!commit(s,now)){retryReceiptAt=lastTick+15;return false;}
+				receipts.clear();return true;
+		}
+
 
 		bool fail(Error value=Error::storage) {error=value;return false;}
 		bool working(time_t day) const {
@@ -618,17 +776,31 @@ class Book : public detail::State {
 				int d=local(day).tm_wday;
 				return d!=0 && d!=6;
 		}
-		time_t match(time_t anchor,int cadence,time_t start,bool forward) const {
+		// Match the shift's workday, which can differ from the calendar
+		// day of the reminder. The original title and anchor survive snooze
+		// and a restart. Keep the existing notes.dat format readable.
+		static int shiftDay(const Draft& d,time_t anchor) {
+				if(d.cadence!=2 || !anchor)return 0;
+				detail::Expression e(d.title);
+				if(e.clock(0)<0||e.lead==0)return 0;
+				const auto t=local(anchor);
+				const int shift=t.tm_hour*60+t.tm_min+e.lead;
+				return shift>=1440?1:shift<0?-1:0;
+		}
+		time_t match(time_t anchor,int cadence,time_t start,bool forward,int workOffset=0) const {
 				auto a=local(anchor);
 				for (int i=0;i<31;++i) {
 						time_t candidate=at(start,forward?i:-i,60*a.tm_hour+a.tm_min,a.tm_sec);
 						if (!candidate) continue;
 						auto c=local(candidate);
-						if ((cadence==2 && !working(candidate)) || (cadence==3 && c.tm_wday!=a.tm_wday)) continue;
+						if ((cadence==2 && !working(workOffset?at(candidate,workOffset,720):candidate)) || (cadence==3 && c.tm_wday!=a.tm_wday)) continue;
 						if (dayKey(a)==dayKey(c)) candidate=anchor;
 						if (forward?candidate>=start:candidate<=start) return candidate;
 				}
 				return 0;
+		}
+		time_t occurrence(const Note& n,time_t start,bool forward)const{
+				return match(n.anchor,n.cadence,start,forward,shiftDay(n,n.anchor));
 		}
 		static void reschedule(Note& n,time_t value) {
 				n.date=n.occurrence=value;
@@ -638,8 +810,8 @@ class Book : public detail::State {
 		bool schedule(Note& n,time_t now) const {
 				n.anchor=n.date;
 				if (!n.cadence) {reschedule(n,n.date);return true;}
-				time_t value=n.anchor<=now?match(n.anchor,n.cadence,now,false):0;
-				if (value<n.anchor) value=match(n.anchor,n.cadence,n.anchor,true);
+				time_t value=n.anchor<=now?occurrence(n,now,false):0;
+				if (value<n.anchor) value=occurrence(n,n.anchor,true);
 				if (!value) return false;
 				reschedule(n,value);
 				return true;
@@ -697,7 +869,7 @@ class Book : public detail::State {
 						check(n.date);
 						if (n.cadence) {
 								check(n.date-14400);
-								check(match(n.anchor,n.cadence,n.occurrence+1,true));
+								check(occurrence(n,n.occurrence+1,true));
 						}
 				}
 		}
@@ -710,15 +882,31 @@ class Book : public detail::State {
 				if (!detail::encode(next,data)) return fail();
 				if (usePrivate && !detail::ensureFolder(dir.substr(0,dir.find_last_of(L'\\')))) return fail();
 				if (!detail::ensureFolder(dir)) return fail();
-				// Mirror the new state first. If publishing the primary fails, restore
-				// the old mirror. Delete and expiry also remove text from the mirror.
-				auto backup=file+L".bak";
-				if (!detail::write(backup,data)) return fail();
-				if (!detail::write(file,data)) {
-						Bytes old;
-						if (detail::encode(*this,old)) detail::write(backup,old);
-						return fail();
+				detail::WriteGuard guard(dir);
+				if(guard.file==INVALID_HANDLE_VALUE)return fail(Error::busy);
+				const auto backup=file+L".bak";
+				const auto& priorMirror=mirrored?observed:mirror;
+				auto unchanged=[&](const std::wstring& path,const detail::Snapshot& last){
+					auto check=detail::Snapshot::capture(path);
+					if(!check.accessible)return fail(Error::busy);
+					if(!last.same(check)){readOnly=true;return fail(Error::conflict);}
+					return true;
+				};
+				if(!unchanged(file,observed)||!unchanged(backup,priorMirror))return false;
+				if(!detail::write(backup,data))return fail();
+				// Recheck after the first write in case a sync client has replaced
+				// the other file. Roll back only our own pending mirror.
+				const bool stable=unchanged(file,observed);
+				if(!stable||!detail::write(file,data)){
+					auto current=detail::Snapshot::capture(backup);
+					if(current.accessible&&current.present&&current.bytes==data){
+						if(priorMirror.present)detail::write(backup,priorMirror.bytes);
+						else DeleteFileW(backup.c_str());
+					}
+					if(stable)return fail();
+					return false;
 				}
+				observed={true,true,std::move(data)};mirror={};mirrored=true;
 				static_cast<State&>(*this)=std::move(next);
 				plan(now);
 				recovered=false;
@@ -751,6 +939,10 @@ class Book : public detail::State {
 		}
 
 public:
+		time_t firstReminder(const Draft& d)const{
+				if(!d.date||d.cadence!=2)return d.date;
+				return match(d.date,2,d.date,true,shiftDay(d,d.date));
+		}
 		bool (*workday)(time_t)=nullptr;
 		bool readOnly=false,recovered=false,fresh=false;
 		uint64_t revision=0;
@@ -773,21 +965,52 @@ public:
 				dir=path; file=dir+L"\\notes.dat";
 				if (offwork>=0 && offwork<1440) prefs.offwork=offwork;
 				State parsed;
-				Bytes bytes;
-				auto result=detail::read(file,bytes,parsed);
-				if (result!=detail::Read::good) {
-						if (result==detail::Read::newer) {readOnly=true;return fail();}
-						parsed=State{};
-						auto fallback=detail::read(file+L".bak",bytes,parsed);
-						if (result==detail::Read::missing && fallback==detail::Read::missing) {
-								fresh=true; day=dayKey(now); plan(now); return true;
-						}
-						if (fallback!=detail::Read::good) {readOnly=true;return fail();}
-						recovered=true;
+				observed=detail::Snapshot::capture(file);
+				mirror=detail::Snapshot::capture(file+L".bak");
+				mirrored=observed.same(mirror);
+				auto result=observed.decode(parsed);
+				State fallback;
+				auto spare=mirrored?result:mirror.decode(fallback);
+				if(mirrored)mirror={};
+				if(result==detail::Read::missing&&spare==detail::Read::missing){
+					fresh=true;day=dayKey(now);plan(now);return true;
+				}
+				if(result==detail::Read::newer||spare==detail::Read::newer||
+				   (!mirrored&&result==detail::Read::good&&spare==detail::Read::good)){
+					readOnly=true;
+					if(result==detail::Read::good)static_cast<State&>(*this)=std::move(parsed);
+					return fail(result==detail::Read::newer||spare==detail::Read::newer?Error::schema:Error::divergent);
+				}
+				if(result!=detail::Read::good){
+					if(spare!=detail::Read::good){
+						readOnly=true;
+						return fail(observed.accessible&&(mirrored||mirror.accessible)?Error::damaged:Error::storage);
+					}
+					parsed=std::move(fallback);recovered=true;
+				}
+				if(!observed.accessible||(!mirrored&&!mirror.accessible)){
+					static_cast<State&>(*this)=std::move(parsed);readOnly=true;
+					return fail(Error::storage);
 				}
 				static_cast<State&>(*this)=std::move(parsed);
 				std::sort(notes.begin(),notes.end(),detail::priority);
 				return refresh(now);
+		}
+		// Install a new snapshot only after a complete, readable load.
+		// Panel and Wall stay bound to this same Book object.
+		bool reload(){
+			if(!readOnly||(!usePrivate&&dir.empty()))return false;
+			Book other;other.workday=workday;
+			if(!other.load(usePrivate?L"":dir,prefs.offwork)||other.readOnly){
+				return fail(other.error);
+			}
+			// A sync client may temporarily move both files out of view.
+			// A previous file, even with only preferences, is not a new book.
+			if(other.fresh&&(observed.present||mirror.present||!notes.empty()))return fail(Error::gone);
+			other.revision=revision+1;
+			other.sessionQuietUntil=sessionQuietUntil;
+			*this=std::move(other);
+			return true;
 		}
 		std::wstring message(bool english=false) const {
 				switch(error) {
@@ -795,6 +1018,12 @@ public:
 				case Error::full:return english?L"50 open notes. Finish or delete one first.":L"已有 50 条待办，请先完成或删除一条。";
 				case Error::missing:return english?L"Reopen the note and try again.":L"便签已变动，请重新打开。";
 				case Error::expired:return english?L"Undo is no longer available.":L"已无法撤销这次完成操作。";
+				case Error::gone:return english?L"Notes missing. Retry after sync.":L"未找到便签，待同步后重试。";
+				case Error::schema:return english?L"Unsupported file version.":L"便签版本不兼容，已保留原件。";
+				case Error::divergent:return english?L"Copies differ. Check both files.":L"两份便签不一致，请核对文件。";
+				case Error::damaged:return english?L"Notes damaged. Check backups.":L"便签受损，请检查备份。";
+				case Error::conflict:return english?L"Read-only. Reload from Paw Notes.":L"便签已变动，只读。请在纸盒重新读取。";
+				case Error::busy:return english?L"Notes are busy. Try saving again.":L"便签文件正被占用，请稍后重试。";
 				case Error::storage:return english?L"Can’t save. Check the local Notes folder.":L"便签读写失败，请检查本机便签目录。";
 				default:return L"";
 				}
@@ -833,7 +1062,7 @@ public:
 				return previous.archive && now>=previous.when && now-previous.when<8;
 		}
 		bool refresh(time_t now=std::time(nullptr)) {
-				if (readOnly) return fail();
+				if (readOnly) return false;
 				if (!canUndo(now)) previous={};
 				if (lastNow && now>=lastNow && now<nextRefresh) return true;
 				State copy=*this;
@@ -854,7 +1083,7 @@ public:
 				for (auto& n:ns) if (!n.completed && n.date && n.date<=now) {
 						if (!n.dismissed && n.stored) {n.stored=false;changed=true;}
 						if (n.cadence) {
-								time_t latest=match(n.anchor,n.cadence,now,false);
+								time_t latest=occurrence(n,now,false);
 								if (latest>n.occurrence) {
 										reschedule(n,latest); n.stored=false; changed=true;
 								}
@@ -868,9 +1097,11 @@ public:
 
 		bool save(Id id,Draft draft,time_t now=std::time(nullptr)) {
 				if (!refresh(now)) return false;
-				draft.title=detail::trim(draft.title);
+				draft.title=normalizedTitle(draft.title);
 				if (!draft.date) draft.cadence=0;
-				if (!detail::valid(draft)) return fail(Error::invalid);
+				bool visible=false;
+				const int count=length(draft.title,&visible);
+				if (!visible||count<=0||count>45||!detail::valid(draft)) return fail(Error::invalid);
 				State s=*this;
 				Note* n=nullptr;
 				if (id) {
@@ -882,10 +1113,17 @@ public:
 						n->id=++s.serial; n->z=++s.layer; n->created=now;
 				}
 				bool reset=n->date!=draft.date || n->cadence!=draft.cadence;
+				const bool replaceOffer=id&&(reset||n->title!=draft.title);
 				static_cast<Draft&>(*n)=draft;
 				if (reset && !schedule(*n,now)) return fail(Error::invalid);
 				Id saved=n->id;
 				if (!commit(s,now)) return false;
+				// A title or repeat edit can keep the same due time. An older
+				// bubble must never acknowledge the replacement occurrence.
+				if(replaceOffer)offered.erase(std::remove_if(offered.begin(),offered.end(),
+						[id](auto item){return item.first==id;}),offered.end());
+				if(replaceOffer)receipts.erase(std::remove_if(receipts.begin(),receipts.end(),
+						[id](const Receipt& item){return item.id==id;}),receipts.end());
 				lastId=saved; cancelUndo(id);
 				return true;
 		}
@@ -896,7 +1134,7 @@ public:
 				if (!n || n->completed) return fail(Error::missing);
 				Undo action{*n,id,now};
 				if (n->cadence) {
-						time_t next=match(n->anchor,n->cadence,std::max(now,n->occurrence)+1,true);
+						time_t next=occurrence(*n,std::max(now,n->occurrence)+1,true);
 						if (!next) return fail(Error::invalid);
 						reschedule(*n,next);
 						Note archived=action.prior;
@@ -994,16 +1232,34 @@ public:
 				if (!permitted(now)) {health.pending=0;health.follow=0;}
 				return true;
 		}
-		bool quiet(time_t now=std::time(nullptr)) const {
-				return quietUntil>now && quietUntil-now<=3600;
+		// A quick, session-only hour never changes a shared notebook, even
+		// when the book is reloaded or a new note is saved during a meeting.
+		time_t sessionQuietUntil=0;
+		static bool activeHour(time_t end,time_t now){return end>now && end-now<=3600;}
+		time_t quietEnd(time_t now=std::time(nullptr)) const {
+				return std::max(activeHour(quietUntil,now)?quietUntil:time_t{},
+						activeHour(sessionQuietUntil,now)?sessionQuietUntil:time_t{});
+		}
+		bool quiet(time_t now=std::time(nullptr)) const {return quietEnd(now)!=0;}
+		bool localQuiet(time_t now=std::time(nullptr)) const {
+				return activeHour(sessionQuietUntil,now)&&!activeHour(quietUntil,now);
+		}
+		bool silenceHere(bool on,time_t now=std::time(nullptr)){
+				if(on?quiet(now):!localQuiet(now))return false;
+				sessionQuietUntil=now+(on?3600:0);
+				if(on){health.pending=0;health.follow=0;}
+				++revision;
+				return true;
 		}
 		bool suppressTimed(time_t now=std::time(nullptr)) const {
-				return quiet(now) || (quietUntil && quietUntil<=now && quietUntil>now-now%60);
+				auto ended=[&](time_t t){return t && t<=now && t>now-now%60;};
+				return quiet(now)||ended(quietUntil)||ended(sessionQuietUntil);
 		}
 		bool silence(bool on,time_t now=std::time(nullptr)) {
 				if (!refresh(now)) return false;
 				State s=*this; s.quietUntil=now+(on?3600:0);
 				if (!commit(s,now)) return false;
+				sessionQuietUntil=0;
 				if (on) {health.pending=0;health.follow=0;}
 				return true;
 		}
@@ -1016,16 +1272,10 @@ public:
 				else if (health.pending==2) health.pending=0;
 				return true;
 		}
-		Draft parse(const std::wstring& title,time_t now=std::time(nullptr)) const {
+		// Resolve one clock in its own day/period context. Keep the entire
+		// title and use the scheduled civil day before applying a lead time.
+		Draft clockDraft(const std::wstring& title,detail::Expression s,time_t now,int days)const{
 				Draft d{title};
-				if (title.empty() || title.size()>2048) return d;
-				detail::Expression s(title);
-				int relative=s.relative();
-				if (relative>=0) {
-						time_t target=now+time_t(relative)*60;
-						if (relative && detail::validTime(target)) d.date=target;
-						return d;
-				}
 				int minute=s.clock(prefs.offwork);
 				if (minute<0) return d;
 				// If the user leads with a complete day + time, ordinary text
@@ -1046,29 +1296,104 @@ public:
 						}
 				}
 				int wd=s.weekday();
-				if (s.has({L"工作日",L"weekdays",L"every weekday"})) d.cadence=2;
+				if (s.workDay()) d.cadence=2;
 				else if (s.has({L"每天",L"每日",L"daily",L"every day"})) d.cadence=1;
-				else if (s.has({L"每周",L"每星期",L"每个星期",L"weekly"}) || (wd>=0 && s.has({L"every "}))) d.cadence=3;
+				else if (s.has({L"每周",L"每个周",L"每星期",L"每个星期",L"每礼拜",L"每个礼拜",L"weekly"}) || (wd>=0 && s.has({L"every "}))) d.cadence=3;
 				time_t explicitDate=0;
 				if (s.calendar(now,minute,explicitDate)) {
 						if (!explicitDate) return Draft{title};
+						if(s.nextDay)explicitDate=at(explicitDate,1,minute);
 						d.date=d.cadence==2?match(explicitDate,2,explicitDate,true):explicitDate;
+						if(d.date)d.date-=60*s.lead;
 						return d;
 				}
 				int delta=0;
-				if (s.has({L"后天",L"day after tomorrow"})) delta=2;
+				if(days>0)delta=days;
+				else if(s.has({L"大后天"}))delta=3;
+				else if (s.has({L"后天",L"day after tomorrow"})) delta=2;
 				else if (s.has({L"明天",L"明早",L"明晚",L"明日",L"tomorrow"})) delta=1;
 				else if (wd>=0) {
 						delta=(wd+6)%7-(local(now).tm_wday+6)%7;
-						if (delta<0 || s.has({L"下周",L"下星期"})) delta+=7;
+						if (delta<0 || s.has({L"下周",L"下星期",L"下个周",L"下个星期",L"下礼拜",L"下个礼拜"})) delta+=7;
 				}
-				time_t appointment=at(now,delta,minute), current=now-now%60;
-				if (!appointment) return Draft{title};
-				if (d.cadence==2) d.date=match(appointment,2,std::max(appointment,current),true);
-				else if (appointment<current && !s.has({L"今天",L"今晚",L"今早",L"today"}))
-						d.date=at(appointment,wd>=0?7:1,minute);
-				else d.date=appointment;
+				time_t shift=at(now,delta+int(s.nextDay),minute),current=now-now%60;
+				if(!shift)return Draft{title};
+				int lead=60*s.lead;
+				// At 00:05 the next “15 min after work” can still belong
+				// to yesterday's 23:55 shift. Explicit dates keep their day.
+				if(!delta && wd<0 && minute-s.lead>=1440 && !s.has({L"今天",L"今晚",L"今早",L"today"})){
+						const time_t prior=at(now,-1,minute);
+						if(prior&&prior-lead>=current)shift=prior;
+				}
+				if(d.cadence==2)shift=match(shift,2,std::max(shift,current+lead),true);
+				else if(!delta&&shift-lead<current&&!s.has({L"今天",L"今晚",L"今早",L"today"})){
+						int stride=wd>=0?7:1;
+						shift=at(shift,stride,minute);
+						if(shift&&shift-lead<current)shift=at(shift,stride,minute);
+				}
+				if(shift)d.date=shift-lead;
 				return d;
+		}
+		std::vector<Draft> suggestions(const std::wstring& title,time_t now=std::time(nullptr))const{
+				std::vector<Draft> out;
+				if(title.empty()||title.size()>2048)return out;
+				struct Span{size_t from,to;int minutes;};
+				std::vector<Span> hits;
+				const auto text=detail::Expression(title).s;
+				auto unread=text;
+				// Mask whole tokens before the next pass. A nested minute
+				// suffix must not turn a compound duration into two choices.
+				for(bool relative:{true,false}){
+						while(true){
+								detail::Expression part(unread);
+								int value=relative?part.relative():part.clock(prefs.offwork);
+								if(value<0||part.end<=part.start)break;
+								hits.push_back({part.start,part.end,relative?value:-1});
+								std::fill(unread.begin()+part.start,unread.begin()+part.end,L'|');
+						}
+				}
+				std::sort(hits.begin(),hits.end(),[](const Span& a,const Span& b){return a.from<b.from;});
+				std::vector<Draft> clocks;
+				std::wstring context;
+				size_t offset=0;
+				int days=0;
+				for(size_t i=0;i<hits.size();++i){
+						auto h=hits[i];
+						auto gap=text.substr(offset,h.from-offset),phrase=text.substr(h.from,h.to-h.from);
+						offset=h.to;
+						if(h.minutes>=0){
+								if(h.minutes>0&&h.minutes%1440==0&&
+								   (phrase.find(L'天')!=phrase.npos||phrase.find(L"day")!=phrase.npos)&&i+1<hits.size()&&hits[i+1].minutes<0){
+										auto after=detail::trim(text.substr(h.to,hits[i+1].from-h.to));
+										if(after.empty()||after==L"at"||after==L"上午"||after==L"下午"||after==L"早上"||after==L"晚上"||after==L"中午"||after==L"傍晚"||after==L"午夜"||after==L"凌晨"){
+												days=h.minutes/1440;context.clear();continue;
+										}
+								}
+								auto target=now+time_t(h.minutes)*60;
+								if(h.minutes>0&&detail::validTime(target))out.push_back({title,target});
+								continue;
+						}
+						if(detail::Expression(gap).hasDay(now)){context.clear();days=0;}
+						context+=gap;
+						auto clock=clockDraft(title,detail::Expression(context+phrase+(i+1==hits.size()?text.substr(h.to):L"")),now,days);
+						if(clock.date)clocks.push_back(clock);
+				}
+				out.insert(out.end(),clocks.begin(),clocks.end());
+				// Retain the first label for each distinct time and cadence.
+				size_t count=0;
+				for(auto& reminder:out){
+						if(std::any_of(out.begin(),out.begin()+count,[&](const Draft& d){
+							return d.date==reminder.date&&d.cadence==reminder.cadence;
+						}))continue;
+						if(&out[count]!=&reminder)out[count]=std::move(reminder);
+						++count;
+				}
+				out.resize(count);
+				return out;
+		}
+		Draft parse(const std::wstring& title,time_t now=std::time(nullptr)) const {
+				auto options=suggestions(title,now);
+				return options.empty()?Draft{title}:options.front();
 		}
 		std::vector<Id> due(time_t now=std::time(nullptr)) const {
 				std::vector<Id> ids;
@@ -1084,25 +1409,31 @@ public:
 				for(Id id:ids){
 						auto n=get(id);
 						if(!n || !ready(*n,now))return false;
-						for(auto when:offered)if(when.first==id && when.second!=n->date)return false;
+						if(std::find(offered.begin(),offered.end(),std::make_pair(id,n->date))==offered.end())return false;
 				}
 				return !ids.empty();
 		}
 		bool presented(const std::vector<Id>& ids,time_t now=std::time(nullptr)) {
 				if (!refresh(now)) return false;
-				State s=*this;bool changed=false;
-				for (auto& n:s.notes) if (ready(n,now) && std::find(ids.begin(),ids.end(),n.id)!=ids.end()) {
-						auto when=std::find_if(offered.begin(),offered.end(),[&](auto p){return p.first==n.id;});
-						if (when!=offered.end() && when->second!=n.date) continue;
-						n.stored=false; n.dismissed=n.lastShown!=0; n.lastShown=now;changed=true;
+				for(Id id:ids){
+						auto n=get(id);
+						if(!n||!ready(*n,now))continue;
+						if(std::find(offered.begin(),offered.end(),std::make_pair(id,n->date))==offered.end())continue;
+						auto match=[id](const Receipt& item){return item.id==id;};
+						auto prior=std::find_if(receipts.begin(),receipts.end(),match);
+						Receipt current{id,n->date,n->lastShown,now,n->lastShown!=0};
+						if(prior==receipts.end())receipts.push_back(current);
+						else{
+								if(prior->date==n->date)current.final=true;
+								*prior=current;
+						}
 				}
-				if (changed && !commit(s,now)) return false;
 				offered.clear();nextOffer=lastTick+2;
-				return true;
+				return flushReceipts(now);
 		}
 		Alert tick(Scene scene,double t,double idle,time_t now=std::time(nullptr)) {
 				if (t<0 || idle<0 || !std::isfinite(t) || !std::isfinite(idle) || !refresh(now)) return {};
-				if (t<lastTick) {health.suspend();health.last=-1;nextOffer=coolUntil=0;}
+				if (t<lastTick) {health.suspend();health.last=-1;nextOffer=coolUntil=retryReceiptAt=0;}
 				lastTick=t;
 				currentScene=scene;
 				if (!prefs.enabled || scene.locked) {health.suspend();return {};}
@@ -1111,7 +1442,13 @@ public:
 				wasSuppressed=suppress;
 				suppress=suppress || t<coolUntil;
 				bool busy=scene.busy || canUndo(now) || t<nextOffer;
+				if(t>=retryReceiptAt&&!flushReceipts(now)&&readOnly)return {};
 				auto ids=due(now);
+				for(const auto& item:receipts){
+						auto n=get(item.id);
+						if(n&&n->date==item.date&&(item.final||now-item.shown<600))
+								ids.erase(std::remove(ids.begin(),ids.end(),item.id),ids.end());
+				}
 				int kind=care(t,idle,now,suppress || scene.redacted || scene.tucked,busy || scene.ambientBusy || !ids.empty(),scene.showingCare);
 				if (!busy && !suppress && idle<180 && !ids.empty()) {
 						// The pending break would expire under the full personal card.

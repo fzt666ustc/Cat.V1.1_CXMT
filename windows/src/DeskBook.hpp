@@ -94,6 +94,8 @@ struct Obstacles {
 };
 struct Reach {
   float spacing=1,width=1,length=1,rootY=0,head=1;
+  Pos left{186,190},right{214,184};
+  bool dog=false;
 };
 inline bool hasBlade(int k,int stage){
   return plant(k)&&stage>=2&&k!=Cactus&&k!=Clover&&k!=Tulip;
@@ -119,6 +121,23 @@ struct Target {
   bool bloom=false;
   Pos leaf()const {return p.world(tip(id,stage,true));}
   Pos flower()const {return p.world(tip(id,stage,false));}
+  float dogDistance(Pos q,Reach shape)const {
+    const Pos shoulder=p.side()<0?shape.left:shape.right;
+    return std::hypot(q.x-shoulder.x,q.y-shoulder.y);
+  }
+  Pos dogTouch(Reach shape)const {
+    const Pos q=leaf();
+    return dogDistance(q,shape)<=112?q:p.world({-17,1});
+  }
+  bool dogReachable(Reach shape)const {
+    return dogDistance(dogTouch(shape),shape)<=(p.side()<0?134:128);
+  }
+  bool dogCan(int a,Reach shape)const {
+    if(a==Watch)return true;
+    if(!dogReachable(shape))return false;
+    if(a==Tap)return plant(id)&&id!=Cactus&&stage>=2&&dogDistance(dogTouch(shape),shape)<=(p.side()<0?127:125);
+    return a==Sniff&&((plant(id)&&stage>=3)||warm(id));
+  }
   bool can(int a,Reach shape)const{
     if(a==Watch)return true;
     float dx=std::abs(p.x-184);
@@ -150,7 +169,11 @@ inline bool blooms(int k,int stage,bool dark){
   return plant(k)&&k!=Tree&&k!=Clover&&(k==Kumquat?stage==4:k==Sakura?stage>=5:stage==6&&(k!=Evening||dark));
 }
 inline bool reachable(int k,Place p,Reach r) {
-  if(!nearby(k))return true;
+  // The dog's shoulders sit well above its keyboard. The cat's full
+  // watering / hugging envelope would force both pots through the paws.
+  // Use the current dog's actual silhouette and recheck each action at
+  // play time, including the rim fallback on an elevated shelf.
+  if(r.dog||!nearby(k))return true;
   if(warm(k))return Target{k,0,p,false}.can(Sniff,r);
   if(p.shelf()||p.y<(k==Cactus?182:186))return false;
   for(int stage=0;stage<=6;stage++){
@@ -214,7 +237,7 @@ struct Layout {
       for(float side:{q.side(),-q.side()}){
         bool occupied=false;
         for(int j=0;j<count;j++)if(items[j].id!=k&&items[j].p.side()==side&&nearby(items[j].id))occupied=true;
-        if(occupied)continue;
+        if(occupied&&!shape.dog)continue;
         Place want{184+side*std::abs(q.x-184),q.y,z},trial=want;
         if(constrain(k,trial,shape)&&fits(k,trial,props)){loc=trial;return true;}
         if(!props.count&&!count)continue;
@@ -230,11 +253,12 @@ struct Layout {
         for(int i=0;i<count;i++)if(items[i].id!=k)avoid(items[i].p.box(0,items[i].id));
         float best=1e9f;
         for(int j=0;j<ny;j++){
-          Place edge{184+side*115,ys[j],z};
+          Place edge{184+side*(shape.dog?184.f:115.f),ys[j],z};
           if(!constrain(k,edge,shape))continue;
           for(int i=0;i<nx;i++)if((xs[i]-184)*side>0){
             Place p=Place{side<0?std::max(xs[i],edge.x):std::min(xs[i],edge.x),edge.y,z}.bound();
             float cost=std::hypot(p.x-want.x,p.y-want.y);
+            if(shape.dog&&!Target{k,0,p}.dogReachable(shape))cost+=300;
             if(cost<best&&fits(k,p,props)&&reachable(k,p,shape)){best=cost;loc=p;}
           }
         }
@@ -352,11 +376,15 @@ struct Book {
     // would disappear or shrink. With at most three objects this is bounded.
     Layout fit;
     int best=-1;
-    auto arrange=[&](bool reverse,bool edge){
+    auto arrange=[&](bool reverse,bool edge,bool compact=false){
       Layout q;int score=0;
       auto append=[&](int k){
         Place p=data[k].place;
         if(edge)p.y=nearby(k)?233.f:(q.count%2?0.f:233.f);
+        // Extremely high dog tails can cover the entire left shelf.
+        // As a last resort, stack two nearby objects on the opposite
+        // shelf. Only this transient layout uses the smaller scale.
+        if(compact&&nearby(k)){p.scale=.72f;p.y=q.count?0.f:233.f;}
         if(q.count<Capacity&&q.free(k,p,props,shape)){
           q.items[q.count++]={k,p};
           score+=1000-std::max(0,int(std::lround((data[k].place.scale-p.scale)*100)));
@@ -372,6 +400,10 @@ struct Book {
         if((nh==2&&arrange(true,false))||arrange(false,true)||
            (nh==2&&arrange(true,true)))break;
       } while(std::next_permutation(loose,loose+nf)&&!arrange(false,false));
+    }
+    if(shape.dog&&nh==2&&fit.count<nh+nf){
+      arrange(false,false,true);
+      if(fit.count<nh+nf)arrange(true,false,true);
     }
     Layout ordered;
     for(int k=0;k<Count;k++)if(int i=fit.index(k);i>=0)ordered.items[ordered.count++]=fit.items[i];
@@ -456,9 +488,11 @@ struct Book {
     return changed;
   }
   bool pet(std::int64_t t,int today){
-    if(!enabled||day!=today||t-lastStroke<30||strokes>=10)return false;
+    if(!enabled||today<1||today>4000000||t<0)return false;
     bool have=false;for(int k=0;k<8;k++)have|=data[k].kept!=0;
     if(!have)return false;
+    const bool changed=begin(today);
+    if(day!=today||t-lastStroke<30||strokes>=10)return changed;
     lastStroke=t;
     if(++strokes==10)for(int k=0;k<8;k++)if(data[k].kept)data[k].advance(k,1);
     return true;

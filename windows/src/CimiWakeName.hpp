@@ -91,54 +91,77 @@ inline SkillSync syncInstalledSkillName(std::wstring_view name, std::wstring_vie
   if (skillRoot.empty()) return SkillSync::unavailable;
   const std::wstring skill = std::wstring(skillRoot) + L"\\SKILL.md";
 
-  WIN32_FILE_ATTRIBUTE_DATA data{};
-  if (!GetFileAttributesExW(skill.c_str(), GetFileExInfoStandard, &data)) return SkillSync::unavailable;
-  if (data.nFileSizeHigh || data.nFileSizeLow > 16384) return SkillSync::failed;
-  HANDLE in = CreateFileW(skill.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (in == INVALID_HANDLE_VALUE) return SkillSync::failed;
-  std::string text(static_cast<size_t>(data.nFileSizeLow), '\0');
-  DWORD got = 0;
-  const bool readOk = (data.nFileSizeLow == 0) ||
-            (ReadFile(in, text.data(), data.nFileSizeLow, &got, nullptr) && got == data.nFileSizeLow);
-  CloseHandle(in);
-  if (!readOk) return SkillSync::failed;
+  auto readCurrent=[&](std::string& text){
+    HANDLE in=CreateFileW(skill.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(in==INVALID_HANDLE_VALUE){
+      const auto e=GetLastError();
+      return e==ERROR_FILE_NOT_FOUND||e==ERROR_PATH_NOT_FOUND?SkillSync::unavailable:SkillSync::failed;
+    }
+    LARGE_INTEGER size{};DWORD got=0;
+    const bool valid=GetFileSizeEx(in,&size)&&size.QuadPart>0&&size.QuadPart<=16384;
+    if(valid)text.resize(size.LowPart);
+    const bool ok=valid&&ReadFile(in,text.data(),size.LowPart,&got,nullptr)&&got==size.LowPart;
+    CloseHandle(in);
+    return ok?SkillSync::updated:SkillSync::failed;
+  };
+  std::string text;
+  const auto read=readCurrent(text);
+  if(read!=SkillSync::updated)return read;
   const size_t headerStart = text.rfind("\xef\xbb\xbf", 0) == 0 ? 3 : 0;
   if (text.compare(headerStart, 4, "---\n") != 0 && text.compare(headerStart, 5, "---\r\n") != 0) {
     return SkillSync::failed;
   }
 
-  bool ownSkill = false;
-  size_t descStart = 0, descEnd = 0;
-  for (size_t start = text.find('\n', headerStart) + 1; start < text.size();) {
-    const auto end = text.find('\n', start);
-    if (end == text.npos) return SkillSync::failed;
-    const size_t lineEnd = end > start && text[end - 1] == '\r' ? end - 1 : end;
-    const std::string_view line(text.data() + start, lineEnd - start);
-    if (line == "---") break;
-    if (line == "name: cat-v1-cxmt" || line == "name: \"cat-v1-cxmt\"" || line == "name: 'cat-v1-cxmt'") ownSkill = true;
-    if (line.rfind("description: ", 0) == 0) {
-      const auto value = line.substr(13);
-      if (value.empty() || value.front() == '|' || value.front() == '>') return SkillSync::failed;
-      descStart = start;
-      descEnd = lineEnd;
+  bool ownSkill=false,closed=false;
+  size_t descStart=0,descEnd=0;
+  for(size_t start=text.find('\n',headerStart)+1;start<text.size();){
+    const auto nl=text.find('\n',start);
+    const auto end=nl==text.npos?text.size():nl;
+    const size_t lineEnd=end>start&&text[end-1]=='\r'?end-1:end;
+    const std::string_view line(text.data()+start,lineEnd-start);
+    if(line=="---"){closed=true;break;}
+    if(line.rfind("name:",0)==0){
+      if(ownSkill||(line!="name: cat-v1-cxmt"&&line!="name: \"cat-v1-cxmt\""&&line!="name: 'cat-v1-cxmt'"))
+        return SkillSync::failed;
+      ownSkill=true;
     }
-    start = end + 1;
+    if(line.rfind("description:",0)==0){
+      if(descStart)return SkillSync::failed;
+      descStart=start;descEnd=lineEnd;
+    }
+    start=end+1;
   }
-  if (!ownSkill || !descStart) return SkillSync::failed;
-  const auto updated = skillDescription(name, defaultName);
-  if (text.compare(descStart, descEnd - descStart, updated) == 0) return SkillSync::updated;
-  text.replace(descStart, descEnd - descStart, updated);
+  if(!closed||!ownSkill||!descStart)return SkillSync::failed;
+  const auto updated=skillDescription(name,defaultName);
+  const auto current=text.substr(descStart,descEnd-descStart);
+  if(current==updated)return SkillSync::updated;
+  // Never replace custom instructions or a partially synchronized header.
+  if(current!=skillDescription(defaultName,defaultName)){
+    auto pattern=skillDescription(L"_",defaultName);
+    const auto slot=pattern.find('_');
+    if(slot==pattern.npos||current.size()<pattern.size()||
+       current.compare(0,slot,pattern,0,slot)||
+       current.compare(current.size()-(pattern.size()-slot-1),std::string::npos,pattern,slot+1,std::string::npos))
+      return SkillSync::failed;
+  }
+  const auto before=text;
+  text.replace(descStart,descEnd-descStart,updated);
 
-  const std::wstring temporary = std::wstring(skillRoot) + L"\\.cat-skill-" + std::to_wstring(GetCurrentProcessId()) + L".tmp";
-  HANDLE out = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr,
-              CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (out == INVALID_HANDLE_VALUE) return SkillSync::failed;
+  std::wstring temporary;
+  HANDLE out=INVALID_HANDLE_VALUE;
+  for(int attempt=0;attempt<4;++attempt){
+    temporary=std::wstring(skillRoot)+L"\\.cat-skill-"+std::to_wstring(GetCurrentProcessId())+
+      L"-"+std::to_wstring(attempt)+L".tmp";
+    out=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(out!=INVALID_HANDLE_VALUE||GetLastError()!=ERROR_FILE_EXISTS)break;
+  }
+  if(out==INVALID_HANDLE_VALUE)return SkillSync::failed;
   const auto bytes = static_cast<DWORD>(text.size());
   DWORD written = 0;
   const bool saved = WriteFile(out, text.data(), bytes, &written, nullptr) && written == bytes;
   CloseHandle(out);
-  if (saved && ReplaceFileW(skill.c_str(), temporary.c_str(), nullptr, 0, nullptr, nullptr)) return SkillSync::updated;
+  if (saved && readCurrent(text)==SkillSync::updated && text==before &&
+      ReplaceFileW(skill.c_str(), temporary.c_str(), nullptr, 0, nullptr, nullptr)) return SkillSync::updated;
   DeleteFileW(temporary.c_str());
   return SkillSync::failed;
 }

@@ -735,6 +735,7 @@
 	}
 
 	function drawPartLabel(ctxRef,x,y,label,isHover) {
+		if(window.t)label=window.t(label);
 		if (explodeT<0.45) return;
 		const alpha=clamp((explodeT-0.45) / 0.45,0,1);
 		ctxRef.save();
@@ -743,6 +744,8 @@
 		const tw=ctxRef.measureText(label).width;
 		const pw=tw+16;
 		const ph=22;
+		x=clamp(x,pw/2+2,CW-pw/2-2);
+		y=clamp(y,ph/2+2,CH-ph/2-2);
 		const bx=x-pw*0.5;
 		const by=y-ph*0.5;
 		ctxRef.fillStyle=isHover?'#D97736':'rgba(255, 253, 249, 0.92)';
@@ -4237,7 +4240,7 @@
 		};
 
 		document.addEventListener('keydown',(e)=>{
-			if (mode !== 'part'||isTypingTarget(e.target)) return;
+			if (mode !== 'part'||isTypingTarget(e.target)||e.defaultPrevented||e.isComposing||e.keyCode===229||e.altKey) return;
 			const mod=e.metaKey||e.ctrlKey;
 			if (e.code==='Space'&&!mod&&!e.altKey) {
 				if (!spacePanHeld) {
@@ -4357,6 +4360,7 @@
 		if (decoRightBtn&&decoStrip) decoRightBtn.addEventListener('click',()=>{decoStrip.scrollLeft+=250;});
 
 		window.addEventListener('resize',scheduleFitCanvases);
+		window.addEventListener('kurocat:langchange',requestRedraw);
 		if (typeof ResizeObserver !== 'undefined') {
 			const ro=new ResizeObserver(scheduleFitCanvases);
 			const expWrap=document.getElementById('exploded-canvas-wrap');

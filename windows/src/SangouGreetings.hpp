@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WeeklyGreetings.hpp"
+#include "DogCopy.hpp"
 
 #include <array>
 #include <cstdint>
@@ -761,10 +762,11 @@ inline std::wstring secondaryCue(Occasion occasion, bool english) {
 }
 
 inline std::wstring chooseGreeting(Lines pool, bool english, std::wstring_view previous,
-								 std::wstring_view petName, std::wstring_view suffix = {}) {
+								 std::wstring_view petName, std::wstring_view suffix = {}, bool dog=false) {
 	if (!pool.size) return {};
 	const auto greetingAt = [&](std::size_t index) {
 		std::wstring greeting = pool.localized(index, english);
+		if(dog) greeting=dogcopy::greeting(pool.localized(index,false),english,greeting);
 		constexpr std::wstring_view token = L"{pet}";
 		size_t at = 0;
 		while ((at = greeting.find(token, at)) != greeting.npos) {
@@ -846,17 +848,17 @@ inline bool usesWeeklyOpeningGreeting(CivilDay date) {
 }
 
 inline std::wstring scheduledGreeting(CivilDay date, GreetingPeriod period, bool english,
-									 std::wstring_view previous, std::wstring_view petName) {
-	return detail::chooseGreeting(detail::weeklyLines(detail::weekday(date), period), english, previous, petName);
+									 std::wstring_view previous, std::wstring_view petName, bool dog=false) {
+	return detail::chooseGreeting(detail::weeklyLines(detail::weekday(date), period), english, previous, petName, {}, dog);
 }
 
 inline std::wstring openingGreeting(CivilDay date, bool english, std::wstring_view previous = {},
-									std::wstring_view petName = L"二狗", std::optional<CivilDay> localDay = std::nullopt) {
+									std::wstring_view petName = L"二狗", std::optional<CivilDay> localDay = std::nullopt,bool dog=false) {
 	const auto plan = detail::planFor(date);
 	const auto lineDate = plan.primary == detail::Occasion::dayOfWeek ? localDay.value_or(date) : date;
 	const auto pool = detail::linesFor(plan, lineDate, GreetingPeriod::opening);
 	const auto suffix = plan.secondary ? detail::secondaryCue(*plan.secondary, english) : L"";
-	return detail::chooseGreeting(pool, english, previous, petName, suffix);
+	return detail::chooseGreeting(pool, english, previous, petName, suffix, dog);
 }
 
 enum class DailyDeskOrnament {

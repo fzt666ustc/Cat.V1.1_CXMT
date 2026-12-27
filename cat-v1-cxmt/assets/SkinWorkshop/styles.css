@@ -2057,16 +2057,16 @@ body.modal-open{overflow: hidden;}
   .topbar .inline-field{min-width:0;}
   .topbar .inline-field input{min-width:0;max-width:100%;}
   .topbar .inline-field span{flex-shrink:0;}}
-@media (min-width: 761px) and (max-width: 1240px){.topbar{padding:0 12px;gap:9px;}
+@media (min-width: 761px) and (max-width: 1480px){.topbar{padding:0 12px;gap:9px;}
   .topbar .topbar-right{gap:5px;}
   .topbar .topbar-right .btn{padding-inline:9px;}
   .topbar .brand-name{display:none;}
   .topbar .meta-fields{flex:1 1 0;}
   .topbar .inline-field{flex:1 1 auto;max-width:196px;}}
-@media (min-width:761px) and (max-width:1040px){.topbar .inline-field span{position:absolute;width:1px;height:1px;clip-path:inset(50%);}
+@media (min-width:761px) and (max-width:1280px){.topbar .inline-field span{position:absolute;width:1px;height:1px;clip-path:inset(50%);}
   .topbar .credit-pill::after{content:"MIT";}
   .topbar .inline-field{padding:0 6px;}}
-@media (min-width:761px) and (max-width:880px){:root{--topbar-h:88px;}
+@media (min-width:761px) and (max-width:1000px){:root{--topbar-h:88px;}
   .topbar{flex-wrap:wrap;align-content:center;gap:7px;}
   .topbar .topbar-left{flex:1 1 0;}
   .topbar .brand-name{display:inline;}
@@ -2245,3 +2245,32 @@ body.desk-open > :not(#plant-page){visibility:hidden!important;pointer-events:no
 .deco-inspector .desk-clock-editor{margin-bottom:10px;}
 
 
+
+#open-dog-studio{flex:none;text-decoration:none;color:#76512b;background:#fff6e4;border-color:#e8ce9c;padding-inline:10px}
+#open-dog-studio:hover{background:#f8e4bd}
+
+#cat-projects summary{cursor:pointer;font-weight:650;line-height:1.7}
+#cat-projects[open] summary{margin-bottom:8px}
+#cat-projects .copy-controls,.cat-copy-item{display:flex;align-items:center;gap:8px;margin-top:10px}
+#cat-copy-search{min-width:0;flex:1;padding:7px 9px;font:inherit;font-size:13px;border-radius:7px;border:1px solid #ccd8df;color:inherit;background:transparent}
+#cat-copy-list{max-height:300px;overflow:auto;margin-top:6px}
+.cat-copy-item{border-top:1px solid #d8e0e5;padding-top:8px}
+.cat-copy-item img{width:60px;height:54px;object-fit:contain}
+.cat-copy-caption{flex:1;min-width:0;overflow-wrap:anywhere}
+.cat-copy-caption strong,.cat-copy-caption span{display:block;font-size:12px}
+.cat-copy-caption span{opacity:.72;font-size:11px}
+#shelf-controls{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px}
+#shelf-count{grid-column:1/-1}
+#shelf-search,#shelf-species,#cat-source{border-radius:8px;border:1px solid var(--border);min-width:0;padding:7px 9px;background:var(--bg);font:inherit;font-size:13px;color:inherit}
+#cat-projects .copy-controls{flex-wrap:wrap}
+#cat-copy-search{min-width:104px}
+#tab-templates [hidden]{display:none!important}
+.dog-template{display:grid;background:var(--bg);color:var(--ink);border-radius:10px;border:1px solid var(--border);text-decoration:none;text-align:center;padding:8px;font-size:12px}
+.dog-template:hover{border-color:var(--accent)}
+.dog-template canvas{width:100%;height:auto}
+@media(min-width:1160px) and (max-width:1280px){
+  .topbar .inline-field::before{content:"名称";font-size:12px;color:var(--ink-muted);white-space:nowrap}
+  .topbar .inline-field-author::before{content:"作者"}
+  html[lang^=en] .topbar .inline-field::before{content:"Name"}
+  html[lang^=en] .topbar .inline-field-author::before{content:"By"}
+}

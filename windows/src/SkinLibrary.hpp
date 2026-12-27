@@ -25,9 +25,37 @@ inline std::string wideToUtf8(const std::wstring& w) {
   return s;
 }
 
+template<class T> inline bool skinOrder(const T& a, const T& b) {
+  return a.name == b.name ? a.id < b.id : a.name < b.name;
+}
+
+// A profile sync or virus scan can lock one file between listing the
+// directory and opening it. Only reuse its last parsed version if that exact
+// path is still listed but cannot be read. A successful read always wins.
+using SkinSources=std::map<std::wstring,std::string>;
+template<class T> struct PreviousSkins {
+  std::vector<T> items;
+  SkinSources paths;
+  PreviousSkins(std::vector<T>& live,SkinSources& files){
+    items.swap(live);
+    paths.swap(files);
+  }
+  bool recover(const std::wstring& path,T& out,DWORD& error) const{
+    error=ERROR_READ_FAULT;
+    auto old=paths.find(path);
+    if(old!=paths.end())for(const auto& item:items)if(item.id==old->second){
+      out=item;
+      return true;
+    }
+    return false;
+  }
+};
+
 struct SkinLibrary {
   std::vector<SkinSpec> skins;
   DWORD storageError = 0;
+  std::wstring loadedDir;
+  SkinSources sources;
 
   static std::wstring baseDir() {
     wchar_t path[MAX_PATH] = {0};
@@ -83,16 +111,19 @@ struct SkinLibrary {
   }
 
   void reload() {
-    skins.clear();
+    PreviousSkins<SkinSpec> previous(skins,sources);
     bundledPaths.clear();
     storageError = 0;
-    const auto storage = dir();
+    const auto storage = loadedDir = dir();
     bool checked = false, writable = false;
     for (const auto& preset : bundled_cat_skins::presets) {
       const auto path = storage + L"\\" + preset.fileName;
       std::string bytes, error;
       SkinSpec skin;
-      if (!readFile(path, bytes, error) || !SkinSpec::parse(bytes, skin, error)) {
+      const bool read=readFile(path, bytes, error);
+      const bool reused=!read&&GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES&&
+                        previous.recover(path,skin,storageError);
+      if (!reused&&(!read||!SkinSpec::parse(bytes, skin, error))) {
         std::string presetBytes = bundled_cat_skins::presetJson(preset);
         if (!SkinSpec::parse(presetBytes, skin, error)) continue;
         if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -112,10 +143,11 @@ struct SkinLibrary {
       if (!preset.displayName.empty() && skin.name == preset.oldDefaultName) {
         skin.name = preset.displayName;
       }
+      sources.emplace(path,skin.id);
       bundledPaths.emplace(skin.id, path);
       skins.push_back(std::move(skin));
     }
-    const auto bundledCount = skins.size();
+    bundledCount = skins.size();
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((storage + L"\\*.kurocat").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) {
@@ -128,15 +160,24 @@ struct SkinLibrary {
                 [&](const auto& preset) { return _wcsicmp(preset.fileName, fd.cFileName) == 0; })) continue;
         std::string bytes, error;
         SkinSpec skin;
-        if (readFile(storage + L"\\" + fd.cFileName, bytes, error) && SkinSpec::parse(bytes, skin, error)
-          && bundledPaths.count(skin.id) == 0) {
-          skins.push_back(std::move(skin));
+        const auto path=storage + L"\\" + fd.cFileName;
+        if (readFile(path, bytes, error) ? SkinSpec::parse(bytes, skin, error)
+                                         : previous.recover(path,skin,storageError)) {
+          sources.emplace(path,skin.id);
+          if (!find(skin.id))skins.push_back(std::move(skin));
         }
       } while (FindNextFileW(h, &fd));
       FindClose(h);
     }
     const auto importedBegin = skins.begin() + bundledCount;
-    std::sort(importedBegin, skins.end(), [](const SkinSpec& a, const SkinSpec& b) { return a.name < b.name; });
+    std::sort(importedBegin, skins.end(), skinOrder<SkinSpec>);
+  }
+
+  size_t importedCount() const {
+    // Presets are also stored on disk and can be renamed.
+    return std::count_if(skins.begin(), skins.end(), [this](const SkinSpec& skin) {
+      return bundledPaths.count(skin.id) == 0;
+    });
   }
 
   const SkinSpec* find(const std::string& id) const {
@@ -146,26 +187,37 @@ struct SkinLibrary {
 
   bool importFile(const std::wstring& path, std::string& idOut, std::string& error) {
     std::string bytes;
-    if (!readFile(path, bytes, error)) return false;
+    return readFile(path, bytes, error)&&importBytes(bytes,idOut,error);
+  }
+  bool importBytes(const std::string& bytes,std::string& idOut,std::string& error){
     SkinSpec spec;
     if (!SkinSpec::parse(bytes, spec, error)) return false;
     if (!ensureDir()) { error = "无法创建皮肤文件夹 " + wideToUtf8(dir()); return false; }
 
     std::wstring target = dir() + L"\\" + utf8ToWide(spec.id) + L".kurocat";
-    std::wstring tmp = target + L".tmp";
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) { error = "无法写入皮肤文件夹 " + wideToUtf8(dir()); return false; }
-    DWORD written = 0;
-    BOOL ok = WriteFile(h, bytes.data(), (DWORD)bytes.size(), &written, nullptr) && written == bytes.size();
-    ok = CloseHandle(h) && ok;
-    if (!ok || !MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-      DeleteFileW(tmp.c_str());
-      error = "保存皮肤失败（磁盘已满或没有权限？）";
+    if (!SkinLibrary::installCopy(target, bytes, error)) return false;
+    idOut = spec.id;
+    sources[target]=idOut;
+    if (loadedDir != dir()) reload();
+    else if (!find(idOut)) {
+      auto pos = std::lower_bound(skins.begin() + bundledCount, skins.end(), spec, skinOrder<SkinSpec>);
+      skins.insert(pos, std::move(spec));
+    }
+    return true;
+  }
+
+  // Content-addressed copies are immutable. A collaborator may have
+  // replaced a file on disk since the last refresh.
+  static bool installCopy(const std::wstring& path, const std::string& bytes, std::string& error) {
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      std::string found;
+      if (readFile(path, found, error) && found == bytes) return true;
+      error = "已有文件已变更或无法读取，请检查皮肤文件夹。";
       return false;
     }
-    idOut = spec.id;
-    reload();
-    return true;
+    if (writeSkinFile(path, bytes, false)) return true;
+    error = "无法保存皮肤，请检查磁盘空间和写入权限。";
+    return false;
   }
 
   bool canDelete(const std::string& id) const {
@@ -177,16 +229,11 @@ struct SkinLibrary {
 
   bool remove(const std::string& id) {
     if (!canDelete(id)) return false;
-    if (!DeleteFileW((dir() + L"\\" + utf8ToWide(id) + L".kurocat").c_str())) return false;
+    const auto path = dir() + L"\\" + utf8ToWide(id) + L".kurocat";
+    std::string bytes, error;
+    if (!readFile(path, bytes, error) || SkinSpec::contentId(bytes) != id || !DeleteFileW(path.c_str())) return false;
     reload();
     return true;
-  }
-
-  std::string displayName(const SkinSpec& s) const {
-    int dup = 0;
-    for (const auto& item : skins) if (item.name == s.name) ++dup;
-    if (dup > 1 && s.id.size() >= 4) return s.name + " (#" + s.id.substr(0, 4) + ")";
-    return s.name;
   }
 
   static std::string jsonEscapeString(const std::string& s) {
@@ -277,7 +324,10 @@ struct SkinLibrary {
     const bool isBundled = bundled != bundledPaths.end();
     const auto oldPath = isBundled ? bundled->second : dir() + L"\\" + utf8ToWide(id) + L".kurocat";
     std::string bytes;
-    if (!readFile(oldPath, bytes, error)) return false;
+    if (!readFile(oldPath, bytes, error) || SkinSpec::contentId(bytes) != id) {
+      error = "原皮肤文件已变更或无法读取。请刷新后重试。";
+      return false;
+    }
     std::string updated;
     if (!replaceTopLevelName(bytes, cleaned, updated)) {
       error = "无法定位皮肤 JSON 中的 name 字段";
@@ -287,25 +337,41 @@ struct SkinLibrary {
     if (!SkinSpec::parse(updated, checkSpec, error)) return false;
     if (!ensureDir()) { error = "无法访问皮肤文件夹"; return false; }
     const auto newPath = isBundled ? oldPath : dir() + L"\\" + utf8ToWide(checkSpec.id) + L".kurocat";
-    if (!writeSkinFile(newPath, updated, true)) {
+    if (updated == bytes) { newIdOut = id; return true; }
+    if (find(checkSpec.id)) { error = "已有相同的皮肤，请换个名称。"; return false; }
+    if (!writeSkinFile(newPath, updated, isBundled)) {
       error = "保存重命名后的皮肤失败";
       return false;
     }
-    if (newPath != oldPath) DeleteFileW(oldPath.c_str());
+    if (newPath != oldPath && !DeleteFileW(oldPath.c_str())) {
+      error = DeleteFileW(newPath.c_str()) ? "原皮肤被占用，已撤销本次更名。"
+                                           : "原皮肤被占用，副本未能撤销，请检查皮肤文件夹。";
+      reload();
+      return false;
+    }
     newIdOut = checkSpec.id;
     reload();
     return true;
   }
 
 private:
+  size_t bundledCount = 0;
   std::map<std::string, std::wstring> bundledPaths;
 
   static bool writeSkinFile(const std::wstring& path, std::string_view bytes, bool replace) {
-    const std::wstring tmp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    static LONG serial = 0;
+    std::wstring tmp;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (unsigned i = 0; i < 8; ++i) {
+      tmp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L"-" +
+        std::to_wstring(InterlockedIncrement(&serial)) + L".tmp";
+      h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS) break;
+    }
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
     BOOL ok = WriteFile(h, bytes.data(), (DWORD)bytes.size(), &written, nullptr) && written == bytes.size();
+    if (ok) ok = FlushFileBuffers(h);
     ok = CloseHandle(h) && ok;
     if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0)) {
       const DWORD error = ok ? GetLastError() : ERROR_WRITE_FAULT;
@@ -320,6 +386,8 @@ private:
 struct KeyboardSkinLibrary {
   std::vector<KeyboardSkinSpec> skins; // sorted by name
   DWORD storageError = 0;
+  std::wstring loadedDir;
+  SkinSources sources;
 
   static std::wstring directory() { return SkinLibrary::baseDir() + L"\\keyboards"; }
 
@@ -367,9 +435,9 @@ struct KeyboardSkinLibrary {
   }
 
   void reload() {
-    skins.clear();
+    PreviousSkins<KeyboardSkinSpec> previous(skins,sources);
     storageError = 0;
-    const auto storage = directory();
+    const auto storage = loadedDir = directory();
     auto loadPattern = [&](const wchar_t* pattern) {
       WIN32_FIND_DATAW fd;
       HANDLE h = FindFirstFileW((storage + pattern).c_str(), &fd);
@@ -382,19 +450,18 @@ struct KeyboardSkinLibrary {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         std::string bytes, err;
         KeyboardSkinSpec s;
-        if (readFile(storage + L"\\" + fd.cFileName, bytes, err) && KeyboardSkinSpec::parse(bytes, s, err)) {
-          bool dup = false;
-          for (const auto& existing : skins) {
-            if (existing.id == s.id) { dup = true; break; }
-          }
-          if (!dup) skins.push_back(std::move(s));
+        const auto path=storage + L"\\" + fd.cFileName;
+        if (readFile(path, bytes, err) ? KeyboardSkinSpec::parse(bytes, s, err)
+                                       : previous.recover(path,s,storageError)) {
+          sources.emplace(path,s.id);
+          if (!find(s.id))skins.push_back(std::move(s));
         }
       } while (FindNextFileW(h, &fd));
       FindClose(h);
     };
     loadPattern(L"\\*.kurokb");
     loadPattern(L"\\*.json");
-    std::sort(skins.begin(), skins.end(), [](const KeyboardSkinSpec& a, const KeyboardSkinSpec& b) { return a.name < b.name; });
+    std::sort(skins.begin(), skins.end(), skinOrder<KeyboardSkinSpec>);
   }
 
   const KeyboardSkinSpec* find(const std::string& id) const {
@@ -405,30 +472,29 @@ struct KeyboardSkinLibrary {
 
   bool importFile(const std::wstring& path, std::string& idOut, std::string& error) {
     std::string bytes;
-    if (!readFile(path, bytes, error)) return false;
+    return readFile(path, bytes, error)&&importBytes(bytes,idOut,error);
+  }
+  bool importBytes(const std::string& bytes,std::string& idOut,std::string& error){
     KeyboardSkinSpec spec;
     if (!KeyboardSkinSpec::parse(bytes, spec, error)) return false;
     if (!ensureDir()) { error = "无法创建键盘皮肤文件夹 %APPDATA%\\KuroCat\\keyboards"; return false; }
     std::wstring target = directory() + L"\\" + utf8ToWide(spec.id) + L".kurokb";
-    std::wstring tmp = target + L".tmp";
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) { error = "无法写入键盘皮肤文件夹 %APPDATA%\\KuroCat\\keyboards"; return false; }
-    DWORD written = 0;
-    BOOL ok = WriteFile(h, bytes.data(), (DWORD)bytes.size(), &written, nullptr) && written == bytes.size();
-    ok = CloseHandle(h) && ok;
-    if (!ok || !MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-      DeleteFileW(tmp.c_str());
-      error = "保存键盘皮肤失败（磁盘已满或没有权限？）";
-      return false;
-    }
+    if (!SkinLibrary::installCopy(target, bytes, error)) return false;
     idOut = spec.id;
-    reload();
+    sources[target]=idOut;
+    if (loadedDir != directory()) reload();
+    else if (!find(idOut)) {
+      auto pos = std::lower_bound(skins.begin(), skins.end(), spec, skinOrder<KeyboardSkinSpec>);
+      skins.insert(pos, std::move(spec));
+    }
     return true;
   }
 
   bool remove(const std::string& id) {
     if (id.size() != 16 || id.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
-    bool ok = DeleteFileW((directory() + L"\\" + utf8ToWide(id) + L".kurokb").c_str()) != FALSE;
+    const auto path = directory() + L"\\" + utf8ToWide(id) + L".kurokb";
+    std::string bytes, error;
+    bool ok = readFile(path, bytes, error) && SkinSpec::contentId(bytes) == id && DeleteFileW(path.c_str());
     reload();
     return ok;
   }

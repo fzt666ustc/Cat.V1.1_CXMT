@@ -22,6 +22,11 @@
 	let currentLang=detectInitialLang();
 
 	const EN_DICT={
+        '我的作品':'My work',
+        '副本保存在当前浏览器，包含全部图层。打开副本前会先备份当前画稿。':'Copies keep all layers in this browser. Your current draft is backed up before opening a copy.',
+        '搜索名称或作者':'Search by name or author',
+        '另存副本':'Save a copy',
+		'犬工坊':'Dog Studio','形态':'Species','猫咪':'Cats','狗狗':'Dogs','已导入':'Imports','作品来源':'Source','清除':'Clear','全部':'All',
 		'旋转':'Straighten',
 		'同时选择两张侧照 · 自动分左右':'Select two photos · detect sides',
 		'请选择两张侧照，左右各一张。':'Select two photos, one from each side.',
@@ -535,6 +540,7 @@
 		'皮肤试玩':'Test Skin',
 		'桌宠动作状态预览':'Pet Action State Preview',
 		'试玩动作预览':'Action Preview',
+		'实时 2.5D 桌宠':'Live 2.5D pet',
 		'实时 2.5D 模拟':'Live 2.5D Simulation',
 		'预览背景':'Preview BG',
 

@@ -76,8 +76,8 @@ inline ConflictKind checkPeekConflict(Chord candidate, Chord activeScreenshotCho
 inline const wchar_t* conflictMessage(ConflictKind kind, bool english) {
   switch (kind) {
     case ConflictKind::UsedByHideMode:
-      return english ? L"Already used for Hide Mode. Previous settings kept."
-             : L"该组合已用于隐藏桌宠，已保留原有设置。";
+      return english ? L"Already used for Side Rest. Previous settings kept."
+             : L"该组合已用于侧趴模式，已保留原有设置。";
     case ConflictKind::UsedByScreenshot:
       return english ? L"Already used for Screenshot Avoidance. Previous settings kept."
              : L"该组合已用于截图避让，已保留原有设置。";
@@ -157,6 +157,7 @@ inline const std::vector<ManualKeyOption>& manualKeyOptions() {
     { VK_F4,  L"F4",  L"F4" },  { VK_F5,  L"F5",  L"F5" },  { VK_F6,  L"F6",  L"F6" },
     { VK_F7,  L"F7",  L"F7" },  { VK_F8,  L"F8",  L"F8" },  { VK_F9,  L"F9",  L"F9" },
     { VK_F10, L"F10", L"F10" }, { VK_F11, L"F11", L"F11" }, { VK_F12, L"F12", L"F12" },
+    { VK_F13, L"F13", L"F13" }, { VK_F13+1, L"F14", L"F14" }, { VK_F15, L"F15", L"F15" },
     { VK_INSERT, L"Insert", L"Insert" },
     { VK_HOME,   L"Home",   L"Home" },
     { VK_END,    L"End",    L"End" },

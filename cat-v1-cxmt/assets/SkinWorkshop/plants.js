@@ -59,7 +59,7 @@
 		back:['返回编辑','Back to editor'],title:['工位布置','Workspace'],
 		plant:['绿植','Plants'],fish:['小鱼','Fish'],cafe:['咖啡','Coffee'],
 		rack:['已摆物件','On desk'],empty:['从下面挑一件，点「摆到桌面」后再应用。','Choose an item below, put it on your desk, then apply.'],
-		unknown:['从小猫右键打开工坊可读取当前布置。','Open the workshop from Cat to see your desk.'],
+		unknown:['右键桌宠，选「桌面偏好 → 工位布置」查看当前布置。','Open the workshop from Cat to see your desk.'],
 		todayOnly:['只摆今天','Today only'],cupHelp:['午夜自动收起。不勾选就每天保留。','Put away at midnight. Leave unchecked to keep it every day.'],
 		scale:['大小','Size'],reset:['还原位置和大小','Reset position and size'],
 		color:['花盆','Pot'],base:['底座','Stand'],cup:['杯垫','Coaster'],
@@ -69,22 +69,27 @@
 		swapPick:['点上方要换下的物件，或从下方选择。进度会保留。','Pick an item above or use the list below. Its progress is saved.'],
 		swapHelp:['选好要收起的物件，先点「确认替换」，再应用到桌面。','Choose what to put away, confirm with Swap, then apply to your desktop.'],
 		locked:['本机数据暂时只读，原记录已保留。','Read only. Your saved data is intact.'],
+		nameLocal:['昵称未保存，仅在当前页显示。可再次编辑重试。','Nickname not saved. It only appears on this page. Edit again to retry.'],
+		nameConflict:['另一个窗口已改名。已保留两边的内容，再次编辑并确认可替换。','Changed in another window. Both names kept. Edit and confirm again to replace.'],
+		cached:['已暂存于本页，按 Ctrl+Enter 应用到桌面。','Draft kept in this tab. Press Ctrl+Enter to apply.'],
+		uncached:['本页未保存，请点「应用到桌面」下载布置。','Draft not saved. Click Apply to desktop to download.'],
+		skinFirst:['请先返回皮肤编辑，再导入皮肤文件。','Return to the skin editor before importing a file.'],
 		write:['没能生成布置文件，请再试一次。','Could not save the arrangement. Please try again.'],
 		packed:['桌上最多三件。选一件换下，进度会保留。','Choose one of the three items to replace. Your progress is saved.'],
 		nearFull:['两个近位已满，可换下一盆绿植或一杯热饮。','Both nearby spots are taken. Swap a plant or a hot drink.'],
 		third:['还可以摆鱼缸或冷饮。','There is still room for a fish tank or cold drink.'],
 		rested:['近位最多两件。已收好的物件保留原进度。','Two nearby spots are available. Stored items keep their progress.'],
 		drag:['直接在桌面上拖动就能调整位置。','Drag on your desktop to reposition.'],
-		dragNear:['绿植和热饮共用两个近位，方便小猫照料。','Plants and hot drinks share the two spots within paw’s reach.'],
+		dragNear:['绿植和热饮共用两个近位，方便桌宠照料。','Plants and hot drinks share the two spots within paw’s reach.'],
 		crowded:['当前皮肤遮住了它。可移开摆件或调小尺寸。','Move a skin accessory or reduce the size to make room.'],
 		on:['已摆放','On desk'],off:['已收好','Stored'],pending:['待应用','Pending'],
 		apply:['应用到桌面','Apply to desktop'],again:['重新下载','Download again'],sent:['已请求下载','Download requested'],
-		reopen:['请从小猫右键重新打开工坊。','Reopen the workshop from Cat.'],
+		reopen:['请从桌宠右键重新打开工坊。','Reopen the workshop from Cat.'],
 		note:['布置独立于皮肤，换肤后保留。改名只保存在当前浏览器。','The layout stays across skins. Nicknames stay in this browser.'],
-		save:['请保存到系统「下载」文件夹，Cat 会自动读取。若未生效，把 .catdesk 文件拖到小猫身上。','Save to Downloads for Cat to apply. If nothing changes, drag the .catdesk file onto Cat.'],
-		expired:['自动接收已到期。把下载的 .catdesk 文件拖到小猫身上即可应用。','Auto-receive expired. Drag the saved .catdesk file onto Cat to apply.'],
-		stale:['已打开新的工坊。要应用本页改动，请把下载的 .catdesk 文件拖到小猫身上。','A newer workshop is open. Drag this .catdesk file onto Cat to apply these changes.'],
-		drop:['将下载的 .catdesk 文件拖到小猫身上即可应用。','Drag the saved .catdesk file onto Cat to apply.'],
+		save:['请保存到系统「下载」文件夹，Cat 会自动读取。若未生效，把 .catdesk 文件拖到桌宠身上。','Save to Downloads for Cat to apply. If nothing changes, drag the .catdesk file onto Cat.'],
+		expired:['自动接收已到期。把下载的 .catdesk 文件拖到桌宠身上即可应用。','Auto-receive expired. Drag the saved .catdesk file onto Cat to apply.'],
+		stale:['已打开新的工坊。要应用本页改动，请把下载的 .catdesk 文件拖到桌宠身上。','A newer workshop is open. Drag this .catdesk file onto Cat to apply these changes.'],
+		drop:['将下载的 .catdesk 文件拖到桌宠身上即可应用。','Drag the saved .catdesk file onto Cat to apply.'],
 		grown:['小鱼已经长大啦','Fully grown'],pause:['收起时暂停生长','Growth pauses while stored'],
 		stages:[['种下','破土','初叶','小苗','生长中','渐盛','长成'],['Planted','Sprouting','First leaves','Young','Growing','Maturing','Mature']]
 	};
@@ -280,7 +285,7 @@
 			p.desk&&!p.shown?t('crowded'):p.desk&&p.size<p.scale?
 				text('受工位空间限制，当前显示 '+p.size+'%。','Fitted to '+p.size+'% on the current skin.'):
 				t(port.near(selected)?'dragNear':'drag');
-		message(locked?'locked':port.state.rested?'rested':'');
+		message(locked?'locked':p.nameWarning||(port.state.rested?'rested':''));
 		delivery();
 	}
 	function change(k,field,value){
@@ -395,7 +400,7 @@
 		else delivery();
 	}
 	function language(){if(active){localize();render();}}
-	window.CatStudio={openPlants,editSkin,suspend,finishEditing,refresh,get paused(){return active||parked;}};
+	window.CatStudio={openPlants,editSkin,suspend,finishEditing,refresh,get paused(){return active||parked;},get editingName(){return editing?selected:-1;},refreshNames:render};
 	$('desk-send').addEventListener('click',()=>{
 		commitName();
 		try {
@@ -407,7 +412,7 @@
 			render();
 		}catch(_){message('write');}
 	});
-	window.addEventListener('load',()=>{if(item(port.state.focus))openPlants(item(port.state.focus).id);});
+	window.addEventListener('load',()=>{if(item(port.state.focus)||new URLSearchParams(location.search).get('view')==='desk')openPlants(item(port.state.focus)?.id);});
 	window.addEventListener('focus',()=>refresh());
 	document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
 	button.addEventListener('click',()=>openPlants());
@@ -426,11 +431,28 @@
 		if(r.top<top)page.scrollTop+=Math.floor(r.top-top);
 		else if(r.bottom>bottom)page.scrollTop+=Math.ceil(Math.min(r.top-top,r.bottom-bottom));
 	});
+	for(const event of ['dragover','drop'])window.addEventListener(event,e=>{
+		if(!active||!e.dataTransfer?.types.includes('Files'))return;
+		e.preventDefault();e.stopImmediatePropagation();
+		if(event==='drop')message('skinFirst');
+	},true);
 	window.addEventListener('keydown',e=>{
 		if (!active) return;
 		navigating=true;
 		e.stopImmediatePropagation();
 		if (e.isComposing||e.keyCode===229) return;
+		const key=e.key.toLowerCase();
+		if((e.ctrlKey||e.metaKey)&&!e.altKey&&['s','o','enter'].includes(key)){
+			e.preventDefault();
+			if(e.repeat||parked)return;
+			if(key==='o'){message('skinFirst');return;}
+			if(port.state.readOnly){message('locked');return;}
+			if(swap){message('swapHelp');return;}
+			commitName(true,true);
+			if(key==='enter')$('desk-send').click();
+			else {const ok=port.persist();message(item(selected).nameWarning||(ok?'cached':'uncached'));}
+			return;
+		}
 		// With key repeat the next occupant can inherit the same focused
 		// rack button. One physical key press gets one confirmation only.
 		// Native select/range controls still get their repeating arrows.

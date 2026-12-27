@@ -69,10 +69,12 @@ struct Transaction {
         p.today=e.oneDay?std::min(day,today):0;
         p.on=e.on&&(!e.oneDay||day==today);
         removed|=original.data[k].on&&!p.on;
-        if(fresh||e.reset){
+        if(fresh){
           bool left=false;
-          for(const auto& old:b.data)left|=old.on&&old.place.side()<0;
+          for(const auto& old:b.data)if(&old!=&p&&old.on&&old.place.side()<0)left=true;
           p.place={left?(plant(k)?285.f:warm(k)?296.f:303.f):82.f,199,1};
+        }else if(e.reset){
+          p.place={p.place.side()<0?82.f:286.f,199,1};
         }
         const auto& before=original.data[k];
         if(added==1&&replaced==1&&nearby(k)&&p.on&&(!before.on||k==resting))p.place=reserved;
@@ -96,8 +98,18 @@ struct Transaction {
           // Explicit resizing is atomic. Don't silently replace the user's
           // new size with an auto-fit or shrink another item behind it.
           const Layout prior=original.layout(props,shape);
+          bool dogAddition=false,resized=false;
+          if(shape.dog)for(int j=0;j<n;j++){
+            int id=edits[j].id;
+            dogAddition|=b.data[id].on&&!original.data[id].on;
+            resized|=original.data[id].kept&&original.percent(id)!=b.percent(id);
+          }
           for(int i=0;i<view.count;i++){
             int k=view.items[i].id,was=prior.index(k),want=b.percent(k);
+            // On a dog shelf a new object may temporarily use a smaller
+            // slot. Keep the requested scale in storage and never reduce
+            // an explicit resize of an already displayed item.
+            if(dogAddition&&!resized)continue;
             if(was>=0&&want==original.percent(k))
               want=std::min(want,int(std::lround(prior.items[was].p.scale*100)));
             if(std::lround(view.items[i].p.scale*100)<want)return Result::NoRoom;

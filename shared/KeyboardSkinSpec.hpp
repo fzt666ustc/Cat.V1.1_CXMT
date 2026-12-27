@@ -88,8 +88,13 @@ struct KeyboardSkinSpec {
       while (a < b && (unsigned char)s[a] <= ' ') ++a;
       while (b > a && (unsigned char)s[b - 1] <= ' ') --b;
       std::string r;
-      for (size_t i = a; i < b && r.size() < maxBytes; ++i)
-        if ((unsigned char)s[i] >= 0x20) r.push_back(s[i]);
+      for (size_t i = a; i < b && r.size() < maxBytes;) {
+        if ((unsigned char)s[i] < 0x20) { ++i; continue; }
+        const size_t start = i++;
+        while (i < b && ((unsigned char)s[i] & 0xc0) == 0x80) ++i;
+        if (r.size() + i - start > maxBytes) break;
+        r.append(s, start, i - start);
+      }
       return r;
     };
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -16,9 +17,9 @@ namespace windows_release {
 
 // Independent CXMT Windows package release version (separate from upstream KuroCat 1.7.1 skin engine version).
 // Pre-1.9 builds (V1.3–V1.8) do not handle WM_QUERY_CXMT_VERSION and return 0 from DefWindowProcW.
-constexpr uint32_t kCxmtReleaseCode = 11605u; // Windows V1.16.5, paw notes and local workspace
-constexpr const wchar_t* kCxmtReleaseLabel = L"Cat.V1.16.5_CXMT (11605)";
-constexpr const wchar_t* kOfflineWorkshopVersion = L"20261224c";
+constexpr uint32_t kCxmtReleaseCode = 11704u; // Windows V1.17, paw notes and local workspace
+constexpr const wchar_t* kCxmtReleaseLabel = L"Cat.V1.17_CXMT (11704)";
+constexpr const wchar_t* kOfflineWorkshopVersion = L"20261227f";
 
 #ifdef _WIN32
 constexpr UINT kMsgQueryCxmtVersion = WM_APP + 6;
@@ -227,8 +228,9 @@ inline std::wstring joinPath(const std::wstring& dir, const wchar_t* name) {
 
 #ifdef _WIN32
 inline bool isRegularFile(const std::wstring& p) {
-  const DWORD attr = GetFileAttributesW(p.c_str());
-  return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+  WIN32_FILE_ATTRIBUTE_DATA info{};
+  return GetFileAttributesExW(p.c_str(),GetFileExInfoStandard,&info) &&
+         !(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) && (info.nFileSizeHigh||info.nFileSizeLow);
 }
 inline bool readFileBytes(const std::wstring& p, std::string& out) {
   HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
@@ -270,7 +272,7 @@ inline std::string wideToUtf8Host(const std::wstring& ws) {
 inline bool isRegularFile(const std::wstring& p) {
   struct stat st{};
   const std::string u = wideToUtf8Host(p);
-  return ::stat(u.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+  return ::stat(u.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size>0;
 }
 inline bool readFileBytes(const std::wstring& p, std::string& out) {
   const std::string u = wideToUtf8Host(p);
@@ -289,7 +291,7 @@ inline bool readFileBytes(const std::wstring& p, std::string& out) {
 } // namespace detail
 
 inline WorkshopCheckResult inspectLocalWorkshop(const std::wstring& exePath,
-                        const wchar_t* expectedVersion = kOfflineWorkshopVersion) {
+                        const wchar_t* expectedVersion = kOfflineWorkshopVersion, bool dog = false) {
   WorkshopCheckResult res;
   res.exePath = exePath;
   res.expectedVersion = expectedVersion ? expectedVersion : L"";
@@ -304,13 +306,14 @@ inline WorkshopCheckResult inspectLocalWorkshop(const std::wstring& exePath,
     return res;
   }
   const std::wstring wsDir = detail::joinPath(exeDir, L"SkinWorkshop");
-  const std::wstring idxPath = detail::joinPath(wsDir, L"index.html");
+  const auto entry=dog?L"dogs.html":L"index.html";
+  const std::wstring idxPath = detail::joinPath(wsDir, entry);
   res.workshopDir = wsDir;
   res.indexPath = idxPath;
 
   if (!detail::isRegularFile(idxPath)) {
     res.status = WorkshopStatus::MissingIndex;
-    res.missingFile = L"index.html";
+    res.missingFile = entry;
     return res;
   }
 
@@ -330,9 +333,14 @@ inline WorkshopCheckResult inspectLocalWorkshop(const std::wstring& exePath,
     L"assets/cat-face-cascade.js", L"assets/favicon.svg",
     L"app.js",
     L"i18n.js",
-    L"LICENSE"
+    L"LICENSE", nullptr
   };
-  for (const wchar_t* rel : kRequiredAssets) {
+  static constexpr const wchar_t* dogAssets[] = {
+    L"dogs.css", L"dog-io.js", L"dog-models.js", L"dogs.js",
+    L"../DogArt/packs.js", L"../DogArt/keyboards.js", nullptr
+  };
+  for (auto file = dog?dogAssets:kRequiredAssets; *file; ++file) {
+    const auto rel=*file;
     if (!detail::isRegularFile(detail::joinPath(wsDir, rel))) {
       res.status = WorkshopStatus::MissingAsset;
       res.missingFile = rel;
@@ -364,9 +372,11 @@ inline std::wstring formatWorkshopErrorMessage(const WorkshopCheckResult& res, b
 
   std::wstring detail;
   if (res.status == WorkshopStatus::MissingIndex || res.status == WorkshopStatus::MissingAsset) {
-    detail = english
-      ? (L"Missing required offline workshop file: SkinWorkshop\\" + res.missingFile)
-      : (L"缺少皮肤离线工厂必需文件：SkinWorkshop\\" + res.missingFile);
+    auto name=res.missingFile;
+    const bool parent=name.rfind(L"../",0)==0;
+    if(parent)name.erase(0,3);else name=L"SkinWorkshop\\"+name;
+    std::replace(name.begin(),name.end(),L'/',L'\\');
+    detail = (english?L"Missing or empty workshop file: ":L"工坊文件缺失或为空：")+name;
   } else if (res.status == WorkshopStatus::VersionMismatch) {
     const std::wstring found = res.detectedVersion.empty()
       ? (english ? L"(unrecognized)" : L"（未识别）")
@@ -376,8 +386,8 @@ inline std::wstring formatWorkshopErrorMessage(const WorkshopCheckResult& res, b
       : (L"工坊版本不匹配：当前目录为 " + found + L"，本程序需要 " + res.expectedVersion + L"。");
   } else {
     detail = english
-      ? L"Could not read SkinWorkshop\\index.html next to Cat.exe."
-      : L"无法读取 Cat.exe 旁边的 SkinWorkshop\\index.html。";
+      ? L"Could not read the workshop page next to Cat.exe."
+      : L"无法读取 Cat.exe 旁边的工坊页面。";
   }
 
   const std::wstring hint = english

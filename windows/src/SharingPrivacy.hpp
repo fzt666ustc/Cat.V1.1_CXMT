@@ -110,19 +110,19 @@ inline bool presenting(const wchar_t* title, Kind kind) {
         if (eq(text, action)) return true;
     for (Text phrase : {L"屏幕共享中", L"共享已暂停", L"屏幕共享已暂停", L"正在分享屏幕",
                         L"Sharing paused", L"Screen sharing paused", L"Screen sharing is paused",
-                        L"Your screen is being shared"})
+                        L"You are presenting", L"Your screen is being shared"})
         if (eq(text, phrase)) return true;
     for (Text prefix : {L"你正在共享你的", L"您正在共享您的", L"你正在共享", L"您正在共享",
                         L"正在共享您的", L"正在共享你的", L"正在共享"}) {
         if (text.substr(0, prefix.size()) != prefix) continue;
         Text object = text.substr(prefix.size());
-        return object == L"屏幕" || object == L"桌面" || object == L"窗口" || object == L"整个屏幕" ||
+        return object == L"应用窗口" || object == L"屏幕" || object == L"桌面" || object == L"窗口" || object == L"整个屏幕" ||
                object == L"屏幕和音频" || object == L"窗口和音频";
     }
     for (Text prefix : {L"You are sharing ", L"You're sharing ", L"You’re sharing "}) {
         if (!eq(text.substr(0, prefix.size()), prefix)) continue;
         Text object = text.substr(prefix.size());
-        return eq(object, L"your screen") || eq(object, L"a window") || eq(object, L"your desktop") ||
+        return eq(object, L"your screen") || eq(object, L"an application") || eq(object, L"a window") || eq(object, L"your desktop") ||
                eq(object, L"your entire screen") || eq(object, L"your screen and audio") ||
                eq(object, L"a window and audio");
     }
@@ -149,7 +149,7 @@ struct Scan {
         RECT rect{};
         if (!GetWindowRect(w, &rect)) return TRUE;
         const int h = rect.bottom - rect.top, width = rect.right - rect.left;
-        if (h < 12 || width < 110 || width < h * 2 || h > 520) return TRUE;
+        if (h < 12 || width < 55 || (h > 175 && width > 160 && width < h * 2) || h > 520) return TRUE;
         const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
         if (!(ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) &&
             !(GetWindowLongPtrW(w, GWL_STYLE) & WS_POPUP)) return TRUE;
@@ -236,8 +236,8 @@ struct Session {
             active = true;
             missingSince = 0;
         } else if (active) {
-            if (!missingSince || now - previous > 1600) missingSince = now;
-            if (now - missingSince >= 2500) active = false;
+            if (!missingSince || now - previous > 1650) missingSince = now;
+            if (now - missingSince >= 3000) active = false;
         }
         previous = now;
     }

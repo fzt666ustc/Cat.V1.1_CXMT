@@ -12,7 +12,7 @@
 	let usesPixelLayers=false;
 	let pixelWorkspaceSkin='';
 	let loadingPixelWorkspaces=0;
-	let pendingImport=null;
+	let pendingImport=null,editSerial=0,startupEdit;
 
 	// --- Application State ---
 	const defaultBootPreset=Spec.EXTRA_PRESETS.find((p)=>p.id==='tuxedo')||Spec.EXTRA_PRESETS[0];
@@ -269,6 +269,13 @@
 		return !!(wb&&wb.classList.contains('mode-editing')&&stageColumn);
 	}
 
+	function fitPreviewSettings(pop) {
+		if(!pop||pop.hidden||!pop.offsetParent)return;
+		const box=pop.offsetParent.getBoundingClientRect();
+		const x=Math.max(8,Math.min(box.left,innerWidth-pop.offsetWidth-8));
+		const y=box.bottom+pop.offsetHeight+16<=innerHeight?box.bottom+8:Math.max(8,box.top-pop.offsetHeight-8);
+		pop.style.left=(x-box.left)+'px';pop.style.top=(y-box.top)+'px';
+	}
 	function applyFloatingPetLayout() {
 		if (!stageColumn) return;
 		const isFloat=isFloatingPetMode();
@@ -320,6 +327,7 @@
 			stageColumn.style.right='auto';
 			stageColumn.style.bottom='auto';
 		}
+		fitPreviewSettings(settingsPop);
 	}
 
 	const photoCanvas=document.getElementById('photo-canvas');
@@ -360,7 +368,7 @@
 		const ready=PixelLayers.rasterizeFromSkin(skin,Spec.resolveSkin(skin),eyeTheme,true,sources);
 		if (ready) {
 			loadingPixelWorkspaces++;
-			ready.then(()=>{
+			return ready.then(()=>{
 				if (rawSkin===skin) syncSkin(true);
 			}).finally(()=>loadingPixelWorkspaces--);
 		}
@@ -375,11 +383,29 @@
 		return {...rawSkin,_offlineUsesPixelLayers:usesPixelLayers};
 	}
 
-	async function restoreLayerProject(project) {
-		if (project.skin&&!Spec.validateRawSkin(project.skin).ok) throw new Error('Invalid project skin');
-		if (!project.parts||!PixelLayers.PART_KEYS.some(k=>project.parts[k]?.layers?.length)) {
-			throw new Error('Empty layer project');
+	async function checkLayers(project) {
+		if(project?.projectFormat!==undefined&&project.projectFormat!==1)throw new Error('Unsupported project');
+		if(project?.skin&&!Spec.validateRawSkin(project.skin).ok)throw new Error('Invalid project skin');
+		if(!project?.parts||!Object.keys(project.parts).length)throw new Error('Empty layer project');
+		const images=new Map();
+		for(const [part,value] of Object.entries(project.parts)){
+			if(!PixelLayers.PART_KEYS.includes(part)||!Array.isArray(value?.layers)||!value.layers.length)throw new Error('Invalid layers');
+			const ids=new Set();
+			for(const layer of value.layers){
+				if(!layer||typeof layer!=='object'||Array.isArray(layer)||layer.id&&ids.has(layer.id))throw new Error('Invalid layer');
+				ids.add(layer.id);
+				if(layer.png==null)continue;
+				if(typeof layer.png!=='string'||!layer.png.startsWith('data:image/png;base64,')||
+					!completeTexture(Spec.stripDataUrl(layer.png)))throw new Error('Invalid PNG');
+				const img=new Image();img.src=layer.png;await img.decode();
+				images.set(layer,img);
+			}
 		}
+		return images;
+	}
+
+	async function restoreLayerProject(project,images) {
+		images??=await checkLayers(project);
 		snapshotCurrentSkinForUndo();
 		if (project.skin) {
 			const {_offlineUsesPixelLayers,...skin}=project.skin;
@@ -392,7 +418,7 @@
 		pixelWorkspaceSkin='';
 		workspaceId=++workspaceSerial;
 		loadingPixelWorkspaces++;
-		try {await PixelLayers.restoreProject(project);}
+		try {await PixelLayers.restoreProject(project,images);}
 		finally {loadingPixelWorkspaces--;}
 		syncPhotoSource();
 		syncNameTagControlsFromSkin();
@@ -467,6 +493,7 @@
 
 	// --- Core Sync ---
 	function syncSkin(skipInputs,syncOpts) {
+		editSerial++;
 		const fastPaint=!!(syncOpts&&syncOpts.fastPaint);
 		if(resolvedSkin._levelHead||levelDirty)clearLevelPreview();
 		if (!skipInputs) {
@@ -819,7 +846,7 @@
 		decoBanner.hidden=true;
 		if (stageCoatBadge&&badgeText) stageCoatBadge.textContent=badgeText;
 		resetPreviewEyeOverride();
-		resetPixelWorkspace(undefined,sources);
+		const texturesReady=resetPixelWorkspace(undefined,sources);
 		syncSkin();
 		syncPhotoSource();
 		syncNameTagControlsFromSkin();
@@ -828,6 +855,7 @@
 		commitHistoryNow();
 		upgradeLegacyNeckPendants(rawSkin);
 		if (toastText) showToast(toastText);
+		return texturesReady;
 	}
 
 	// Some browsers report onload for truncated PNGs as soon as the size
@@ -847,17 +875,19 @@
 		return false;
 	}
 
-	document.getElementById('import-kurocat-input').addEventListener('change',(e)=>{
-		const file=e.target.files&&e.target.files[0];
+	function readSkinFile(e,layers) {
+		const file=e.target.files?.[0];
 		if (!file) return;
 		// Decode before replacing the draft. An intact PNG header alone cannot
 		// tell whether the image stream is readable. Transparent layers are valid.
 		const reader=new FileReader();
-		const startWorkspace=workspaceId;
+		const startWorkspace=workspaceId,startEdit=editSerial;
 		pendingImport=reader;
-		const current=()=>pendingImport===reader&&workspaceId===startWorkspace;
-		reader.onerror=()=>{
-			if (current()) showToast('读取皮肤失败，已保留当前作品。');
+		const current=()=>pendingImport===reader&&workspaceId===startWorkspace&&editSerial===startEdit&&
+			!window.CatStudio?.paused&&!PixelLayers?.getFloatingTransform();
+		const en=()=>window.KuroI18n?.lang==='en';
+		reader.onabort=reader.onerror=()=>{
+			if(current())showToast(en()?'Could not read the file. Your work is unchanged.':'读取失败，已保留当前作品。');
 			if (pendingImport===reader) pendingImport=null;
 		};
 		reader.onload=async ()=>{
@@ -867,6 +897,14 @@
 			}
 			try {
 				const parsed=JSON.parse(String(reader.result));
+				if(layers){
+					const images=await checkLayers(parsed);
+					if(!current())return;
+					await restoreLayerProject(parsed,images);
+					syncSkin();commitHistoryNow();PixelLayers.scheduleSave();
+					showToast(en()?'Layered project opened.':'已导入多层原稿「'+(rawSkin.name||'皮肤工程')+'」（保留全部分层与蒙版）');
+					return;
+				}
 				const check=Spec.validateRawSkin(parsed);
 				if (!check.ok) {
 					showToast('导入失败：'+check.error);
@@ -888,16 +926,105 @@
 					if (current()) showToast('贴图无法解码，已保留当前作品。');
 					return;
 				}
-				if (current()) loadSkin(parsed,'已导入皮肤',`已载入皮肤「${parsed.name}」`,sources);
+				if (current()) {
+					const applied=loadSkin(parsed,'已导入皮肤',`已载入皮肤「${parsed.name}」`,sources);
+					Promise.resolve(applied).then(()=>{
+						if(rawSkin===parsed)rememberImported?.();
+					}).catch(()=>showToast('图层载入失败。'));
+				}
 			} catch (err) {
-				if (current()) showToast('不是有效的 .kurocat JSON 文件');
+				if(current())showToast(layers?(en()?'Cannot read all layers. Your work is unchanged.':'无法完整读取图层，已保留当前作品。'):
+					en()?'Invalid .kurocat file.':'不是有效的 .kurocat JSON 文件');
 			} finally {
 				if (pendingImport===reader) pendingImport=null;
 			}
 		};
-		reader.readAsText(file,'utf-8');
+		try{reader.readAsText(file,'utf-8');}catch(_){reader.onerror();}
 		e.target.value='';
-	});
+	}
+	document.getElementById('import-kurocat-input').addEventListener('change',e=>readSkinFile(e,false));
+	if(PixelLayers)document.getElementById('import-project-input')?.addEventListener('change',e=>readSkinFile(e,true));
+
+	let rememberImported;
+	// A saved copy is immutable. Opening it uses the same layered import and
+	// undo path as opening a .kurocat-layers.json file. No desktop IO here.
+	if(PixelLayers?.projectCopies) {
+		const table=PixelLayers.projectCopies, shelf=document.getElementById('cat-projects');
+		const save=document.getElementById('cat-copy-save'),search=document.getElementById('cat-copy-search');
+		const box=document.getElementById('cat-copy-list');
+		const tr=(zh,en)=>window.KuroI18n?.lang==='en'?en:zh;
+		let rows=[],busy=false;
+		const source=document.getElementById('cat-source');
+		function writeCopy(kind='work') {
+			preparePixelWorkspace();
+			const doc=PixelLayers.serializeProject(skinForLayerProject());
+			if(!doc.skin.name?.trim())doc.skin.name=tr('我的小猫','My cat');
+			if(!Spec.validateRawSkin(doc.skin).ok)throw new Error('Invalid project');
+			const image=Renderer.renderPreviewBase64(resolvedSkin,kbTheme,eyeTheme);
+			return table.save(doc,image,kind);
+		}
+		rememberImported=()=>run(()=>writeCopy('import'));
+		function ready() {
+			return !pendingImport&&!loadingPixelWorkspaces&&!PixelLayers.getFloatingTransform();
+		}
+		async function openCopy(key) {
+			const project=await table.read(key);
+			if(!project?.parts||project.projectFormat!==1||!Spec.validateRawSkin(project.skin).ok)throw new Error('Invalid copy');
+			const images=await checkLayers(project);
+			if(!ready())throw new Error('Busy');
+			await writeCopy();
+			await restoreLayerProject(project,images);
+			syncSkin();commitHistoryNow();PixelLayers.scheduleSave();
+			showToast(tr('已从副本打开。原副本已保留。','Opened a copy. The original is preserved.'));
+		}
+		async function run(action) {
+			if(busy)return;
+			if(!ready()){showToast(tr('请等图层载入并完成贴图调整。','Finish placing the image and wait for layers to load.'));return;}
+			busy=true;save.disabled=true;
+			try {await action();rows=await table.list();draw();}
+			catch(_){showToast(tr('作品操作失败，请检查本地存储或导出原稿备份。','Could not access your work. Check browser storage or export a layered project.'));}
+			finally{busy=false;save.disabled=false;}
+		}
+		function draw() {
+			const q=search.value.trim().toLowerCase();
+			box.replaceChildren();
+			for(const row of rows) {
+				if((row.source||'work')!==source.value)continue;
+				if(![row.name,row.author].join(' ').toLowerCase().includes(q))continue;
+				const item=document.createElement('div');item.className='cat-copy-item';
+				if(row.preview) {
+					const img=document.createElement('img');img.alt='';img.loading='lazy';
+					img.src='data:image/png;base64,'+row.preview;item.append(img);
+				}
+				const caption=document.createElement('div');caption.className='cat-copy-caption';
+				const name=document.createElement('strong');name.textContent=row.name;
+				const meta=document.createElement('span');meta.textContent=[row.author,new Date(row.time).toLocaleString()].filter(Boolean).join(' · ');
+				caption.append(name,meta);item.append(caption);
+				function action(label,fn) {
+					const btn=document.createElement('button');btn.type='button';btn.className='btn btn-secondary btn-sm';
+					btn.textContent=label;btn.addEventListener('click',()=>run(fn));item.append(btn);
+				}
+				action(tr('打开','Open'),()=>openCopy(row.key));
+				action(tr('删除','Delete'),async()=>{
+					if(window.confirm(tr('仅删除这个本地副本？','Delete this local copy only?')+' '+row.name))await table.remove(row.key);
+				});
+				box.append(item);
+			}
+			if(!box.children.length) {
+				const empty=document.createElement('p');empty.className='muted-note';
+				empty.textContent=source.value==='import'&&!q?tr('导入的猫皮肤会显示在这里。','Imported cats appear here.'):q?tr('没有匹配的作品。','No matching work.'):tr('另存副本后，可在这里继续编辑。','Save a copy to reopen it here.');
+				box.append(empty);
+			}
+		}
+		shelf.addEventListener('toggle',()=>{if(shelf.open)run(async()=>{});});
+		source.onchange=draw;
+		window.addEventListener('kurocat:langchange',draw);
+		search.addEventListener('input',draw);
+		save.addEventListener('click',()=>run(async()=>{
+			await writeCopy();search.value='';source.value='work';
+			showToast(tr('副本已保存在这个浏览器。','Copy saved in this browser.'));
+		}));
+	}
 
 	// Layered source project export / import (.kurocat-layers.json)
 	const btnExportProject=document.getElementById('btn-export-project');
@@ -917,33 +1044,6 @@
 			a.remove();
 			setTimeout(()=>URL.revokeObjectURL(url),60000);
 			showToast(`已导出多层原稿 ${safeName}.kurocat-layers.json`);
-		});
-	}
-
-	const importProjectInput=document.getElementById('import-project-input');
-	if (importProjectInput&&PixelLayers) {
-		importProjectInput.addEventListener('change',(e)=>{
-			const file=e.target.files&&e.target.files[0];
-			if (!file) return;
-			const reader=new FileReader();
-			reader.onload=async ()=>{
-				try {
-					const parsed=JSON.parse(String(reader.result));
-					if (!parsed||!parsed.parts) {
-						showToast('导入失败：这不是有效的 .kurocat-layers.json 多层原稿文件');
-						return;
-					}
-					await restoreLayerProject(parsed);
-					syncSkin();
-					commitHistoryNow();
-					PixelLayers.scheduleSave();
-					showToast(`已导入多层原稿「${rawSkin.name||'皮肤工程'}」（保留全部分层与蒙版）`);
-				} catch (_) {
-					showToast('导入多层原稿失败：文件解析出错');
-				}
-			};
-			reader.readAsText(file,'utf-8');
-			e.target.value='';
 		});
 	}
 
@@ -1156,7 +1256,7 @@
 	document.addEventListener('visibilitychange',()=>{if (document.hidden) cancelCanvasGesture();});
 	window.addEventListener('keydown',e=>{
 		if ((!draggingDeco&&!resizing&&!live.draggingCat)||e.isComposing) return;
-		if (e.key==='Escape'||((e.ctrlKey||e.metaKey)&&/^[zy]$/i.test(e.key))) {
+		if(!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.altKey&&(e.key==='Escape'||((e.ctrlKey||e.metaKey)&&/^[zy]$/i.test(e.key)))) {
 			e.preventDefault();
 			e.stopImmediatePropagation();
 			cancelCanvasGesture();
@@ -1570,6 +1670,7 @@
 	}
 
 	document.addEventListener('keydown',(e)=>{
+		if(e.isComposing||e.keyCode===229||e.defaultPrevented)return;
 		const typingInField=isEditableElement(e.target);
 		if ((e.ctrlKey||e.metaKey)&&!e.altKey&&(e.key==='z'||e.key==='Z'||e.key==='y'||e.key==='Y')) {
 			if (typingInField) return;
@@ -2275,6 +2376,7 @@
 		const btn=document.createElement('button');
 		btn.type='button';
 		btn.className='tpl-card';
+		btn.dataset.search=[specObj.name,specObj.author,id,tag].join(' ');
 		if (id) btn.dataset.presetId=id;
 
 		const thumbWrap=document.createElement('div');
@@ -3871,6 +3973,7 @@
 
 	let editorParked=false;
 	window.addEventListener('cat:resume-editor',()=>{
+		if(editorParked)pendingImport=null;
 		if (editorParked) {editorParked=false;requestAnimationFrame(tick);}
 	});
 	function tick(ts) {
@@ -4291,6 +4394,7 @@
 				settingsBtn.classList.toggle('active',!settingsPop.hidden);
 				settingsBtn.setAttribute('aria-expanded',String(!settingsPop.hidden));
 				if (stageColumn) stageColumn.classList.toggle('is-floating-active',!settingsPop.hidden);
+				fitPreviewSettings(settingsPop);
 			});
 			document.addEventListener('click',(e)=>{
 				if (!settingsPop.hidden&&!settingsPop.contains(e.target)&&e.target !== settingsBtn) {
@@ -4404,6 +4508,7 @@
 				}
 			}
 			if (!loadingPixelWorkspaces&&['paint','layers','commit','options'].includes(kind)) {
+				editSerial++;
 				keepEditedPhotoBody();
 				usesPixelLayers=true;
 				history.redo.length=0;
@@ -4411,18 +4516,110 @@
 			updateHistoryButtons();
 		});
 		preparePixelWorkspace();
-		PixelLayers.loadFromIndexedDB().then(async (savedProj)=>{
-			if (savedProj&&savedProj.parts) {
-				await restoreLayerProject(savedProj);
-				syncSkin();
-				commitHistoryNow();
+		const english=()=>window.KuroI18n?.lang==='en';
+		window.CatDraftReady=PixelLayers.loadFromIndexedDB(true).then(async savedProj=>{
+			if(savedProj) {
+				if(typeof savedProj.skin?.name==='string'&&!savedProj.skin.name.trim())savedProj.skin.name=english()?'My cat':'我的小猫';
+				const images=await checkLayers(savedProj);
+				if(startupEdit!==editSerial||pendingImport){
+					PixelLayers.suspendDraftWrites();
+					showToast(english()?'Work started before the draft loaded. Export your layers.':'读取期间有新修改，已保留两份内容，请导出分层原稿。');
+					return false;
+				}
+				await restoreLayerProject(savedProj,images);
+				syncSkin();clearTimeout(history.timer);
+				Object.assign(history,{undo:[],redo:[],timer:null,leaving:null,current:JSON.stringify(rawSkin),workspace:workspaceId});
+				updateHistoryButtons();
 			}
+			PixelLayers.beginDraft(savedProj);
+			if(!savedProj&&startupEdit!==editSerial)PixelLayers.scheduleSave();
+			return true;
+		}).catch(()=>{
+			PixelLayers.suspendDraftWrites();
+			showToast(english()?'Cannot read the previous draft. Autosave paused. Export your project.':'旧稿读取失败，已暂停自动写入。请导出分层原稿备份。');
+			return false;
+		});
+		window.addEventListener('pagehide',()=>PixelLayers.flushScheduled());
+		document.addEventListener('visibilitychange',()=>{if(document.hidden)PixelLayers.flushScheduled();});
+		document.addEventListener('keydown',async e=>{
+			if(e.defaultPrevented||!(e.metaKey||e.ctrlKey)||e.key.toLowerCase()!=='s'||e.altKey||e.isComposing||e.keyCode===229)return;
+			e.preventDefault();
+			if(e.repeat)return;
+			if(e.shiftKey){document.getElementById('btn-export-project').click();return;}
+			if(!await window.CatDraftReady){
+				showToast(english()?'Autosave paused. Export with Ctrl+Shift+S.':'自动写入已暂停，请按 Ctrl+Shift+S 导出分层原稿。');return;
+			}
+			if(loadingPixelWorkspaces||pendingImport||PixelLayers.getFloatingTransform()){
+				showToast(english()?'Finish placing the image or export the project.':'请先完成贴图或导出分层原稿。');return;
+			}
+			if(await PixelLayers.saveToIndexedDBNow())showToast(english()?'Draft saved in this browser.':'草稿已保存在本浏览器。');
 		});
 	}
 	syncSkin();
 	commitHistoryNow();
 	updateHistoryButtons();
 	loadTemplatesUI();
-	window.CatEditorReady=true;
+	startupEdit=editSerial;
+	Promise.resolve(window.CatDraftReady).finally(()=>{window.CatEditorReady=true;});
 	requestAnimationFrame(tick);
+})();
+
+// Load dog assets on first request only. Searching never creates a project.
+(()=>{
+ const el=id=>document.getElementById(id), species=el("shelf-species"), search=el("shelf-search"), dogs=el("shelf-dogs");
+ const lang=()=>window.KuroI18n?.lang==="en"?"en":"zh";
+ let loaded,revision=0;
+ async function addDogs(){
+    for(const src of ["../DogArt/packs","../DogArt/keyboards","./dog-io","./dog-models"])await new Promise((ok,no)=>{
+       const tag=document.createElement("script");tag.src=src+".js?v=20261227f";tag.onload=ok;tag.onerror=no;document.head.append(tag);
+    });
+    for(const pack of await DogModels.templates()){
+       const button=document.createElement("a"),img=document.createElement("canvas"),label=document.createElement("strong");
+       button.dataset.search=[pack.id,pack.name,pack.nameEn,pack.author].join(" ");
+       button.className="dog-template";button.rel="noopener";button.target="_blank";button.dataset.breed=pack.id;
+       label.dataset.zh=pack.name;label.dataset.en=pack.nameEn||pack.name;
+       img.width=216;img.height=188;
+       DogModels.render(img,pack,await DogModels.textures(pack),{keyboard:SangouDogKeyboards[0]});
+       button.append(img,label);dogs.append(button);
+    }
+ }
+ async function filter(){
+   const current=++revision,en=lang()==="en",query=search.value.trim().toLowerCase(),mode=species.value;
+   const matches=e=>(e.dataset.search+" "+e.textContent).toLowerCase().includes(query);
+   let total=0;
+   el("open-dog-studio").href="./dogs.html?lang="+lang();
+   for(const card of document.querySelectorAll(".tpl-card")){
+     card.hidden=mode==="dog"||!matches(card);if(!card.hidden)total++;
+   }
+   for(const section of el("tab-templates").querySelectorAll(".card-section:has(.template-grid)"))
+     section.hidden=!section.querySelector(".tpl-card:not([hidden])");
+   el("cat-projects").hidden=mode==="dog";
+   dogs.hidden=mode==="cat";
+   if(!dogs.hidden){
+      try{await (loaded??=addDogs());}catch{el("shelf-count").textContent=en?"Open Dog Studio to view dogs.":"请打开犬工坊查看犬款。";return;}
+      if(current!==revision)return;
+      for(const card of dogs.children){
+          card.querySelector("strong").textContent=card.querySelector("strong").dataset[lang()];
+          card.href="./dogs.html?lang="+lang()+"&breed="+encodeURIComponent(card.dataset.breed);
+          card.hidden=!matches(card);if(!card.hidden)total++;
+      }
+   }
+   el("shelf-count").textContent=total?(en?total+" templates":total+" 款模板"):(en?"No results. Clear the search.":"没有匹配项，请清除搜索。");
+ }
+ el("shelf-clear").onclick=()=>{search.value="";filter();search.focus();};
+ search.oninput=filter;species.onchange=filter;
+ window.addEventListener("kurocat:langchange",filter);
+ el("btn-open-templates").addEventListener("click",filter);
+ window.addEventListener("load",filter);
+ document.addEventListener("keydown",event=>{
+   if(!event.defaultPrevented&&(event.ctrlKey||event.metaKey)&&!event.altKey&&!event.isComposing&&event.keyCode!==229&&event.key.toLowerCase()==="o"){
+     event.preventDefault();if(event.repeat)return;el("import-kurocat-input").click();
+   }
+ });
+ document.addEventListener("dragover",e=>{if([...e.dataTransfer.items].some(x=>x.kind==="file"))e.preventDefault();});
+ document.addEventListener("drop",e=>{
+    const f=e.dataTransfer.files[0];if(!f||!/\.kurocat(?:-layers\.json)?$/i.test(f.name))return;
+    e.preventDefault();const input=el(/\.json$/i.test(f.name)?"import-project-input":"import-kurocat-input");
+    const transfer=new DataTransfer();transfer.items.add(f);input.files=transfer.files;input.dispatchEvent(new Event("change"));
+ });
 })();

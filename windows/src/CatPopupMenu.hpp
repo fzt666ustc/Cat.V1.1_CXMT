@@ -12,11 +12,11 @@
 // CXMT Blue selection/pressed/submenu states, and a cohesive top info card for
 class CatPopupMenu {
 public:
-	enum class Icon { None, Bonus, Payday, Stats, Visibility, Skin, Privacy, Settings, Restart, Quit };
+	enum class Icon { None, Bonus, Payday, Offwork, Holiday, Stats, Visibility, Skin, Dog, Disc, Preferences, Hide, Show, Reset, Privacy, Settings, Restart, Quit };
 
 	CatPopupMenu(float dpiScale, bool dark, bool english, int workWidth)
-		: scale_(std::max(0.85f, dpiScale)),
-		 maxWidth_(std::max(px(180), std::min(px(468), workWidth - px(24)))),
+		: scale_(std::max(.85f, workWidth>0 ? std::min(dpiScale,workWidth/220.f) : dpiScale)),
+		 maxWidth_(workWidth>0 ? std::max(1,std::min(px(468),workWidth-px(24))) : px(468)),
 		 surface_(dark ? RGB(36, 38, 44) : RGB(251, 249, 245)),
 		 infoCard_(dark ? RGB(45, 48, 56) : RGB(242, 239, 233)),
 		 infoBorder_(dark ? RGB(62, 66, 78) : RGB(228, 223, 214)),
@@ -56,13 +56,11 @@ public:
 
 	template<typename IconForItem>
 	void style(HMENU menu, const IconForItem& iconForItem) {
-		if (!background_ || !font_ || !headerFont_ || !smallFont_) return;
-		HDC dc = GetDC(nullptr);
-		if (!dc) return;
+		HDC dc=background_&&font_&&headerFont_&&smallFont_ ? GetDC(nullptr) : nullptr;
 		active_ = this;
 		activeSubmenu_ = nullptr;
-		styleItems(menu, iconForItem, dc, true);
-		ReleaseDC(nullptr, dc);
+		cascadeWidth_ = styleItems(menu, iconForItem, dc, true);
+		if(dc)ReleaseDC(nullptr, dc);
 	}
 
 	struct Placement {
@@ -76,6 +74,14 @@ public:
 									 int rootW, int subW, int cascadeW, float dpiScale, bool rtlMenuDrop) {
 		Placement out{};
 		out.anchor = cursor;
+		if(IsRectEmpty(&work)){
+			out.flags=TPM_RETURNCMD|TPM_RIGHTBUTTON|(rtlMenuDrop?TPM_RIGHTALIGN:TPM_LEFTALIGN);
+			return out;
+		}
+		// Work areas exclude their right and bottom boundaries. The tray
+		// cursor itself may be on the taskbar or on a removed display.
+		out.anchor.x=std::clamp(cursor.x,work.left,work.right-1);
+		out.anchor.y=std::clamp(cursor.y,work.top,work.bottom-1);
 		const int pad = static_cast<int>(std::lround(6.0f * std::max(0.85f, dpiScale)));
 		const int trayBand = static_cast<int>(std::lround(24.0f * std::max(0.85f, dpiScale)));
 		UINT alignH = rtlMenuDrop ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
@@ -102,25 +108,27 @@ public:
 					out.anchor.x = openLeft ? occupied.left : occupied.right;
 				} else {
 					alignH = (work.right - cursor.x < cursor.x - work.left) ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
-					out.anchor.x = std::clamp(cursor.x, work.left, work.right);
+
 					alignV |= TPM_VERTICAL;
 				}
-				out.anchor.y = std::clamp(cursor.y, work.top, work.bottom);
+
 				out.flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | alignH | alignV;
 				return out;
 			}
 		}
 
-		const int rightSpace = static_cast<int>(work.right - cursor.x);
-		const int leftSpace = static_cast<int>(cursor.x - work.left);
-		const int needed = std::max(rootW + subW, cascadeW);
-		if (needed > 0 && rightSpace < needed && leftSpace >= rootW) {
-			alignH = TPM_RIGHTALIGN;
-		} else if (rootW > 0 && leftSpace < rootW) {
-			alignH = TPM_LEFTALIGN;
+		const int rightSpace=int(work.right-out.anchor.x),leftSpace=int(out.anchor.x-work.left);
+		const int needed=std::max(rootW+subW,cascadeW);
+		if((rightSpace>=needed)!=(leftSpace>=needed))
+			alignH=leftSpace>=needed?TPM_RIGHTALIGN:TPM_LEFTALIGN;
+		else if((rightSpace>=rootW)!=(leftSpace>=rootW))
+			alignH=leftSpace>=rootW?TPM_RIGHTALIGN:TPM_LEFTALIGN;
+		else if(leftSpace<needed&&rightSpace<needed&&leftSpace!=rightSpace)
+			alignH=leftSpace>rightSpace?TPM_RIGHTALIGN:TPM_LEFTALIGN;
+		if(rootW>0&&rootW<work.right-work.left){
+			if(alignH==TPM_RIGHTALIGN)out.anchor.x=std::max(out.anchor.x,work.left+rootW);
+			else out.anchor.x=std::min(out.anchor.x,work.right-rootW);
 		}
-		out.anchor.x = std::clamp(cursor.x, work.left, work.right);
-		out.anchor.y = std::clamp(cursor.y, work.top, work.bottom);
 		out.flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | alignH | alignV;
 		return out;
 	}
@@ -128,7 +136,7 @@ public:
 	int rootWidth() const { return rootWidth_; }
 	int submenuWidth() const { return submenuWidth_; }
 	int cascadeWidth() const {
-		return rootWidth_ > 0 ? rootWidth_ + submenuWidth_ + px(36) : 0;
+		return cascadeWidth_;
 	}
 
 	static void onSubmenuPopup(HMENU submenu, bool opened) {
@@ -138,6 +146,27 @@ public:
 		} else if (active_->activeSubmenu_ == submenu) {
 			active_->activeSubmenu_ = nullptr;
 		}
+	}
+
+	// Owner-drawn menus need an explicit WM_MENUCHAR answer. Select only:
+	// repeated letters cycle, and destructive actions still require Enter.
+	template<class Alias>
+	static LRESULT selectByLetter(HMENU menu,wchar_t ch,Alias alias) {
+		if(!active_||ch<32)return 0;
+		auto upper=[](wchar_t c){return c>=L'a'&&c<=L'z'?wchar_t(c-L'a'+L'A'):c;};
+		ch=upper(ch);
+		int current=-1,first=-1,next=-1;
+		for(const auto& r:active_->rows_){
+			if(r.owner!=menu||r.status||r.separator||r.label.empty())continue;
+			const auto state=GetMenuState(menu,r.position,MF_BYPOSITION);
+			if(state==UINT(-1)||(state&(MF_GRAYED|MF_DISABLED)))continue;
+			if(state&MF_HILITE){current=r.position;next=-1;}
+			if(upper(r.label.front())!=ch&&alias(r.command,r.icon)!=ch)continue;
+			if(first<0)first=r.position;
+			if(next<0&&r.position>current)next=r.position;
+		}
+		if(next<0)next=first;
+		return next<0?0:MAKELRESULT(next,MNC_SELECT);
 	}
 
 	static bool measure(MEASUREITEMSTRUCT* item) {
@@ -178,6 +207,7 @@ private:
 		bool destructive;
 		HMENU subMenu;
 		HeaderSlot headerSlot;
+		HMENU owner;int position;UINT command;
 	};
 
 	inline static CatPopupMenu* active_ = nullptr;
@@ -188,6 +218,7 @@ private:
 	int maxWidth_;
 	int rootWidth_ = 0;
 	int submenuWidth_ = 0;
+	int cascadeWidth_ = 0;
 	COLORREF surface_, infoCard_, infoBorder_, text_, headerText_, muted_;
 	COLORREF hover_, pressed_, submenuOpen_, divider_, accent_, accentText_, danger_, dangerHover_;
 	HFONT font_ = nullptr;
@@ -203,13 +234,14 @@ private:
 	}
 
 	template<typename IconForItem>
-	void styleItems(HMENU menu, const IconForItem& iconForItem, HDC dc, bool rootMenu) {
+	int styleItems(HMENU menu, const IconForItem& iconForItem, HDC dc, bool rootMenu) {
+		int here=0,branch=0;
 		if (rootMenu) rootMenu_ = menu;
 		MENUINFO surface{};
 		surface.cbSize = sizeof(surface);
 		surface.fMask = MIM_BACKGROUND;
 		surface.hbrBack = background_;
-		SetMenuInfo(menu, &surface);
+		if(dc)SetMenuInfo(menu, &surface);
 
 		const int count = GetMenuItemCount(menu);
 		int headerCount = 0;
@@ -230,7 +262,7 @@ private:
 			item.fMask = MIIM_FTYPE | MIIM_ID | MIIM_STATE | MIIM_SUBMENU | MIIM_STRING;
 			if (!GetMenuItemInfoW(menu, position, TRUE, &item)) continue;
 
-			if (item.hSubMenu) styleItems(item.hSubMenu, iconForItem, dc, false);
+			if(item.hSubMenu)branch=std::max(branch,styleItems(item.hSubMenu,iconForItem,dc,false));
 			const bool separator = (item.fType & MFT_SEPARATOR) != 0;
 			const bool status = (item.fState & MFS_DISABLED) != 0;
 			std::wstring label;
@@ -255,7 +287,7 @@ private:
 			}
 
 			SIZE extent{};
-			if (!separator) {
+			if (dc&&!separator) {
 				HFONT measureFont = font_;
 				if (slot == HeaderSlot::Top || slot == HeaderSlot::Middle || slot == HeaderSlot::Single) {
 					measureFont = headerFont_;
@@ -273,14 +305,30 @@ private:
 				std::max(minimumWidth, static_cast<int>(extent.cx) + extraPad));
 			int& widest = rootMenu ? rootWidth_ : submenuWidth_;
 			widest = std::max(widest, width);
+			here=std::max(here,width);
 			const bool destructive = (icon == Icon::Quit);
 			rows_.push_back({std::move(label), icon, static_cast<UINT>(width),
-							status, separator, destructive, item.hSubMenu, slot});
-			item.fMask = MIIM_FTYPE | MIIM_DATA;
-			item.fType |= MFT_OWNERDRAW;
-			item.dwItemData = reinterpret_cast<ULONG_PTR>(&rows_.back());
-			if (!SetMenuItemInfoW(menu, position, TRUE, &item)) rows_.pop_back();
+							status, separator, destructive, item.hSubMenu, slot, menu, position, item.hSubMenu?0u:item.wID});
+			if(dc){
+				item.fMask = MIIM_FTYPE | MIIM_DATA;
+				item.fType |= MFT_OWNERDRAW;
+				item.dwItemData = reinterpret_cast<ULONG_PTR>(&rows_.back());
+				if(SetMenuItemInfoW(menu,position,TRUE,&item))continue;
+			}
+			// Native high-contrast menus parse '&' as a mnemonic. These labels
+			// are literal, including names supplied by the skin author.
+			const auto& text=rows_.back().label;
+			if(text.find(L'&')!=std::wstring::npos){
+				std::wstring escaped;
+				for(auto ch:text){escaped+=ch;if(ch==L'&')escaped+=ch;}
+				item.fMask=MIIM_STRING;
+				item.dwTypeData=escaped.data();
+				item.cch=UINT(escaped.size());
+				SetMenuItemInfoW(menu,position,TRUE,&item);
+			}
 		}
+		// Follow actual parent/child paths, including the third level.
+		return here+(branch?px(36)+branch:0);
 	}
 
 	static Gdiplus::Color color(COLORREF value, BYTE alpha = 255) {
@@ -425,7 +473,7 @@ private:
 				txtColor = headerText_;
 			} else if (row.status) {
 				useFont = smallFont_;
-				txtColor = muted_;
+				txtColor = row.icon == Icon::Stats ? headerText_ : muted_;
 			} else if (row.destructive && (isSelected || isPressed)) {
 				txtColor = danger_;
 			} else if (isPressed || isSubmenuExpanded) {
@@ -481,14 +529,67 @@ private:
 				graphics.DrawLine(&stroke, 4.9f, 2.6f, 6.0f, 2.6f);
 				break;
 			}
+			case Icon::Offwork:
+				graphics.DrawEllipse(&stroke,-7,-7,14,14);
+				graphics.DrawLine(&stroke,0,-4,0,0);
+				graphics.DrawLine(&stroke,0,0,3,2);
+				break;
+			case Icon::Holiday: {
+				Gdiplus::GraphicsPath sheet;
+				addRoundedRect(sheet,-7,-5,14,12,2);
+				graphics.DrawPath(&stroke,&sheet);
+				graphics.DrawLine(&stroke,-7,-1,7,-1);
+				for(int dx:{-4,4}) graphics.DrawLine(&stroke,dx,-7,dx,-3);
+				graphics.DrawLine(&stroke,-2,3,2,3);
+				break;
+			}
 			case Icon::Stats:
 				graphics.DrawLine(&stroke, -5.0f, 4.5f, -5.0f, 0.0f);
 				graphics.DrawLine(&stroke, 0.0f, 4.5f, 0.0f, -4.5f);
 				graphics.DrawLine(&stroke, 5.0f, 4.5f, 5.0f, -1.8f);
 				break;
-			case Icon::Visibility:
-				graphics.DrawLine(&stroke, -5.0f, -3.5f, 5.0f, -3.5f);
-				graphics.DrawLine(&stroke, -5.0f, 3.5f, 5.0f, 3.5f);
+			case Icon::Visibility: {
+				// Side rest leaves part of the pet visible at the screen edge.
+				Gdiplus::GraphicsPath edge;
+				addRoundedRect(edge,-7,-5.5f,14,11,2);
+				graphics.DrawPath(&stroke,&edge);
+				graphics.DrawLine(&stroke,2.5f,-5.5f,2.5f,5.5f);
+				break;
+			}
+			case Icon::Dog: {
+				const Gdiplus::PointF outline[]={{-5,1},{-8,1},{-8,-3},{-5,-6},{5,-6},{8,-3},{8,1},{5,1},
+					{5,4},{2,6},{-2,6},{-5,4}};
+				graphics.DrawPolygon(&stroke,outline,ARRAYSIZE(outline));
+				graphics.DrawLine(&stroke,-5.f,1.f,-5.f,-2.5f);
+				graphics.DrawLine(&stroke,5.f,1.f,5.f,-2.5f);
+				graphics.DrawLine(&stroke,-1.f,2.f,1.f,2.f);
+				break;
+			}
+			case Icon::Disc:
+				graphics.RotateTransform(-20);
+				graphics.DrawEllipse(&stroke,-8.f,-3.f,16.f,6.f);
+				graphics.DrawArc(&stroke,-8.f,-2.f,16.f,8.f,0.f,180.f);
+				break;
+			case Icon::Preferences:
+				for(int sign:{-1,1}){
+					float cx=sign*3.f,cy=sign*3.8f;
+					graphics.DrawLine(&stroke,-7.f,cy,cx-2,cy);
+					graphics.DrawLine(&stroke,cx+2,cy,7.f,cy);
+					graphics.DrawEllipse(&stroke,cx-2,cy-2,4.f,4.f);
+				}
+				break;
+			case Icon::Hide:case Icon::Show:
+				graphics.DrawBezier(&stroke,-8.f,0.f,-4.f,-7.f,4.f,-7.f,8.f,0.f);
+				graphics.DrawBezier(&stroke,-8.f,0.f,-4.f,7.f,4.f,7.f,8.f,0.f);
+				if(icon==Icon::Hide)graphics.DrawLine(&stroke,-6.f,-7.f,6.f,7.f);
+				else graphics.DrawEllipse(&stroke,-2.f,-2.f,4.f,4.f);
+				break;
+			case Icon::Reset:
+				graphics.DrawEllipse(&stroke,-5.5f,-5.5f,11.f,11.f);
+				for(float sign:{-1.f,1.f}){
+					graphics.DrawLine(&stroke,sign*4,0.f,sign*8,0.f);
+					graphics.DrawLine(&stroke,0.f,sign*4,0.f,sign*8);
+				}
 				break;
 			case Icon::Skin: {
 				const Gdiplus::PointF points[] = {

@@ -84,7 +84,8 @@ inline bool commandMatchesExe(std::wstring_view command, std::wstring_view exePa
   size_t argsPos = 0;
   const std::wstring registeredExe = normalizePathForCompare(extractExePathFromCommand(command, &argsPos));
   const std::wstring expectedExe = normalizePathForCompare(exePath);
-  if (registeredExe != expectedExe) return false;
+  if (registeredExe != expectedExe || argsPos >= command.size() ||
+      (command[argsPos] != L' ' && command[argsPos] != L'\t')) return false;
   const auto first = command.find_first_not_of(L" \t", argsPos);
   if (first == std::wstring_view::npos) return false;
   const auto last = command.find_last_not_of(L" \t");
@@ -98,7 +99,7 @@ struct RegistryBackend {
       DWORD val = 0, sz = sizeof(val);
       if (RegGetValueW(root, kPoliciesExplorerKeyPath, L"DisableCurrentUserRun",
               RRF_RT_REG_DWORD, nullptr, &val, &sz) == ERROR_SUCCESS) {
-        return val != 0;
+        if (val != 0) return true;
       }
     }
     return false;
@@ -119,7 +120,7 @@ struct RegistryBackend {
     LONG rc = RegGetValueW(HKEY_CURRENT_USER, kRunKeyPath, kValueName,
                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, &type, nullptr, &bytes);
     if (rc != ERROR_SUCCESS) return rc;
-    if (bytes < sizeof(wchar_t)) return ERROR_FILE_NOT_FOUND;
+    if (bytes < sizeof(wchar_t) || bytes % sizeof(wchar_t) || bytes > 65536) return ERROR_INVALID_DATA;
     std::wstring buf(bytes / sizeof(wchar_t) + 1, L'\0');
     rc = RegGetValueW(HKEY_CURRENT_USER, kRunKeyPath, kValueName,
              RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, &type, buf.data(), &bytes);
@@ -196,41 +197,45 @@ inline Result queryStatus(std::wstring_view exePath, const RegistryBackend& back
   return {Status::Enabled, ERROR_SUCCESS, true};
 }
 
+// The preference and the Windows entry are separate. A user may move the
+// entire Cat folder, but an unrelated command must be left alone.
+inline bool ownedEntry(std::wstring_view command,std::wstring_view exePath) {
+  if (commandMatchesExe(command,exePath)) return true;
+  const auto path=extractExePathFromCommand(command);
+  const auto normalized=normalizePathForCompare(path);
+  const size_t slash=normalized.find_last_of(L'\\');
+  return slash!=std::wstring::npos && normalized.substr(slash+1)==L"cat.exe" &&
+         commandMatchesExe(command,path);
+}
+
 inline Result applyPreference(bool wantEnabled, std::wstring_view exePath,
                const RegistryBackend& backend = RegistryBackend{}) {
-  if (wantEnabled) {
-    if (backend.isLocalUserRunPolicyDisabled()) {
-      return {Status::BlockedByPolicy, ERROR_ACCESS_DISABLED_BY_POLICY, false};
-    }
-    const std::wstring cmd = formatCommand(exePath);
-    if (cmd.empty()) {
-      return {Status::Failed, ERROR_INVALID_PARAMETER, false};
-    }
-    if (cmd.size() > kMaxRunCommandLength) {
-      return {Status::Failed, ERROR_FILENAME_EXCED_RANGE, false};
-    }
-    std::wstring existing;
-    const LONG existingRc = backend.readRunValue(existing);
-    if (existingRc != ERROR_SUCCESS || !commandMatchesExe(existing, exePath)) {
-      const LONG rc = backend.writeRunValue(cmd);
-      if (rc != ERROR_SUCCESS) {
-        return {isPolicyError(rc) ? Status::BlockedByPolicy : Status::Failed, static_cast<DWORD>(rc), false};
-      }
-    }
-    return queryStatus(exePath, backend);
-  }
-
+  auto failure=[](LONG code,bool active=false) -> Result {
+    return {isPolicyError(code)?Status::BlockedByPolicy:Status::Failed,DWORD(code),active};
+  };
+  if (wantEnabled && backend.isLocalUserRunPolicyDisabled()) return failure(ERROR_ACCESS_DISABLED_BY_POLICY);
+  if (exePath.empty())return failure(ERROR_INVALID_PARAMETER);
+  const auto cmd=formatCommand(exePath);
+  if (wantEnabled&&cmd.size()>kMaxRunCommandLength)return failure(ERROR_FILENAME_EXCED_RANGE);
   std::wstring existing;
-  const LONG readRc = backend.readRunValue(existing);
-  if (readRc == ERROR_FILE_NOT_FOUND) {
-    return {Status::Disabled, ERROR_SUCCESS, false};
+  const LONG read=backend.readRunValue(existing);
+  if (read!=ERROR_SUCCESS&&read!=ERROR_FILE_NOT_FOUND)return failure(read);
+  if (read==ERROR_SUCCESS&&!ownedEntry(existing,exePath))return failure(ERROR_ALREADY_EXISTS);
+  if (!wantEnabled&&read==ERROR_FILE_NOT_FOUND)return {Status::Disabled,ERROR_SUCCESS,false};
+  if (wantEnabled&&read==ERROR_SUCCESS&&commandMatchesExe(existing,exePath))return queryStatus(exePath,backend);
+  const LONG rc=wantEnabled?backend.writeRunValue(cmd):backend.deleteRunValue();
+  if (rc!=ERROR_SUCCESS)return failure(rc,queryStatus(exePath,backend).actualEnabled);
+  // Roaming profiles can resolve a competing change after a successful
+  // write. Report that outcome without repeatedly changing the value.
+  if (!wantEnabled) {
+    std::wstring latest;
+    const auto after=backend.readRunValue(latest);
+    if(after==ERROR_FILE_NOT_FOUND)return {Status::Disabled,ERROR_SUCCESS,false};
+    if(after!=ERROR_SUCCESS)return failure(after);
+    return failure(ERROR_RETRY,queryStatus(exePath,backend).actualEnabled);
   }
-  const LONG rc = backend.deleteRunValue();
-  if (rc != ERROR_SUCCESS) {
-    const auto current = queryStatus(exePath, backend);
-    return {isPolicyError(rc) ? Status::BlockedByPolicy : Status::Failed, static_cast<DWORD>(rc), current.actualEnabled};
-  }
-  return {Status::Disabled, ERROR_SUCCESS, false};
+  const auto current=queryStatus(exePath,backend);
+  return current.status==Status::Disabled?failure(ERROR_RETRY):current;
 }
 
 inline bool shouldLaunchAtSignIn(std::wstring_view exePath,
@@ -270,6 +275,10 @@ inline std::wstring statusDescription(const Result& result, bool english) {
         ? L"Disabled in Windows Startup Apps (currently off)."
         : L"\u5DF2\u5728 Windows\u300C\u542F\u52A8\u5E94\u7528\u300D\u4E2D\u88AB\u7981\u7528\uFF08\u5F53\u524D\u672A\u751F\u6548\uFF09\u3002";
     case Status::Failed:
+      if(result.winError==ERROR_ALREADY_EXISTS)
+        return english?L"Another startup command uses this name. Ask IT to check it.":L"同名启动项内容不同，已保留原项。请联系 IT 核对。";
+      if(result.winError==ERROR_RETRY)
+        return english?L"Startup change did not stick. Check Windows Startup Apps.":L"更改未生效，请核对 Windows「启动应用」。";
       if (result.winError == ERROR_FILENAME_EXCED_RANGE) {
         return english ? L"Startup path is too long. Move Cat to a shorter folder."
                : L"自启路径过长。请将 Cat 移到路径较短的文件夹。";

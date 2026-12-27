@@ -9,11 +9,11 @@ namespace shareprivacy {
 // Keep native toolbar captions and UI Automation button names in sync.
 // Never match the generic action that *starts* sharing.
 inline constexpr const wchar_t* actions[] = {
-  L"结束共享", L"停止共享", L"暂停共享", L"继续共享", L"恢复共享",
+  L"停止分享", L"结束共享", L"停止共享", L"暂停共享", L"继续共享", L"恢复共享",
   L"停止屏幕共享", L"结束屏幕共享", L"停止共享屏幕", L"结束共享屏幕",
   L"暂停屏幕共享", L"继续屏幕共享", L"恢复屏幕共享",
   L"停止共享窗口", L"结束共享窗口",
-  L"Stop Sharing", L"Stop Share", L"Stop Screen Sharing", L"Stop Sharing Screen",
+  L"Stop presenting", L"Stop Sharing", L"Stop Share", L"Stop Screen Sharing", L"Stop Sharing Screen",
   L"Pause Sharing", L"Pause Share", L"Pause Screen Sharing",
   L"Resume Sharing", L"Resume Share", L"Resume Screen Sharing"
 };

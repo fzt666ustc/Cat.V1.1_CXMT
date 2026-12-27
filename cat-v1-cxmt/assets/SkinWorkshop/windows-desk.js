@@ -33,31 +33,58 @@
 	let rows,hues,nextBoundary;
 	const receiveWindow=60*60*1000;
 	let state,token,sequence,dirty,lastExport,live,opened,owner,snapshot;
-	// Cat listens for the latest window. Share only an unrelated random
-	// marker, not the download token or any appearance data. Reloading
-	// an old draft must not take ownership from a more recent window.
+	// The native app chooses the most recently launched workshop, not
+	// the last browser tab to finish loading. Keep only a launch time
+	// and an unrelated random marker in shared storage.
+	let issued=0,portable="";
+	function latestLaunch(){
+		try{
+			const t=Number(localStorage.getItem(key+'issued'));
+			return Number.isSafeInteger(t)&&t>0&&t<=Date.now()&&Date.now()-t<receiveWindow?t:0;
+		}catch(_){return 0;}
+	}
 	function superseded(){
-		if(!live||!owner)return false;
+		if(!live)return false;
+		if(issued&&latestLaunch()>issued)return true;
+		if(!owner)return false;
 		try {
 			const latest=localStorage.getItem(key+'active');
 			return !!latest&&latest!==owner;
 		}catch(_){return false;}
 	}
 	window.addEventListener('storage',e=>{
-		if(e.key===key+'active')window.CatStudio?.refresh();
+		if(e.key===key+'active'||e.key===key+'issued')window.CatStudio?.refresh();
 	});
 	const changes=new Set(),resets=new Set();
 	const glaze=value=>hues.findIndex(c=>c[0]===value);
 	const item=k=>state.items[k];
 	const placed=()=>state.items.filter(p=>p.desk);
+	const labelKey=p=>key+'label.'+p.id;
 	function remember(k,value) {
 		const p=item(k);
+		if(!p||state.readOnly)return;
 		p.name=tidy(value);
 		try {
-			if (p.name) localStorage.setItem(key+'label.'+p.id,p.name);
-			else localStorage.removeItem(key+'label.'+p.id);
-		} catch (_) {} // Continue in memory when local storage is restricted.
+			const current=tidy(localStorage.getItem(labelKey(p)));
+			if(current!==p.savedName&&current!==p.name){
+				p.savedName=current;p.nameWarning='nameConflict';return;
+			}
+			if(current!==p.name){
+				if(p.name)localStorage.setItem(labelKey(p),p.name);
+				else localStorage.removeItem(labelKey(p));
+			}
+			p.savedName=p.name;p.nameWarning='';
+		} catch (_) {p.nameWarning='nameLocal';}
 	}
+	window.addEventListener('storage',e=>{
+		if(!state||e.key&&!e.key.startsWith(key+'label.'))return;
+		let updated=false;
+		for(const p of state.items){
+			if(p.nameWarning||window.CatStudio?.editingName===p.k||e.key&&e.key!==labelKey(p))continue;
+			try {p.name=p.savedName=tidy(localStorage.getItem(labelKey(p)));updated=true;}catch(_){}
+		}
+		if(updated)window.CatStudio?.refreshNames();
+	});
 	// Only a repeated visit to this exact Cat session can recover the draft.
 	// Starting from another Cat window must never revive the earlier layout.
 	function records() {
@@ -68,21 +95,23 @@
 		});
 	}
 	function persist() {
-		if(!live||state.readOnly)return;
+		if(!live||state.readOnly)return false;
 		try {
-			sessionStorage.setItem(key+'last',JSON.stringify({token,opened,owner,seq:sequence,date:day(),dirty,edits:records(),last:lastExport}));
-		} catch (_) {}
+			sessionStorage.setItem(key+'last',JSON.stringify({token,opened,owner,portable,seq:sequence,date:day(),dirty,edits:records(),last:lastExport}));
+			return true;
+		} catch (_) {return false;}
 	}
 	function restore() {
 		let prev;
 		try {prev=JSON.parse(sessionStorage.getItem(key+'last'));} catch (_) {}
 		if(prev?.token!==token)return;
 		if(typeof prev.owner==='string'&&/^[a-f0-9]{32}$/.test(prev.owner))owner=prev.owner;
+		if(typeof prev.portable==='string'&&/^[a-f0-9]{32}$/.test(prev.portable)&&prev.portable!==token)portable=prev.portable;
 		const {seq,date,edits,last}=prev;
 		if(!Number.isInteger(seq)||seq<0||seq>9999)return;
 		sequence=seq;
 		if(Number.isFinite(prev.opened)&&prev.opened>0&&prev.opened<=Date.now()){
-			opened=prev.opened;
+			opened=Math.min(opened,prev.opened);
 			// An unedited one-day drink also belongs to the original snapshot.
 			// Refreshing yesterday's URL must not give it another day.
 			for(const p of placed())if(p.todayOnly)p.day=day(opened);
@@ -113,22 +142,25 @@
 		if(!dirty&&seq&&edits.length&&date===day()&&typeof last==='string'){
 			const saved=last.split('|').slice(7,-1);
 			if(saved.length===edits.length&&saved.every((r,i)=>r===edits[i].slice(0,-1)+'0'||r===edits[i].slice(0,-1)+'1'))
-				lastExport=payload(saved,date,seq);
+				lastExport=payload(saved,date,seq,portable&&last.split('|')[1]===portable?portable:token);
 		}
 	}
 	function reload() {
 		const input=location.hash.length<4096&&source();
-		owner='';snapshot=!!input;
+		owner=portable='';snapshot=!!input;
 		live=snapshot&&input[1]!=='0'.repeat(32);
 		token=live?input[1]:code();
 		const flags=input?input[3]:'11000';
 		state={readOnly:flags[2]==='1',rested:false,focus:input?Number(input[2])-1:-1,items:[]};
 		sequence=0;dirty=false;lastExport='';changes.clear();resets.clear();opened=Date.now();
+		const stamp=new URLSearchParams(location.search).get('sentAt');
+		if(live&&stamp!==null)opened=/^[1-9][0-9]{0,15}$/.test(stamp)&&Number(stamp)<=opened?Number(stamp):0;
+		issued=live&&stamp!==null?opened:0;
 		const now=day();
 		rows.forEach(([id,,,color],k)=>{
 			let name='';
 			try {name=tidy(localStorage.getItem(key+'label.'+id));} catch (_) {}
-			state.items.push({id,k,name,glaze:color,scale:100,day:now,desk:false,kept:false,
+			state.items.push({id,k,name,savedName:name,glaze:color,scale:100,day:now,desk:false,kept:false,
 				todayOnly:false,age:0,stage:0,shown:true,size:100});
 		});
 		if(input)for(const r of input[4].split('.').slice(1)) {
@@ -139,7 +171,7 @@
 				on>2||shown>1||moved>1||one>Number(cup(k)))continue;
 			if(on===2)state.rested=true;
 			Object.assign(item(k),{desk:flags[0]==='1'&&on===1,kept:true,glaze:hues[g][0],scale:z,
-				todayOnly:!!one,stage,age,shown:!!shown,size});
+				todayOnly:!!one,day:one&&opened?day(opened):now,stage,age,shown:!!shown,size});
 		}
 		let hands=0,used=0;
 		for(const p of placed()) {
@@ -148,8 +180,12 @@
 		}
 		if(live){
 			restore();
-			if(!owner)try{
+			const latest=latestLaunch();
+			// A duplicated tab inherits sessionStorage. Rotate the marker when
+			// restoring the active tab, but never reclaim it from a newer one.
+			if(!superseded()&&opened>0&&Date.now()-opened<receiveWindow&&(!issued||issued>=latest))try{
 				owner=code();
+				if(issued>latest)localStorage.setItem(key+'issued',String(issued));
 				localStorage.setItem(key+'active',owner);
 			}catch(_){owner='';}
 			persist();
@@ -207,19 +243,32 @@
 		}
 		return true;
 	}
-	const payload=(list,date,seq)=>['CATDESK1',token,seq,date,1,1,list.length,...list,'END'].join('|');
+	const payload=(list,date,seq,id=token)=>['CATDESK1',id,seq,date,1,1,list.length,...list,'END'].join('|');
+	function nextSequence(){
+		if(issued&&!superseded())try{
+			const [at,n]=JSON.parse(localStorage.getItem(key+'serial')||'[]');
+			if(at===issued&&Number.isInteger(n)&&n>0&&n<=9999)return Math.max(sequence,n)+1;
+		}catch(_){}
+		return sequence+1;
+	}
 	function apply(){
 		expire();
 		if(state.readOnly||(!dirty&&!lastExport)||(dirty&&sequence>=9999))return false;
-		const seq=sequence+Number(dirty);
+		const seq=dirty?nextSequence():sequence;
+		if(seq>9999)return false;
+		// Never route a stale draft to the active tab's automatic inbox.
+		// Re-downloads preserve both the exact payload and its identity.
+		const manual=superseded();
+		if(dirty&&manual&&!portable)portable=code();
 		// Later edits supersede a cancelled Save. Retrying the exact same
 		// download keeps its identity and does not apply an old reset twice.
-		const bytes=dirty?payload(records(),day(),seq):lastExport;
+		const bytes=dirty?payload(records(),day(),seq,manual?portable:token):lastExport;
 		const a=document.createElement('a');
 		a.href=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
-		a.download='CatDesk-'+token+'-'+seq+'.catdesk';
+		a.download='CatDesk-'+bytes.split('|')[1]+'-'+seq+'.catdesk';
 		document.body.append(a);
 		try {a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000);}
+		if(dirty&&issued&&!manual)try{localStorage.setItem(key+'serial',JSON.stringify([issued,seq]));}catch(_){}
 		sequence=seq;dirty=false;lastExport=bytes;resets.clear();persist();
 		return true;
 	}
@@ -294,7 +343,7 @@
 	}
 	window.CatWindowsDesk={nicknameParts,nicknameLimit,configure,item,placed,near,swapOptions,edit,remember,max,icon,apply,expire,persist,
 		get state(){return state;},get dirty(){return dirty;},get sent(){return !!lastExport;},
-		get connected(){return snapshot;},get full(){return sequence>=9999;},
+		get connected(){return snapshot;},get full(){return nextSequence()>9999;},
 		get stale(){return superseded();},
 		get expired(){return live&&(Date.now()<opened||Date.now()-opened>=receiveWindow);},
 		get live(){return live&&!superseded()&&!this.expired;}};

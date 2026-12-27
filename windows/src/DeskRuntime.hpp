@@ -5,6 +5,7 @@
 #include "../../shared/SkinSpec.hpp"
 #include <shlobj.h>
 #include <ctime>
+#include <cstring>
 
 namespace catdesk {
 constexpr wchar_t key[]=L"Software\\Cat.V1_CXMT";
@@ -26,7 +27,7 @@ struct Record {
   // stale companion must not cost anyone their plants, fish or progress.
   struct Sizes {uint32_t source,combined;std::array<uint8_t,Count> values;uint8_t version=1;};
   struct Positions {Sizes sizes;std::array<Place,Count> actual;};
-  static LSTATUS read(const wchar_t* slot,Record& r){
+  static LSTATUS read(const wchar_t* slot,Record& r,bool writing=false){
     DWORD sz=bytes;
     r.book.preferred.fill(0);
     auto status=RegGetValueW(HKEY_CURRENT_USER,key,slot,RRF_RT_REG_BINARY,nullptr,&r,&sz);
@@ -34,8 +35,9 @@ struct Record {
     if(sz!=bytes||r.version!=0x314b5344||r.hash!=r.checksum()||!r.book.valid(true))return ERROR_INVALID_DATA;
     Positions hint{};sz=sizeof(hint);
     const auto label=std::wstring(slot)+L"Sizes";
-    if(RegGetValueW(HKEY_CURRENT_USER,key,label.c_str(),RRF_RT_REG_BINARY,nullptr,&hint,&sz)==ERROR_SUCCESS
-        &&hint.sizes.source==r.hash){
+    const auto detail=RegGetValueW(HKEY_CURRENT_USER,key,label.c_str(),RRF_RT_REG_BINARY,nullptr,&hint,&sz);
+    if(writing && detail!=ERROR_SUCCESS && detail!=ERROR_FILE_NOT_FOUND)return detail;
+    if(detail==ERROR_SUCCESS&&hint.sizes.source==r.hash){
       const bool coords=sz==sizeof(hint)&&hint.sizes.version==2;
       if(coords||(sz==sizeof(Sizes)&&hint.sizes.version==1)){
         Record trial=r;trial.book.preferred=hint.sizes.values;
@@ -80,7 +82,16 @@ struct Record {
     const bool update=extended||book.hasPreferences()||(had&&prior.sizes.source==hash);
     if(update&&RegSetKeyValueW(HKEY_CURRENT_USER,key,label.c_str(),REG_BINARY,&hint,extended?sizeof(hint):sizeof(Sizes))!=ERROR_SUCCESS)return false;
     if(RegSetKeyValueW(HKEY_CURRENT_USER,key,slot,REG_BINARY,&coreRecord,bytes)==ERROR_SUCCESS)return true;
-    if(update&&had)RegSetKeyValueW(HKEY_CURRENT_USER,key,label.c_str(),REG_BINARY,&prior,sz);
+    if(update){
+      // Revert only the hint just written. A different value may already
+      // belong to another desktop session.
+      Positions live{};DWORD cb=sizeof(live);
+      if(RegGetValueW(HKEY_CURRENT_USER,key,label.c_str(),RRF_RT_REG_BINARY,nullptr,&live,&cb)==ERROR_SUCCESS&&
+         cb==(extended?sizeof(hint):sizeof(Sizes))&&!std::memcmp(&live,&hint,cb)){
+        if(had)RegSetKeyValueW(HKEY_CURRENT_USER,key,label.c_str(),REG_BINARY,&prior,sz);
+        else RegDeleteKeyValueW(HKEY_CURRENT_USER,key,label.c_str());
+      }
+    }
     return false;
   }
 };
@@ -108,6 +119,7 @@ struct Delivery {
   // The file we await is not necessarily the last one applied. A manual
   // retry is allowed after an incomplete save or an obstructed placement.
   int next=1,retries=0,applied=0,scan=0;
+  bool retrySave=false;
   static std::string randomId(){
     GUID id{};if(FAILED(CoCreateGuid(&id)))return {};
     std::string out;out.reserve(32);
@@ -117,7 +129,7 @@ struct Delivery {
     return out;
   }
   void expect(int i){
-    next=i;retries=scan=0;
+    next=i;retries=scan=0;retrySave=false;
     path=folder.empty()?std::wstring():folder+L"\\CatDesk-"+std::wstring(code.begin(),code.end())+L"-"+std::to_wstring(next)+L".catdesk";
   }
   void start(double now){
@@ -155,7 +167,12 @@ struct Delivery {
     auto present=[&](int i){
       auto candidate=i==next?path:folder+L"\\CatDesk-"+std::wstring(code.begin(),code.end())+L"-"+std::to_wstring(i)+L".catdesk";
       auto a=GetFileAttributesW(candidate.c_str());
-      return a!=INVALID_FILE_ATTRIBUTES&&!(a&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
+      if(a==INVALID_FILE_ATTRIBUTES||(a&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return false;
+      if(i==next)return true;
+      // Do not skip a completed edit just because the browser has reserved
+      // the next name. Only a complete edit from this session supersedes it.
+      Transaction t;
+      return t.parse(readLocal(candidate,1024,true))&&t.session==code&&t.seq==i;
     };
     int ahead=next+6+scan;
     scan=(scan+3)%60;
@@ -169,7 +186,27 @@ struct Delivery {
 
 struct Runtime : Scene {
   Delivery delivery{};
-  Obstacles obstacles{};
+  Obstacles obstacles{},dogBody{};
+  bool sampleDog=false;
+  // Project a stationary silhouette once per outfit. Tuning the keyboard or
+  // changing clothes must not alter the user's requested item coordinates.
+  void fitDog(const std::vector<Gdiplus::RectF>& bands){
+    if(!sampleDog||drag>=0||bands.empty())return;
+    sampleDog=false;
+    dogBody={};
+    // The top of a curled tail and the mouse split the two shelves.
+    // Align edges to the renderer's 8-unit bands and keep the full
+    // keyboard in the last band (the desk itself ends at y=235).
+    constexpr float edges[]={0,56,80,104,128,168,192,224,256};
+    for(int i=0;i<8;++i){
+      float l=360,r=0,top=edges[i],bottom=edges[i+1];
+      for(const auto& b:bands)if(b.Y>=top&&b.Y<bottom){
+        l=std::min(l,b.X);r=std::max(r,b.GetRight());
+      }
+      if(r>l)dogBody.add((r+l)*.5f,(top+bottom)*.5f,r-l,bottom-top,0);
+    }
+    needsLayout=true;
+  }
   Reach reach{};
   bool hasCard=false;
   std::time_t cardMinute=-1;
@@ -203,30 +240,93 @@ struct Runtime : Scene {
     reducedMotion=reduced;
     redraw=true;
   }
+  Book sourceBook{};
+  bool hasSource=false,usingBackup=false,changedElsewhere=false,canRestore=false;
+  static bool missing(LSTATUS rc){return rc==ERROR_FILE_NOT_FOUND||rc==ERROR_PATH_NOT_FOUND;}
   void load(){
     if(ready)return;
     ready=true;readMotion();
     Record r;
-    auto result=Record::read(L"DeskV1",r);
-    if(result==ERROR_SUCCESS)book=r.book;
-    else if(result!=ERROR_FILE_NOT_FOUND&&result!=ERROR_PATH_NOT_FOUND){
-      // Do not overwrite damaged data or a newer format.
-      if(Record::read(L"DeskV1Previous",r)==ERROR_SUCCESS)book=r.book;
-      locked=true;
+    const auto primary=Record::read(L"DeskV1",r);
+    if(primary==ERROR_SUCCESS){
+      hasSource=true;sourceBook=book=r.book;
+    }else{
+      const auto previous=Record::read(L"DeskV1Previous",r);
+      if(previous==ERROR_SUCCESS){book=r.book;usingBackup=true;}
+      // A missing current slot with an intact previous copy is not a new
+      // profile. Let the user see the last good desk without replacing data.
+      locked=!missing(primary)||!missing(previous);
+      canRestore=missing(primary)&&usingBackup;
     }
     if(!locked)book.visibleItemsOnly();
+  }
+  // Only an explicit action can abandon the current read-only view.
+  // Restoring a previous copy must not replace an unreadable or newer one.
+  bool reloadWorkspace(bool restore){
+    if(!locked||drag>=0)return false;
+    Record disk;
+    if(restore){
+      Record previous;
+      if(!canRestore||Record::read(L"DeskV1Previous",previous,true)!=ERROR_SUCCESS||
+         std::memcmp(&book,&previous.book,Record::core+Count)||
+         !missing(Record::read(L"DeskV1",disk,true))||!previous.save(L"DeskV1"))return false;
+    }
+    if(Record::read(L"DeskV1",disk,true)!=ERROR_SUCCESS)return false;
+    sourceBook=book=disk.book;
+    hasSource=true;
+    book.visibleItemsOnly();
+    usingBackup=canRestore=changedElsewhere=locked=pending=false;
+    retryAt=0;
+    // An old browser tab was opened against an obsolete snapshot.
+    delivery={};
+    director.pause();
+    lastMotion=lastStep=-1;
+    fraction=0;
+    arrange();needsLayout=true;
+    return true;
+  }
+  bool currentSource(Record& old){
+    const auto rc=Record::read(L"DeskV1",old,true);
+    if(missing(rc)&&!hasSource){
+      Record copy;
+      if(missing(Record::read(L"DeskV1Previous",copy,true)))return true;
+      // A profile sync has delivered a backup since the initial blank load.
+      locked=changedElsewhere=true;retryAt=0;
+      return false;
+    }
+    if(rc==ERROR_SUCCESS&&hasSource&&
+       !std::memcmp(&sourceBook,&old.book,Record::core+Count))return true;
+    if(rc==ERROR_SUCCESS||missing(rc)||rc==ERROR_INVALID_DATA){
+      locked=true;
+      changedElsewhere=true;
+      retryAt=0;
+    }
+    return false;
   }
   bool persist(const Book& b){
     if(locked||!b.valid())return false;
     Record old,r;
-    if(Record::read(L"DeskV1",old)==ERROR_SUCCESS)old.save(L"DeskV1Previous");
+    if(!currentSource(old))return false;
+    if(hasSource){
+      if(!old.save(L"DeskV1Previous"))return false;
+      // A roaming profile can change during the backup itself.
+      if(!currentSource(old))return false;
+    }
     r.book=b;
     if(!r.save(L"DeskV1"))return false;
-    pending=false;return true;
+    sourceBook=b;hasSource=true;
+    pending=false;retryAt=0;return true;
   }
-  void flush(){if(pending)persist(book);}
+  ULONGLONG retryAt=0;
+  void flush(bool final=false){
+    if(!pending||locked||drag>=0)return;
+    if(!final&&retryAt&&GetTickCount64()<retryAt)return;
+    if(!persist(book)&&!locked)retryAt=GetTickCount64()+15000;
+  }
   void pause(){director.pause();lastStep=lastMotion=-1;fraction=0;flush();}
-  void stop(){pause();plates.trim(true);}
+  // No mouse-up is guaranteed at sign-out. Drop only the position preview
+  // and make a final attempt to keep any pending plant and fish progress.
+  void stop(){finishDrag(false);director.pause();flush(true);plates.trim(true);}
   void arrange(){
     layout=book.layout(obstacles,reach);
     moving=false;
@@ -240,17 +340,26 @@ struct Runtime : Scene {
     // Re-evaluate sizes on the first skin and on every skin replacement.
     // Never do this during a drag: it could move the object under the pointer.
     if(!locked&&book.hasPreferences()&&book.rested()<0)book.fitSizes();
-    skin=cat.id;director.pause();obstacles={};
+    skin=cat.id;director.pause();obstacles=dogBody;
     const auto& a=cat.shape;
     reach={a.armSpacing,a.bodyWidth,a.armLength,a.armRootY,a.headScale};
+    reach.dog=sampleDog||dogBody.count>0;director.lastGlance=-1;
     hasCard=false;
     for(const auto& d:cat.decorations)hasCard|=d.countdown!=DeskCountdown::Off;
     for(const auto& d:cat.decorations)if(d.anchor==SkinAnchorPoint::Desk)
       obstacles.add(184+d.offsetX,226+d.offsetY,d.pixelWidth*.5f*d.scale,d.pixelHeight*.5f*d.scale,d.rotation);
+    // A narrow workspace should never lose an existing pet plant or fish.
+    if(dogBody.count && book.any()){
+      const auto plain=book.layout({},reach);
+      // If a very large custom dog fills a shelf, the workshop still
+      // owns every object. Never remove the keyboard or paw barriers.
+      while(obstacles.count>dogBody.count&&book.layout(obstacles,reach).count<plain.count)--obstacles.count;
+    }
     arrange();
   }
   void step(double now,const SkinSpec& cat,bool animate){
     load();useSkin(cat);
+    if(pending&&retryAt&&drag<0&&GetTickCount64()>=retryAt)flush();
     if(hasCard){
       const auto minute=std::time(nullptr)/60;
       if(cardMinute!=minute){cardMinute=minute;redraw=true;}
@@ -292,24 +401,29 @@ struct Runtime : Scene {
     for(int k=0;k<Count;k++){
       auto& it=book.data[k];
       if(!it.kept)continue;
-      int stage=it.stage;bool full=it.fishAge(k)==180;
+      int stage=it.stage,credit=it.seconds/7200;bool full=it.fishAge(k)==180;
       if(it.spend(k,n)){
         pending=true;
-        if(stage!=it.stage||full!=(it.fishAge(k)==180)){redraw=true;milestone=true;}
+        if(stage!=it.stage||credit!=it.seconds/7200||full!=(it.fishAge(k)==180)){redraw=true;milestone=true;}
       }
     }
     if(pending&&(milestone||now-lastSave>=180)){lastSave=now;flush();}
   }
   void stroke(){
-    if(locked||!book.any())return;
+    if(locked||drag>=0||!book.any())return;
     auto c=Calendar::current();
-    if(book.pet(c.stamp,c.day)){pending=true;redraw=true;flush();}
+    const int previous=book.day;
+    if(book.pet(c.stamp,c.day)){
+      if(previous!=book.day){director.pause();today=book.day;fraction=0;lastStep=-1;arrange();}
+      pending=true;redraw=true;flush();
+    }
   }
-  std::wstring open(double now,int focus){
+  std::wstring open(double now,int focus,Delivery* staged=nullptr){
     load();auto c=Calendar::current();
     if(book.any()&&!locked&&book.begin(c.day)){pending=true;arrange();flush();}
-    delivery.start(now);
-    std::string hash=snapshot(book,layout,delivery.path.empty()?std::string(32,'0'):delivery.code,focus,locked,c.dark,c.payday,obstacles);
+    auto& mail=staged?*staged:delivery;
+    if(!locked)mail.start(now);else mail={};
+    std::string hash=snapshot(book,layout,mail.path.empty()?std::string(32,'0'):mail.code,focus,locked,c.dark,c.payday,obstacles);
     return std::wstring(hash.begin(),hash.end());
   }
   Result receive(const std::wstring& path,bool automatic){
@@ -326,8 +440,9 @@ struct Runtime : Scene {
     auto result=t.apply(proposal,Calendar::current().day,obstacles,reach);
     if(result!=Result::Applied)return result;
     proposal.visibleItemsOnly();
-    if(!persist(proposal))return Result::Storage;
+    if(!persist(proposal))return locked?Result::Locked:Result::Storage;
     if(current){delivery.applied=t.seq;delivery.expect(std::max(delivery.next,t.seq+1));}
+    else if(delivery.retrySave)delivery.expect(delivery.next+1);
     remember(t);
     director.pause();drag=-1;
     lastStep=-1;fraction=0;
@@ -342,6 +457,11 @@ struct Runtime : Scene {
       // Keep the same slot until the final bytes arrive or a newer
       // save supersedes it. Announce a persistent failure just once.
       if(r==Result::Invalid)return ++delivery.retries==12?r:Result::Old;
+      if(r==Result::Locked){delivery={};return r;}
+      if(r==Result::Storage&&!delivery.retrySave){
+        delivery.retrySave=true;delivery.check=now+15;delivery.scan=0;
+        return Result::Old;
+      }
       delivery.expect(delivery.next+1);
     }
     return r;
@@ -369,6 +489,7 @@ struct Runtime : Scene {
       book.data[drag].place=saved;book.preferred[drag]=savedPreference;
       if(parked>=0)book.data[parked].on=1;
     }
+    if(shifted&&commit&&ok&&delivery.retrySave)delivery.expect(delivery.next+1);
     drag=parked=-1;shifted=false;arrange();
     return ok;
   }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include "DogCopy.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -358,12 +359,12 @@ class Rotation {
     std::array<Deck, std::size(pools)> decks{};
     static constexpr auto key = L"HealthPhraseOrderV1";
     const wchar_t* path = nullptr;
-    int offered = 0;
+    int offered = 0, visibleKind = 0, visibleLine = 0;
 
 public:
     void load(const wchar_t* registryPath) {
         path = registryPath;
-        offered = 0;
+        offered = visibleKind = 0;
         DWORD size = sizeof(decks);
         if (RegGetValueW(HKEY_CURRENT_USER, path, key, RRF_RT_REG_BINARY, nullptr, &decks, &size) != ERROR_SUCCESS
                 || size != sizeof(decks)) {
@@ -374,13 +375,22 @@ public:
     }
 
     // Repainting or retrying an interrupted entrance must not advance the deck.
-    const wchar_t* peek(int kind, bool english) {
+    const wchar_t* peek(int kind, bool english, bool dog=false) {
         if (kind < 2 || kind > 4) return L"";
         auto& d = decks[kind - 2];
         if (d.next == count) d.shuffle();
-        offered = kind;
-        const auto& line = pools[kind - 2][d.order[d.next]];
-        return english ? line.en : line.zh;
+        offered = visibleKind = kind;
+        visibleLine = d.order[d.next];
+        return current(kind,english,dog);
+    }
+
+    // Delivery advances the deck, but a language change during the hold
+    // must translate the card still on screen, not fetch its successor.
+    const wchar_t* current(int kind, bool english, bool dog) const {
+        if (kind < 2 || kind > 4 || kind != visibleKind) return L"";
+        const auto& line = pools[kind - 2][visibleLine];
+        const auto fallback=english ? line.en : line.zh;
+        return dog?dogcopy::health(100*kind+visibleLine,english,fallback):fallback;
     }
 
     void delivered(int kind) {

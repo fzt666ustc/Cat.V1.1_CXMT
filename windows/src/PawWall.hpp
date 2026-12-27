@@ -2,6 +2,8 @@
 #include "PawInk.hpp"
 #include "WindowsScreenshotAvoidance.hpp"
 #include <functional>
+#include <array>
+#include <climits>
 
 namespace paw {
 // An owned alpha surface keeps the 360 x 320 pet's hit-test, joints and saved
@@ -16,7 +18,7 @@ class Wall {
 				float angle=0, scale=1;
 				int color=0;
 				std::wstring title, time;
-				bool overdue=false,pinned=false;
+				bool overdue=false,pinned=false,fixed=false;
 				bool contains(P at,int style) const {
 						float a=-angle*.017453293f, x=at.X-pt.X, y=at.Y-pt.Y;
 						if(std::abs(x)>54*scale||std::abs(y)>54*scale)return false;
@@ -28,9 +30,9 @@ class Wall {
 		struct Hit {Kind kind=None;Id id=0;};
 		Book* b=nullptr;
 		HWND h=nullptr,pet=nullptr;
-		bool en=false,protect=false,visible=false,dirty=true,masked=false,concealed=false,mousePass=false;
+		bool en=false,protect=false,visible=false,dirty=true,masked=false,soundCover=false,concealed=false,mousePass=false;
 		bool undo=false,feedback=false,drag=false,consumed=false,raiseLeft=false;
-		uint64_t rev=~uint64_t{}, minute=0;
+		uint64_t rev=~uint64_t{}, minute=0,paintedRevision=~uint64_t{};
 		int count=0,style=0;
 		int bindRetries=0;
 		bool restack=true, mirror=false, checkWorkArea=true;
@@ -61,7 +63,7 @@ class Wall {
 				SetWindowPos(h,above,0,0,0,0,flags);
 		}
 		double nextBind=0;
-		double press=0,stampAt=0,liftAt=0,failUntil=0,nextDraw=0;
+		double press=0,stampAt=0,liftAt=0,failUntil=0,nextDraw=0,retryLayerAt=0;
 		P origin{},grip{},pointer{},tray{318,262};
 		float sx=1,sy=1;
 		Hit down;
@@ -69,6 +71,15 @@ class Wall {
 		// Borrow the current greeting only while the corresponding note is up.
 		// The private paper surface is cleared before the pet is shown again.
 		ink::SpeechBubble* speech=nullptr;
+		// Keep public copy separate from a private lift. A task can take
+		// over the shared app greeting at any time.
+		ink::SpeechBubble announcement;
+		double announcementAge=0,announcementDuration=0;
+		ink::SpeechBubble* bubble(){
+				if(masked||concealed)return nullptr;
+				if(hasSpeech())return speech;
+				return !animating()&&!announcement.empty()?&announcement:nullptr;
+		}
 		P anchor{180,106};
 		float headSize=1;
 		float noticeScale=1;
@@ -134,6 +145,60 @@ class Wall {
 				return std::abs(tray.X-296)<87 && std::abs(tray.Y-144)<63;
 		}
 		P liftTarget(float y) const {return {raiseLeft?64.f:296.f,y};}
+		std::vector<R> deskItems;
+		// Reserve all seats before displacing any automatic card. The list is
+		// painted in z order, which is independent of the placement order.
+		static P extent(const Card& c){
+			float a=std::abs(c.angle)*.017453293f;
+			return {(44*cosf(a)+24*sinf(a))*c.scale,(24*cosf(a)+44*sinf(a))*c.scale};
+		}
+		void avoidDesk(Card& c) const {
+			const auto original=c.pt, r=extent(c);
+			const float dx=r.X+4,dy=r.Y+8;
+			auto blocked=[&](P p){
+				for(const auto& ob:deskItems)
+					if(p.X+dx>ob.X&&p.X-dx<ob.GetRight()&&p.Y+dy>ob.Y&&p.Y-dy<ob.GetBottom())return true;
+				return false;
+			};
+			auto conflict=[&](P p,bool tight){
+				if(std::abs(p.X-tray.X)<(tight?std::max(dx,26.f):dx+25)&&
+				   std::abs(p.Y-tray.Y)<(tight?std::max(dy,23.f):dy+22))return true;
+				for(const auto& o:cards)if(&o!=&c){
+					auto e=extent(o);
+					if(std::abs(p.X-o.pt.X)<(tight?std::max(dx,e.X+4):dx+e.X)&&
+					   std::abs(p.Y-o.pt.Y)<(tight?std::max(dy,e.Y+8):dy+e.Y))return true;
+				}
+				return false;
+			};
+			if(!blocked(original)&&!conflict(original,false))return;
+			float best=1e9f;
+			// A small display may not have seven non-overlapping paper-sized
+			// spaces. Keep every centre selectable before sacrificing a margin.
+			auto probe=[&](P p){
+				p.X=fit(p.X,minx+dx,maxx-dx);p.Y=fit(p.Y,miny+dy,maxy-dy);
+				float score=hypotf(original.X-p.X,original.Y-p.Y);
+				if(p.X>98&&p.X<262&&p.Y>60)score+=180;
+				if(score>=best)return;
+				if(conflict(p,false)){
+					if(conflict(p,true))return;
+					score+=2000;
+				}
+				if(blocked(p))score+=4000;
+				if(score<best){c.pt=p;best=score;}
+			};
+			probe(original);
+			auto edges=[&](float l,float t,float r,float b){
+				for(float x:{original.X,l-dx-1,r+dx+1,minx+dx,maxx-dx})
+					for(float y:{original.Y,t-dy-1,b+dy+1})probe({x,y});
+			};
+			for(const auto& ob:deskItems)edges(ob.X,ob.Y,ob.GetRight(),ob.GetBottom());
+			for(const auto& o:cards)if(&o!=&c){
+				auto e=extent(o);edges(o.pt.X-e.X,o.pt.Y-e.Y,o.pt.X+e.X,o.pt.Y+e.Y);
+			}
+			edges(tray.X-25,tray.Y-22,tray.X+25,tray.Y+22);
+			if(best>=2000)for(float y=miny+dy;y<maxy-dy+12;y+=12)
+				for(float x=minx+dx;x<maxx-dx+12;x+=12)probe({x,y});
+		}
 		void layout(){
 				cards.clear();
 				style=b->prefs.style;count=0;
@@ -162,12 +227,13 @@ class Wall {
 						Card c;
 						c.id=n.id;c.scale=z;c.angle=s==6?0.f:float(s%2?pref.right:pref.left);
 						c.pt=n.moved?P(n.x,n.y):s==6?P(mid,std::min(top,60-24*z)):P(s%2?right:left,top+step*(s/2));
-						c.color=n.color;c.title=masked?(en?L"Reminder":L"待办事项"):shortTitle(n);
-						c.time=masked?L"":shortLabel(n,en);
-						c.overdue=!masked&&n.date>0&&n.date<=std::time(nullptr);c.pinned=!masked&&n.pinned;
+						c.fixed=n.moved;c.color=(soundCover||masked)?0:n.color;c.title=soundCover?(en?L"To do":L"待办"):masked?(en?L"Reminder":L"待办事项"):shortTitle(n);
+						c.time=soundCover?(en?L"Audio privacy":L"声音保护"):masked?L"":shortLabel(n,en);
+						c.overdue=!soundCover&&!masked&&n.date>0&&n.date<=std::time(nullptr);c.pinned=!soundCover&&!masked&&n.pinned;
 						constrain(c);
 						cards.push_back(c);
 				}
+				for(auto& c:cards)if(!c.fixed)avoidDesk(c);
 		}
 		Card* card(Id id){for(auto& c:cards)if(c.id==id)return &c;return nullptr;}
 		Hit hit(P q)const {
@@ -200,7 +266,7 @@ class Wall {
 		void finishHold(double tick){
 				if(consumed||drag||tick-press<.55||(down.kind!=Paper&&down.kind!=Lift))return;
 				consumed=true;
-				if(masked || (down.kind==Lift && alert.kind==1 && !down.id))return;
+				if(privateInput() || masked || (down.kind==Lift && alert.kind==1 && !down.id))return;
 				auto c=down.kind==Lift?&lifted:card(down.id);
 				if(!c)return;
 				stamped=*c;
@@ -226,11 +292,11 @@ class Wall {
 				dirty=true;
 		}
 		LRESULT message(UINT m,WPARAM wp,LPARAM lp){
-				// An owned popup can be hidden independently of its owner. Invalidate
-				// the cached visibility only. The normal update path decides whether
-				// showing any note is allowed (sharing, away, edit mode, etc.).
+				// The shell can hide an owned popup without hiding the pet. Do
+				// not acknowledge a reminder while its surface is missing.
 				if ((m==WM_SHOWWINDOW && !wp) || (m==WM_WINDOWPOSCHANGED && lp &&
 					(reinterpret_cast<WINDOWPOS*>(lp)->flags & SWP_HIDEWINDOW))) {
+						if(visible&&reminding()){retryLayerAt=now()+1;interrupt();}
 						visible=false;dirty=true;rev=~uint64_t{};
 						if(pressing())release();
 				}
@@ -238,12 +304,18 @@ class Wall {
 				if(m==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
 				if(m==WM_NCHITTEST)return covers({static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))})?HTCLIENT:HTTRANSPARENT;
 				if((!visible||mousePass)&&m>=WM_MOUSEFIRST&&m<=WM_MOUSELAST)return 0;
-				if(m==WM_SETCURSOR){SetCursor(LoadCursor(nullptr,IDC_HAND));return TRUE;}
+				if(m==WM_SETCURSOR){SetCursor(LoadCursor(nullptr,privateInput()?IDC_ARROW:IDC_HAND));return TRUE;}
 				if(m==WM_ERASEBKGND)return 1;
 				if(m==WM_PRINTCLIENT||m==WM_PRINT)return 0;
+				// A second entry point can edit, snooze or complete a task
+				// between mouse messages. Only act on the visible revision.
+				if((m==WM_LBUTTONDOWN||m==WM_LBUTTONUP)&&paintedRevision!=b->revision){
+						release();rev=~uint64_t{};return 0;
+				}
 				if(m==WM_LBUTTONDOWN) {
 						pointer=origin=mousePoint(lp);down=hit(origin);
 						if(!down.kind)return 0;
+						if(privateInput()||(masked&&(down.kind==Paper||down.kind==Lift))){release();return 0;}
 						press=now();drag=consumed=false;grip=tray;
 						if(down.kind==Paper) {
 								if(auto* c=card(down.id)){
@@ -262,6 +334,7 @@ class Wall {
 						return 0;
 				}
 				if(m==WM_LBUTTONUP&&down.kind) {
+						if(privateInput()){interrupt();return 0;}
 						// Windows can coalesce moves. Apply the release point before
 						// deciding between a tap, hold, drag and return to the box.
 						if(!consumed)track(mousePoint(lp));
@@ -300,6 +373,13 @@ class Wall {
 						self=static_cast<Wall*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
 						self->h=win;SetWindowLongPtrW(win,GWLP_USERDATA,(LONG_PTR)self);
 				}
+				if(self&&m==WM_NCDESTROY){
+						SetWindowLongPtrW(win,GWLP_USERDATA,0);
+						self->h=nullptr;self->visible=false;
+						if(self->reminding())self->retryLayerAt=now()+1;
+						self->interrupt();
+						self=nullptr;
+				}
 				return self?self->message(m,wp,lp):DefWindowProcW(win,m,wp,lp);
 		}
 		void create(){
@@ -320,28 +400,78 @@ class Wall {
 				surface={frame.left-LONG(std::round(156*sx)),frame.top-LONG(std::round(176*sy)),
 						frame.right+LONG(std::round(156*sx)),frame.bottom+LONG(std::round(112*sy))};
 				noticeRect={};
-				if(!hasSpeech() || masked || concealed || IsRectEmpty(&work))return;
-				speech->measureAt(sx,sy);
-				const auto& notice=*speech;
+				auto* current=bubble();
+				if(!current||IsRectEmpty(&work))return;
+				// The reminder is an independent window. Keep at least 12 px
+				// lettering on small pets whenever the work area allows.
 				const float aw=float(work.right-work.left)-20,ah=float(work.bottom-work.top)-24;
-				noticeScale=std::min({sx,aw/notice.width,ah/(notice.height+5)});
-				if(noticeScale<=0)return;
-				const LONG w=LONG(ceilf(notice.width*noticeScale)),h=LONG(ceilf((notice.height+5)*noticeScale));
-				LONG x=frame.left+LONG(std::round(notice.left(anchor.X,360)*sx));
-				x=std::clamp(x,work.left+9,work.right-w-9);
-				LONG y=frame.top+LONG(std::round(notice.top(anchor.Y,headSize)*sy));
-				LONG bottom=frame.bottom;
-				auto avoid=[&](P c,float width,float height){
-						const LONG mid=frame.left+LONG(c.X*sx),pad=LONG(ceilf(width*sx));
-						if(mid+pad<x||mid-pad>x+w)return;
-						y=std::min(y,frame.top+LONG((c.Y-height)*sy)-h-5);
-						bottom=std::max(bottom,frame.top+LONG((c.Y+height)*sy));
+				if(aw<1||ah<1)return;
+				auto& notice=*current;
+				const float normal=std::max(.72f,sx);
+				// Measure on the same pixel grid that will paint the text.
+				noticeScale=normal;
+				auto measure=[&]{
+					for(int pass=0;pass<5;pass++){
+						notice.measureAt(noticeScale,noticeScale);
+						const float smaller=std::min(aw/notice.width,ah/(notice.height+5));
+						if(smaller>=noticeScale)return true;
+						noticeScale=smaller*.99f;
+					}
+					return false;
 				};
-				for(auto& c:cards)avoid(c.pt,53*c.scale,44*c.scale);
-				avoid(tray,25,22);
-				if(y<work.top+6 && bottom+h+13<=work.bottom)y=bottom+6;
-				y=std::clamp(y,work.top+6,work.bottom-h-6);
-				noticeRect={x,y,x+w,y+h};
+				if(!measure())return;
+				// Only seven wall notes, the tray and the raised card can cover
+				// the speech. Test both sides of each edge; no screen-sized scan.
+				constexpr int capacity=7+2+2;
+				RECT occupied[capacity]{};int count=0;
+				auto block=[&](P pt,float dx,float dy){
+					if(count>=int(std::size(occupied)))return;
+					occupied[count++]={frame.left+LONG(floorf((pt.X-dx)*sx)),frame.top+LONG(floorf((pt.Y-dy)*sy)),
+						frame.left+LONG(ceilf((pt.X+dx)*sx)),frame.top+LONG(ceilf((pt.Y+dy)*sy))};
+				};
+				for(const auto& c:cards){const auto half=extent(c);block(c.pt,half.X,half.Y);}
+				block(tray,23,20);
+				Card raised;raised.pt=liftTarget(144);raised.scale=1.28f;raised.angle=-4;constrain(raised);
+				auto half=extent(raised);if(alert.kind)block(raised.pt,half.X,half.Y);
+				// Personal papers are above the bubble and must remain readable.
+				// Prefer to leave the face and keyboard unobscured as well.
+				int face=count;
+				block(anchor,55*headSize,53*headSize);
+				block({180,209},142,100);
+				auto place=[&](int pad){
+					const LONG w=LONG(ceilf(notice.width*noticeScale)),h=LONG(ceilf((notice.height+5)*noticeScale));
+					const LONG minX=work.left+9,minY=work.top+6,maxX=work.right-w-9,maxY=work.bottom-h-6;
+					const LONG homeX=std::clamp(frame.left+LONG(std::round(anchor.X*sx-w*.5f)),minX,maxX);
+					const LONG homeY=std::clamp(frame.top+LONG(std::round((anchor.Y-38*headSize-16)*sy))-h,minY,maxY);
+					LONG xs[2*capacity+3]{homeX,minX,maxX},ys[2*capacity+3]{homeY,minY,maxY};
+					for(int i=0;i<count;i++){
+						auto& b=occupied[i];xs[3+2*i]=b.left-w-pad;xs[4+2*i]=b.right+pad;
+						ys[3+2*i]=b.top-h-pad;ys[4+2*i]=b.bottom+pad;
+					}
+					using Rank=std::array<long long,4>;
+					Rank best{LLONG_MAX,0,0,0};
+					for(int i=0;i<2*count+3;i++)for(int j=0;j<2*count+3;j++){
+						auto x=xs[i],y=ys[j];
+						if(x<minX||x>maxX||y<minY||y>maxY)continue;
+						long long dx=x-homeX,dy=y-homeY;
+						Rank cost{0,0,0,dx*dx+dy*dy};
+						if(cost>=best)continue;
+						for(int k=0;k<count;k++){
+							const RECT& b=occupied[k];
+							LONG u=std::min(b.right+pad,x+w)-std::max(b.left-pad,x);
+							LONG v=std::min(b.bottom+pad,y+h)-std::max(b.top-pad,y);
+							if(u>0&&v>0)cost[k<face?0:k==face?1:2]+=1LL*u*v;
+						}
+						if(cost<best){noticeRect={x,y,x+w,y+h};best=cost;}
+						if(best==Rank{})return true;
+					}
+					return !best[0]&&!best[1];
+				};
+				if(!place(4)&&!place(0)&&noticeScale>.73f){
+					noticeScale=.72f;
+					if(!measure()){noticeRect={};return;}
+					if(!place(3))place(0);
+				}
 				RECT box=noticeRect;InflateRect(&box,3,3);
 				UnionRect(&surface,&surface,&box);
 		}
@@ -349,14 +479,15 @@ class Wall {
 				using namespace ink;
 				g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
 				g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-				if(hasSpeech()&&!masked&&!concealed&&!IsRectEmpty(&noticeRect)){
+				if(auto* message=bubble();message&&!IsRectEmpty(&noticeRect)){
 						auto s=g.Save();
 						g.ResetTransform();
 						g.TranslateTransform(float(noticeRect.left-surface.left),float(noticeRect.top-surface.top));
 						g.ScaleTransform(noticeScale,noticeScale);
 						g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
 						g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
-						speech->drawGreeting(g,0,0,t-liftAt,reminderSeconds,careActive());
+						if(message==speech)message->drawGreeting(g,0,0,t-liftAt,reminderSeconds,careActive());
+						else message->drawGreeting(g,0,0,announcementAge,announcementDuration);
 						g.Restore(s);
 				}
 				const Id moving=drag&&down.kind==Paper?down.id:0;
@@ -377,7 +508,7 @@ class Wall {
 						}
 				}
 				if(moving)if(auto* c=card(moving))sheet(g,*c,style,en);
-				if(down.kind==Paper&&!drag&&!consumed&&!masked) {
+				if(down.kind==Paper&&!drag&&!consumed&&!masked&&!soundCover) {
 						if(auto* c=card(down.id)){
 								Gdiplus::Pen pen(tint(0xa4522c),2.6f);
 								g.DrawArc(&pen,c->pt.X-12,c->pt.Y-12,24.f,24.f,-90.f,float(std::clamp((t-press)/.55,0.,1.)*360));
@@ -421,11 +552,21 @@ class Wall {
 				return ok;
 		}
 public:
+		// Audio state may change between two paints, even while the mouse is held.
+		std::function<bool()> audioBlocked;
+		bool privateInput() const {return soundCover||(audioBlocked&&audioBlocked());}
+		// Desktop-space obstacles are transient. Never export paper coordinates.
+		void setDesk(std::vector<R> next) {
+			if(next.size()==deskItems.size()&&std::equal(next.begin(),next.end(),deskItems.begin(),
+				[](const R& x,const R& y){return x.X==y.X&&x.Y==y.Y&&x.Width==y.Width&&x.Height==y.Height;}))return;
+			deskItems=std::move(next);rev=~uint64_t{};
+		}
 		std::function<void(bool,Id)> open;
 		std::function<void()> changed,liftEnded;
 		std::function<void(int)> careDelivered;
 		void bind(HWND owner,Book& book){pet=owner;b=&book;}
 		static constexpr double reminderSeconds=40.;
+		bool retrying()const{return retryLayerAt>now();}
 		bool personal()const{return alert.kind==1;}
 		bool reminding()const{return alert.kind!=0;}
 		bool careActive()const{return alert.kind>1 && !stampAt;}
@@ -435,6 +576,24 @@ public:
 		}
 		void followHead(ink::SpeechBubble& current,float x,float y,float headScale){
 				speech=&current;anchor={x,y};headSize=headScale;
+		}
+		void syncAnnouncement(const ink::SpeechBubble* current,double age,double duration,float x,float y,float headScale){
+				if(!current||current->empty()||age>=duration||animating()){
+						if(!announcement.empty()){announcement.clear();dirty=true;}
+						return;
+				}
+				if(announcement.label!=current->label||announcement.showClock!=current->showClock||age<announcementAge){
+						announcement.start(current->label,current->showClock,false);
+						anchor={x,y};headSize=headScale;dirty=true;
+				}
+				// Once fully opaque the speech layer only needs repainting
+				// for a separate reason (paper movement, DPI, end of hold).
+				dirty|=ink::speechAlpha(announcementAge,announcementDuration)!=ink::speechAlpha(age,duration);
+				announcementAge=age;announcementDuration=duration;
+		}
+		bool drawingAnnouncement(const ink::SpeechBubble& current)const{
+				return visible&&!masked&&!concealed&&!animating()&&!IsRectEmpty(&noticeRect)&&
+					!announcement.empty()&&announcement.label==current.label&&announcement.showClock==current.showClock;
 		}
 		void workAreaChanged(){checkWorkArea=true;}
 		void ownerPosition(const WINDOWPOS& pos){
@@ -463,6 +622,7 @@ public:
 				// raise Cat over another application or alter saved card positions.
 				restack=dirty=true;
 				if(visible&&!IsWindowVisible(h)){
+						if(reminding()){retryLayerAt=now()+1;interrupt();}
 						visible=false;rev=~uint64_t{};
 						if(pressing())release();
 				}
@@ -479,9 +639,10 @@ public:
 				return 0;
 		}
 		void hide(){
-				if(visible&&IsWindow(h))ShowWindow(h,SW_HIDE);
 				if(pressing())release();
-				endLift();stampAt=0;visible=false;rev=~uint64_t{};
+				endLift();announcement.clear();stampAt=0;
+				if(visible&&IsWindow(h))ShowWindow(h,SW_HIDE);
+				visible=false;rev=~uint64_t{};
 		}
 		void dispose(){
 				hide();if(IsWindow(h))DestroyWindow(h);h=nullptr;
@@ -502,6 +663,11 @@ public:
 				// during a 40 s hold should not make it switch hands mid-gesture.
 				raiseLeft=rightOccupied();
 				rev=~uint64_t{};
+				labelReminder(redacted,english);
+		}
+		int careKind()const{return careActive()?alert.kind:0;}
+		void labelReminder(bool redacted,bool english){
+				const auto& a=alert;
 				if(a.kind==1){
 						if(!redacted&&!a.ids.empty()){
 								if(auto* n=b->get(a.ids.front())) {
@@ -543,11 +709,14 @@ public:
 				p.closure=nod*.85f;p.tailY=-reach*9;p.smile=true;p.elapsed=a;
 				pose=p;return true;
 		}
-		void update(bool show,bool english,bool redact,bool hiddenText,bool pass,bool excludeShot,bool noToast,bool flip=false,float rotation=0){
+		void update(bool show,bool english,bool redact,bool hiddenText,bool pass,bool excludeShot,bool noToast,bool flip=false,float rotation=0,bool cover=false){
 				const double tick=now();
 				if(!show||!b->prefs.enabled||!IsWindowVisible(pet)){if(visible||animating())hide();return;}
+				if(tick<retryLayerAt&&!visible)return;
+				auto defer=[&]{hide();retryLayerAt=tick+1;};
 				if(!h)create();
-				if(!h)return;
+				if(!h){defer();return;}
+				if(visible&&!IsWindowVisible(h)){defer();return;}
 				if(mousePass!=pass){
 						mousePass=pass;
 						auto styleBits=GetWindowLongPtrW(h,GWL_EXSTYLE);
@@ -583,12 +752,20 @@ public:
 								if(l!=minx||r!=maxx||u!=miny||d!=maxy)resized=true;
 								minx=l;maxx=r;miny=u;maxy=d;
 						}
+						if(work.right-work.left<64||work.bottom-work.top<48){defer();return;}
 						if(moved&&visible&&!resized&&!SetWindowPos(h,nullptr,surface.left,surface.top,0,0,
 							SWP_NOACTIVATE|SWP_NOSIZE|SWP_NOOWNERZORDER|SWP_NOZORDER))dirty=true;
 				}
-				if(masked!=redact||concealed!=hiddenText||en!=english){
-						interrupt();masked=redact;concealed=hiddenText;en=english;
+				if(masked!=redact||concealed!=hiddenText||soundCover!=cover){
+						soundCover=cover;rev=~uint64_t{};dirty=true;
+						interrupt();masked=redact;concealed=hiddenText;
 				}
+				if(en!=english){
+						if(pressing())release();
+						en=english;rev=~uint64_t{};dirty=true;
+						if(reminding())labelReminder(redact,english);
+				}
+				if(pressing()&&!consumed&&paintedRevision!=b->revision)release();
 				if(personal() && rev!=b->revision && !b->stillDue(alert.ids))endLift();
 				auto m=uint64_t(std::time(nullptr)/60);
 				if((rev!=b->revision||m!=minute||resized)&&(!pressing()||consumed)){
@@ -607,7 +784,8 @@ public:
 				if(alert.kind) {
 						float u=float(tick-liftAt);
 						if(u>=reminderSeconds) {
-								if(alert.kind==1)b->presented(alert.ids);
+								if(personal()&&visible&&IsWindowVisible(h)&&(masked||concealed||!IsRectEmpty(&noticeRect)))
+										if(!b->presented(alert.ids))saved(false);
 								endLift();
 						} else {
 								float k=ramp(u,personal()?.4f:0.f,personal()?1.35f:1.06f)*(1-ramp(u,float(reminderSeconds)-1.f,float(reminderSeconds)));
@@ -618,17 +796,19 @@ public:
 						}
 				}
 				feedback=tick<failUntil;
-				bool next=!masked&&!concealed&&!noToast&&!animating()&&(feedback||b->canUndo());
+				bool next=!masked&&!soundCover&&!concealed&&!noToast&&!animating()&&(feedback||b->canUndo());
 				if(undo!=next){undo=next;dirty=true;}
 				if((animating()||(pressing()&&!consumed))&&tick>=nextDraw){dirty=true;nextDraw=tick+.016;}
 				if(visible&&(restack||tick>=orderCheck))ensureOrder();
 				if(!dirty&&visible)return;
-				if(!render(tick)){hide();return;}
+				if(!render(tick)||(personal()&&!masked&&!concealed&&IsRectEmpty(&noticeRect))){defer();return;}
 				if(!visible){
 						ShowWindow(h,SW_SHOWNOACTIVATE);
+						if(!IsWindowVisible(h)){defer();return;}
 						if(bindRetries)exclude(protect);
 						visible=true;ensureOrder();
 				}
+				paintedRevision=b->revision;
 				// The first frame of a greeting is transparent. A failed paint or
 				// a capture that interrupts its entrance must not consume a break.
 				if(careVisible()&&tick-liftAt>=.4&&b->careShown()&&careDelivered)

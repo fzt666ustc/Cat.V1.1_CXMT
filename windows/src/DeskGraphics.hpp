@@ -329,6 +329,7 @@ struct Scene {
 		}
 	}
 	void foreground(G& g,Pos head){
+		director.painted();
 		const auto& m=director.m;int k=m.target.id;
 		if(!plant(k))return;
 		auto st=g.Save();g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);

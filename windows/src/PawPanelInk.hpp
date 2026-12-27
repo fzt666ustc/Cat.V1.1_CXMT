@@ -10,6 +10,7 @@
 using std::max;
 using std::min;
 #include <gdiplus.h>
+#include "CjkFace.hpp"
 
 namespace paw {
 namespace paper {
@@ -60,43 +61,33 @@ struct Rect {
 
 enum class Mark { close,check,water,leaf,bell,muted,tune,more,trash,sort,back,enter,up,down };
 
-// A translated Windows install or Wine may silently substitute a Latin-only
-// typeface for a missing requested family. Verify an actual CJK glyph first.
-inline const wchar_t* chooseCjkFace(bool forSpeech){
-    const wchar_t* choice=forSpeech?L"Arial":L"Microsoft YaHei UI";
-    auto dc=CreateCompatibleDC(nullptr);
-    if(!dc)return choice;
-    for(auto face:{L"Microsoft YaHei UI",L"Microsoft YaHei",L"Noto Sans CJK SC",
-                   L"SimHei",L"SimSun",L"PingFang SC",L"Heiti SC",L"Arial Unicode MS"}){
-        if(forSpeech){
-            // A working HFONT can still be unavailable to GDI+ (e.g. a
-            // substituted OpenType family). Never display an empty pill.
-            Gdiplus::Font trial(face,18,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
-            if(trial.GetLastStatus()!=Gdiplus::Ok)continue;
-        }
-        HFONT f=CreateFontW(-16,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
-                             CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,face);
-        if(!f)continue;
-        auto old=SelectObject(dc,f);
-        WORD glyphs[2]={};
-        DWORD count=GetGlyphIndicesW(dc,L"猫签",2,glyphs,GGI_MARK_NONEXISTING_GLYPHS);
-        SelectObject(dc,old);DeleteObject(f);
-        if(count==2&&glyphs[0]!=0xffff&&glyphs[1]!=0xffff&&glyphs[0]!=glyphs[1]){choice=face;break;}
-    }
-    DeleteDC(dc);return choice;
-}
-inline const wchar_t* cjkFace(){
-    static const wchar_t* name=chooseCjkFace(false);
-    return name;
-}
-inline const wchar_t* speechFace(){
-    static const wchar_t* name=chooseCjkFace(true);
-    return name;
-}
 inline HFONT makeFont(int px,bool english,bool bold) {
     return CreateFontW(-px,0,0,0,bold?FW_BOLD:FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
         english?L"Segoe UI":((bold&&!wcscmp(cjkFace(),L"PingFang SC"))?L"PingFang SC Semibold":cjkFace()));
+}
+
+// Same 32-point puppy in the tray and on the stationery. Draw with
+// paths so a small Windows icon needs neither a font nor another asset.
+inline void puppy(Graphics& g){
+    constexpr RGB24 ink=0x51301d;
+    Pen edge(rgb(ink),1.4f);
+    SolidBrush coat(rgb(0xf9c372)),ear(rgb(0xbd6935)),milk(rgb(0xfffae9)),dark(rgb(ink));
+    g.FillEllipse(&coat,4,4,24,21);g.DrawEllipse(&edge,4,4,24,21);
+    for(int i=0;i<2;++i){
+        auto side=g.Save();
+        if(i){g.TranslateTransform(32,0);g.ScaleTransform(-1,1);}
+        GraphicsPath flap;
+        flap.AddBezier(11,6,7,1,2,5,1,14);
+        flap.AddBezier(1,14,1,18,5,19,8,14);
+        flap.AddBezier(8,14,9,12,10,8,11,6);
+        g.FillPath(&ear,&flap);g.DrawPath(&edge,&flap);
+        g.FillEllipse(&dark,9.4f,11.8f,3.f,3.6f);
+        g.Restore(side);
+    }
+    g.FillEllipse(&milk,9,15,14,9);
+    g.FillEllipse(&dark,13.6f,15.f,4.8f,3.4f);
+    g.DrawBezier(&edge,12,19,14,22,18,22,20,19);
 }
 
 class Canvas {
@@ -177,10 +168,12 @@ public:
         }
         RestoreDC(dc,save);g.ReleaseHDC(dc);
     }
-    // Small tabby peeking over the box. Coordinates use the original 32 x 30 point outline.
-    void cat() {
+    // Small companion peeking over the box. Coordinates use the original 32 x 30 point outline.
+    void pet(bool dog) {
         auto saved=g.Save();g.TranslateTransform(17.f,11.f);
         const RGB24 ink=0x543824,fur=0xffd691,cream=0xfff7dc;
+        if(dog)puppy(g);
+        else{
         GraphicsPath p;
         p.AddBezier(4,14,4,9,3,3,5,3);p.AddBezier(5,3,7,3,9,5,11,7);p.AddBezier(11,7,13,6,19,6,21,7);
         p.AddBezier(21,7,23,5,25,3,27,3);p.AddBezier(27,3,29,3,28,9,28,14);p.AddBezier(28,14,36,29,-4,29,4,14);
@@ -188,6 +181,7 @@ public:
         dot(9.5f,15,13,8,cream);dot(9.2f,12.5f,2.6f,3.4f,ink);dot(20.2f,12.5f,2.6f,3.4f,ink);
         for(int i=12;i<=18;i+=3)dot(float(i),7.3f,2,i==15?4.f:2.5f,0xb48d5e);
         dot(14.5f,16.4f,3,2,ink);
+        }
         box({1,20,30,8},0xf3ce74,2.5f,ink,1.2f);
         for(float x:{8.5f,23.5f}) {dot(x-3.9f,17.8f,7.8f,6.9f,ink);dot(x-2.8f,18.9f,5.6f,4.7f,cream);}
         g.Restore(saved);

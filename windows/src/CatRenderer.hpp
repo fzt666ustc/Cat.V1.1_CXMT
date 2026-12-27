@@ -244,12 +244,18 @@ public:
 																						 : baseHeadPosition(physics,skin);
 	}
 
+	// Layout anchor without breathing, cursor tracking or a held drag.
+	static Pt seatedFace(const SkinSpec& skin) {
+		return {CatPhysics::SeatAnchor.x,126.f+buildOf(skin).headLift};
+	}
+
 	static Pt baseHeadPosition(const CatPhysics& physics, const SkinSpec& skin) {
+		const auto face=seatedFace(skin);
 		float breath = physics.breathingOffset();
 		float scruff = std::clamp(physics.scruffDrag.value, 0.0f, 1.0f);
 		return {
-			CatPhysics::SeatAnchor.x + physics.bodyShiftX.value + physics.bodyTilt.value * 36.0f + physics.headYaw.value * kurorig::HeadShiftPerYaw,
-			126.0f + buildOf(skin).headLift + physics.headOffsetY.value + physics.headPitch.value * 4.8f + breath * 1.1f - scruff * 22.0f
+			face.x + physics.bodyShiftX.value + physics.bodyTilt.value * 36.0f + physics.headYaw.value * kurorig::HeadShiftPerYaw,
+			face.y + physics.headOffsetY.value + physics.headPitch.value * 4.8f + breath * 1.1f - scruff * 22.0f
 		};
 	}
 
@@ -449,6 +455,29 @@ public:
 		draw(g, physics, settings, skin, KeyboardSkinSpec::builtInTheme((int)settings.keyboardTheme));
 	}
 
+	// Keep the preview independent of live keys, notes and the desktop pose.
+	static void previewOutfit(Gdiplus::Graphics& g,const SkinSpec* skin,const KeyboardSkinSpec* gear,
+	                          CatSettings s,bool rest=false){
+		const bool level=KeyboardLayout::levelKeyboard(),outline=whiteOutlineEnabled();
+		KeyboardLayout::levelKeyboard()=s.levelKeyboard;
+		CatPhysics pose;
+		s.keyboardMarquee=s.showMouseClickBubbles=s.showKeyBadges=s.secretMoments=false;
+		if(gear){
+			const auto state=g.Save();
+			whiteOutlineEnabled()=false;
+			if(s.flipHorizontal){g.TranslateTransform(360,0);g.ScaleTransform(-1,1);}
+			drawMouse(g,pose,*gear);
+			drawKeyboard(g,pose,*gear,s.eyeTheme,true,false,s.flipHorizontal);
+			g.Restore(state);
+		}else if(skin){
+			s.customSkin=skin->id;
+			if(rest)drawPeek(g,pose,s,*skin,KeyboardSkinSpec::builtInTheme(0));
+			else draw(g,pose,s,*skin);
+		}
+		KeyboardLayout::levelKeyboard()=level;
+		whiteOutlineEnabled()=outline;
+	}
+
 	static bool& seatedOnlyPass() { static bool v = false; return v; }
 
 	static void draw(Gdiplus::Graphics& g, const CatPhysics& source, const CatSettings& settings, const SkinSpec& skin,
@@ -510,7 +539,7 @@ public:
 				drawDeskDecorations(g, physics, skin, flipped);
 				drawBeagleScene(g, physics, skin, kbSkin, settings);
 				drawSparkles(g, physics, settings.eyeTheme, flipped);
-				if (!physics.floatingKeycaps.empty()) drawFloatingKeycaps(g, physics, flipped);
+				if (!physics.floatingKeycaps.empty()) drawFloatingKeycaps(g, physics, flipped, settings);
 			}
 			g.Restore(flipState);
 			if (!peek && settings.isEditMode) {
@@ -528,7 +557,7 @@ public:
 			} else {
 				drawDeskDecorations(g, physics, skin, flipped);
 				drawDouniScene(g, physics, skin, kbSkin, settings.eyeTheme, settings.keyboardMarquee, flipped);
-				if (!physics.floatingKeycaps.empty()) drawFloatingKeycaps(g, physics, flipped);
+				if (!physics.floatingKeycaps.empty()) drawFloatingKeycaps(g, physics, flipped, settings);
 			}
 			g.Restore(flipState);
 			if (!peek && settings.isEditMode) {
@@ -543,7 +572,7 @@ public:
 									settings.showKeyLegends, settings.keyboardMarquee, settings.overrideSkinIris, scruff,
 									settings.flipHorizontal);
 			if (!physics.floatingKeycaps.empty()) {
-				drawFloatingKeycaps(g, physics, settings.flipHorizontal);
+				drawFloatingKeycaps(g, physics, settings.flipHorizontal, settings);
 			}
 			g.Restore(flipState);
 			if (settings.isEditMode) {
@@ -688,7 +717,7 @@ public:
 		}
 
 		if (!peek && !physics.floatingKeycaps.empty() && !seatedOnlyPass()) {
-			drawFloatingKeycaps(g, physics, flipped);
+			drawFloatingKeycaps(g, physics, flipped, settings);
 		}
 
 		drawSparkles(g, physics, settings.eyeTheme, flipped);
@@ -747,7 +776,7 @@ public:
 		} else {
 			swprintf_s(buf, L"%.0f%%", scale * 100.0f);
 		}
-		FontFamily ff(L"Segoe UI");
+		FontFamily ff(paw::paper::latinFace());
 		Font spFont(&ff, 9.5f, FontStyleBold, UnitPixel);
 		StringFormat sf;
 		sf.SetAlignment(StringAlignmentCenter);
@@ -1464,7 +1493,7 @@ private:
 		constexpr float padU = 0.0028f;
 		constexpr float padV = 0.014f;
 		Pen keyBorderPen(borderCol, 0.65f);
-		FontFamily kbFF(L"Segoe UI");
+		FontFamily kbFF(paw::paper::latinFace());
 		StringFormat kbSF;
 		kbSF.SetAlignment(StringAlignmentCenter);
 		kbSF.SetLineAlignment(StringAlignmentCenter);
@@ -3652,8 +3681,8 @@ private:
 		Graphics tile(slot.image.get());
 		tile.Clear(Color(255, 255, 255, 255));
 		tile.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-		FontFamily ui(L"Microsoft YaHei UI"), yahei(L"Microsoft YaHei");
-		const FontFamily* family = ui.IsAvailable() ? &ui : yahei.IsAvailable() ? &yahei : nullptr;
+		FontFamily ui(paw::paper::speechFace()), yahei(L"Microsoft YaHei");
+		const FontFamily* family = paw::paper::hasSpeechFace() && ui.IsAvailable() ? &ui : yahei.IsAvailable() ? &yahei : nullptr;
 		const auto text = n == 0 ? std::wstring(L"今天") : std::to_wstring(n) + L"天";
 		const float size = n >= 100 ? 82.f : 90.f;
 		Font font(family ? family : FontFamily::GenericSansSerif(), size, FontStyleBold, UnitPixel);
@@ -3914,7 +3943,7 @@ private:
 		g.FillPath(&pgb, &gp);
 	}
 	CAT_NOINLINE static void ornamentGlyph(Gdiplus::Graphics& g, const wchar_t* txt, float x, float y, float sz, Gdiplus::Color c) {
-		Gdiplus::Font font(L"Microsoft YaHei UI", sz, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+		Gdiplus::Font font(paw::paper::speechFace(), sz, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
 		Gdiplus::StringFormat sf;
 		sf.SetAlignment(Gdiplus::StringAlignmentCenter);
 		sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
@@ -4886,9 +4915,10 @@ private:
 		}
 	}
 
-	static void drawFloatingKeycaps(Gdiplus::Graphics& g, const CatPhysics& physics, bool flipped = false) {
+	static void drawFloatingKeycaps(Gdiplus::Graphics& g, const CatPhysics& physics, bool flipped, const CatSettings& settings) {
+		if(settings.keyboardPrivacy!=KeyboardPrivacy::Off)return;
 		using namespace Gdiplus;
-		FontFamily ff(L"Segoe UI");
+		FontFamily ff(paw::paper::latinFace());
 		std::unique_ptr<FontFamily> chineseFont;
 		bool hasChineseFont = false;
 		StringFormat sf(StringFormat::GenericTypographic());
@@ -4897,15 +4927,9 @@ private:
 		sf.SetFormatFlags(sf.GetFormatFlags() | StringFormatFlagsNoClip);
 
 		for (const auto& b : physics.floatingKeycaps) {
-			float prog = b.age / b.lifetime;
-			float scale = 1.0f;
-			if (b.age < 0.09f) {
-				scale = 0.72f + 0.38f * std::sin((b.age / 0.09f) * 3.14159f * 0.65f);
-			} else if (b.age < 0.18f) {
-				scale = 1.10f - 0.10f * ((b.age - 0.09f) / 0.09f);
-			}
-
-			float alphaF = prog < 0.62f ? 1.0f : std::max(0.0f, 1.0f - (prog - 0.62f) / 0.38f);
+			if(b.isMouseBadge?!settings.showMouseClickBubbles:(!settings.showKeyBadges||settings.badgeMode()==2))continue;
+			float scale=b.popScale();
+			float alphaF=b.opacity();
 			BYTE a = (BYTE)(alphaF * 255.0f);
 			if (a < 4) continue;
 
@@ -4916,8 +4940,9 @@ private:
 			const float h = b.isMouseBadge ? 24.0f : 22.0f;
 
 			GraphicsState st = g.Save();
-			g.TranslateTransform(b.position.x, b.position.y);
-			g.RotateTransform(b.rotation * RadToDeg);
+			auto origin=b.center(b.position);
+			g.TranslateTransform(origin.x,origin.y);
+			g.RotateTransform(b.rotation*b.launch()*RadToDeg+(b.isMouseBadge?0.f:(flipped?settings.rotationDeg:-settings.rotationDeg)));
 			g.ScaleTransform(flipped ? -scale : scale, scale);
 
 			GraphicsPath basePath;
@@ -4945,13 +4970,14 @@ private:
 				g.DrawLines(&sp, bracket, 4);
 			} else {
 				if (b.isMouseBadge && hasWide && !chineseFont) {
-					chineseFont = std::make_unique<FontFamily>(L"Microsoft YaHei UI");
-					hasChineseFont = chineseFont->GetLastStatus() == Ok && chineseFont->IsStyleAvailable(FontStyleBold);
+					chineseFont = std::make_unique<FontFamily>(paw::paper::speechFace());
+					hasChineseFont = paw::paper::hasSpeechFace() && chineseFont->GetLastStatus() == Ok;
 				}
 				const auto* family = b.isMouseBadge && hasWide && hasChineseFont ? chineseFont.get() : &ff;
-				Font font(family, b.isMouseBadge ? 12.0f : (len <= 1 ? 11.0f : 9.2f), FontStyleBold, UnitPixel);
+				Font font(family, b.isMouseBadge ? 12.0f : (len <= 1 ? 11.0f : 9.2f),
+					family->IsStyleAvailable(FontStyleBold)?FontStyleBold:FontStyleRegular, UnitPixel);
 				SolidBrush txtBrush(Color(a, 31, 31, 36));
-				g.DrawString(b.label.c_str(), -1, &font, RectF(-w * 0.5f, -h * 0.5f, w, h), &sf, &txtBrush);
+				g.DrawString(paw::paper::badgeText(b.label.c_str()), -1, &font, RectF(-w * 0.5f, -h * 0.5f, w, h), &sf, &txtBrush);
 			}
 
 			g.Restore(st);
@@ -4961,7 +4987,7 @@ private:
 	static void drawSparkles(Gdiplus::Graphics& g, const CatPhysics& physics, EyeColorTheme eyeTheme, bool flipped = false) {
 		using namespace Gdiplus;
 		Color baseCol = eyePrimary(eyeTheme);
-		FontFamily ff(L"Segoe UI");
+		FontFamily ff(paw::paper::latinFace());
 
 		for (const auto& sp : physics.sparkles) {
 			float p = std::min(1.0f, sp.age / sp.lifetime);

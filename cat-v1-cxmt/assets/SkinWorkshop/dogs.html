@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="kurocat-workshop-version" content="20261227f">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src 'self' data: blob:; style-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Cat · 犬工坊</title>
+  <link rel="stylesheet" href="./dogs.css?v=20261227f">
+  <script defer src="../DogArt/packs.js?v=20261227f"></script>
+  <script defer src="../DogArt/keyboards.js?v=20261227f"></script>
+  <script defer src="./dog-io.js?v=20261227f"></script>
+  <script defer src="./dog-models.js?v=20261227f"></script>
+  <script defer src="./dogs.js?v=20261227f"></script>
+</head>
+<body>
+<header>
+  <h1>
+    <svg width="35" height="36" viewBox="0 0 36 36" fill="#e7b77b" stroke="#563d2d" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.8" aria-hidden="true">
+      <path d="M8 9Q2 11 2 21Q2 25 8 23L13 13M28 9Q34 11 34 21Q34 25 28 23L23 13"/>
+      <path fill="#ffe6bf" d="M7 15Q7 5 18 5T29 15L30 21Q29 30 18 30T6 21Z"/>
+      <path fill="#c36354" d="M15 24H21V29Q21 34 18 34T15 29Z"/>
+      <path d="M11 17v1M25 17v1M15 23Q18 26 21 23M17 21h2" stroke-width="2.5"/>
+    </svg>
+    <span data-t="犬工坊|Dog Studio">犬工坊</span>
+  </h1>
+  <a id="cat" href="./index.html" target="_blank" rel="noopener" data-t="猫咪工坊 ↗|Cat Studio ↗"></a>
+  <a id="workspace" href="./index.html?view=desk" target="_blank" rel="noopener" data-t="工位布置 ↗|Desk ↗"></a>
+  <div class="bar">
+    <button id="undo" data-t="↶ 撤销|↶ Undo" disabled></button>
+    <button id="history" aria-haspopup="dialog">0/40</button>
+    <button id="redo" data-t="↷ 重做|↷ Redo" disabled></button>
+  </div>
+  <div class="bar end">
+    <button id="lang">EN</button>
+    <button id="import" data-t="导入|Import"></button>
+    <input id="files" type="file" accept=".potepup,.potepup-kb,.zip,.json,.png,.webp" multiple hidden>
+    <input id="part" type="file" accept=".png,.webp" hidden>
+    <button id="copy" data-t="存为副本|Duplicate"></button>
+    <button id="save" data-t="保存作品|Save"></button>
+    <div class="menu">
+      <button id="export" class="primary" aria-expanded="false" aria-controls="formats" data-t="导出 ▾|Export ▾"></button>
+      <div id="formats" hidden>
+        <button data-format="potepup" data-t="桌宠犬包 · .potepup|Desktop pack · .potepup"></button>
+        <button data-format="potepup.json" data-t="内嵌分件 · .potepup.json|Inline parts · .potepup.json"></button>
+        <button data-format="sangou-dog-project.json" data-t="可编辑原稿 · .sangou-dog-project.json|Editable project · .sangou-dog-project.json"></button>
+        <label class="check"><input type="checkbox" id="paired"><span data-t="导出成品时同时下载该版本原稿|Also download this version’s editable project"></span></label>
+        <p id="project-fields"></p>
+        <p data-t="原稿保留分区改色、趴姿和独立爪袜。标准犬包只带已合成分件和通用设置。|Projects retain editable colors, edge pose and separate socks. Portable packs include rendered parts and shared settings."></p>
+      </div>
+    </div>
+  </div>
+</header>
+<main>
+  <aside class="library pane">
+    <div class="between">
+      <h2 data-t="犬种与作品|Library"></h2>
+      <button id="new" class="subtle" data-t="＋ 空白稿|＋ New"></button>
+    </div>
+    <div class="seg" id="sources">
+      <button data-source="template" data-t="模板|Templates"></button>
+      <button data-source="work" data-t="作品|Work"></button>
+      <button data-source="import" data-t="导入|Imports"></button>
+    </div>
+    <div class="bar">
+      <input type="search" id="search" autocomplete="off">
+      <button id="locate" class="subtle" data-t="定位|Locate"></button>
+      <button id="order" data-t="最近|Recent"></button>
+    </div>
+    <div class="between" id="found-line"><span id="found" role="status"></span><button class="subtle" id="clear-find" data-t="清除搜索|Clear"></button></div>
+    <div id="cards"></div>
+    <div id="manage" class="between" hidden>
+      <button id="pin" class="subtle"></button>
+      <button id="delete" class="danger" data-t="移除|Remove"></button>
+    </div>
+  </aside>
+  <section class="work">
+    <section id="outfit-help" class="panel" role="status" hidden>
+      <h2 id="outfit-heading" data-t="继续编辑桌宠上的犬|Edit the dog on your desktop"></h2>
+      <p id="outfit-instructions"></p>
+      <div class="bar">
+        <button class="primary" id="choose-outfit" data-t="选择原稿…|Choose project…"></button>
+        <button class="subtle" id="dismiss-outfit" data-t="知道了|Dismiss"></button>
+      </div>
+    </section>
+    <div class="between">
+      <div class="title"><h2 id="name">…</h2><span id="status" role="status"></span></div>
+      <button id="collapse" data-t="收起工具|Hide tools"></button>
+      <button id="compare" aria-pressed="false" data-t="对比原图|Original"></button>
+    </div>
+    <section id="stage" class="paper">
+      <div class="between stagebar">
+        <div class="seg" id="poses">
+          <button data-pose="desk" data-t="工位|Desk"></button>
+          <button data-pose="both" data-t="并排|Both"></button>
+          <button data-pose="edge" data-t="趴姿|Edge"></button>
+        </div>
+        <div class="bar">
+          <button id="flip" aria-pressed="false" data-t="镜像|Flip"></button>
+          <select id="zoom"><option value="1" data-t="适应|Fit"></option><option value="actual" data-t="原大|Actual"></option><option value=".75">75%</option><option value="1.25">125%</option><option value="1.8" data-t="面部|Face"></option></select>
+        </div>
+      </div>
+      <div class="viewport" id="viewport">
+        <canvas id="preview" width="1080" height="944"></canvas>
+        <canvas id="second" width="1080" height="944" hidden></canvas>
+      </div>
+      <div class="between stagebar">
+        <span id="caption"></span>
+        <div class="bar" id="grounds">
+          <button class="paper" data-ground="paper" aria-label="Paper"></button>
+          <button class="dots" data-ground="dots" aria-label="Grid"></button>
+          <button class="night" data-ground="night" aria-label="Dark"></button>
+        </div>
+      </div>
+    </section>
+    <div class="panel">
+      <div class="bar" id="gaze" hidden>
+        <button data-x="-1" data-y="-1">↖</button><button data-x="1" data-y="-1">↗</button>
+        <button data-x="0" data-y="0">◎</button>
+        <button data-x="-1" data-y="1">↙</button><button data-x="1" data-y="1">↘</button>
+      </div>
+      <div class="bar">
+        <label for="motion" data-t="动作|Motion"></label>
+        <select id="motion">
+          <option value="still" data-t="静止|Still"></option>
+          <option value="idle" data-t="摇尾|Wag"></option>
+          <option value="type" data-t="敲键盘|Typing"></option>
+          <option value="hold" data-t="长按|Hold key"></option>
+          <option value="mouse" data-t="握鼠|Mouse"></option>
+          <option value="left" data-t="鼠标左键|Left click"></option>
+          <option value="right" data-t="鼠标右键|Right click"></option>
+          <option value="middle" data-t="鼠标中键|Middle click"></option>
+          <option value="drag" data-t="按住 ⇧ 拖动|Shift + drag"></option>
+          <option value="pet" data-t="摸头|Pet"></option>
+          <option value="gaze" data-t="追视|Follow cursor"></option>
+          <option value="look" data-t="环顾|Look around"></option>
+          <option value="pant" data-t="吐舌|Pant"></option>
+          <option value="smile" data-t="眯眼|Smile"></option>
+        </select>
+        <label class="check"><input id="phones" type="checkbox"><span data-t="会议耳机|Headphones"></span></label>
+      </div>
+      <div class="bar">
+        <label for="keyboard" data-t="键盘|Keys"></label>
+        <select id="keyboard"></select>
+        <button id="save-kb" class="subtle" data-t="导出键盘|Export keys"></button>
+      </div>
+      <p id="key-help" hidden data-t="桌面使用自定义犬键鼠。请导入 .potepup-kb 或选择预览主题。|Custom desktop keys. Import your .potepup-kb or choose a preview theme."></p>
+    </div>
+    <div class="bar desktop">
+      <button id="wear" class="primary" data-t="换上|Wear"></button>
+      <button id="desktop-pin" data-t="固定到桌宠|Pin to Cat"></button>
+      <p id="receive"></p>
+    </div>
+    <div class="bar" id="diagnostics">
+      <span id="draw-check" role="status"></span>
+      <button id="retry" class="subtle" data-t="重试试绘|Retry"></button>
+      <button id="selftest" class="subtle" data-t="模板自检|Test templates"></button>
+    </div>
+    <button id="retry-import" hidden data-t="重试导入失败的文件|Retry failed imports"></button>
+    <p id="feedback" role="alert" hidden></p>
+    <p class="guide" data-t="所有操作都在本机完成。将导出的 .potepup 或原稿拖到 Cat 桌宠上穿戴。|Works offline. Drop an exported .potepup or project onto Cat to wear it."></p>
+  </section>
+  <aside class="editor pane">
+    <nav class="seg" id="tabs">
+      <button data-tab="basic" data-t="基础|Details"></button>
+      <button data-tab="fur" data-t="毛色|Coat"></button>
+      <button data-tab="face" data-t="五官|Face"></button>
+      <button data-tab="parts" data-t="分件|Parts"></button>
+      <button data-tab="fit" data-t="校准|Anchors"></button>
+      <button data-tab="peek" data-t="趴姿|Edge"></button>
+    </nav>
+    <div id="inspector"></div>
+    <div class="between" id="restore">
+      <button id="wide" data-t="加宽|Widen"></button>
+      <button id="restart" class="subtle" data-t="恢复本次打开时|Revert session"></button>
+      <button id="reset" class="subtle" data-t="恢复初始版本|Reset to original"></button>
+    </div>
+  </aside>
+</main>
+<dialog id="manage-project">
+  <h2 data-t="编辑历史|Edit history"></h2>
+  <p id="counts"></p>
+  <button id="checkpoint" data-t="保留当前稿，另开编辑起点|Restart history here"></button>
+  <button id="restore-save" data-t="恢复已保存稿|Restore saved version"></button>
+  <button id="recover" data-t="打开可绘副本|Open last drawable copy"></button>
+  <button id="last-wear" data-t="编辑最近送出的犬|Edit last sent dog"></button>
+  <button id="retry-save" data-t="重试保存|Retry save"></button>
+  <form method="dialog"><button class="primary" data-t="返回|Back"></button></form>
+</dialog>
+<dialog id="ask">
+  <h2 id="question"></h2>
+  <p id="explain"></p>
+  <form method="dialog" class="bar">
+    <button value="cancel" data-t="取消|Cancel"></button>
+    <button value="ok" class="primary" data-t="确认|Confirm"></button>
+  </form>
+</dialog>
+</body>
+</html>

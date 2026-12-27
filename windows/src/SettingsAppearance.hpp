@@ -8,9 +8,14 @@
 namespace settings_appearance {
 
 constexpr int width = 580;
-constexpr int appearanceHeight = 458;
-constexpr int height = 846;          // Tab 1 (Interaction) height
-constexpr int systemHeight = 868;    // Tab 2 (System) height (includes Screenshot Protection + manual picker)
+constexpr int appearanceHeight = 522;
+constexpr int dogExtra = 56;
+constexpr int height = 960;
+constexpr int systemHeight = 976;
+// The dog has no multi-key, level keyboard or hunting rows.
+constexpr int compactDogRows(int y) {
+  return y >= 460 ? 126 : y >= 375 ? 84 : y >= 249 ? 42 : 0;
+}
 constexpr int margin = 20;
 constexpr int rowLeft = 36;
 constexpr int rowRight = width - rowLeft;   // 544
@@ -18,7 +23,7 @@ constexpr int fieldLeft = 208;              // 160 DIP label column + 12 DIP gut
 constexpr int fieldWidth = rowRight - fieldLeft; // 336 DIP control column
 constexpr int tabTop = 58;
 constexpr int tabHeight = 32;
-constexpr int petNameRowY = 549;
+constexpr int petNameRowY = 738;
 
 struct Colors {
   COLORREF canvas;
@@ -115,36 +120,37 @@ inline void separator(Gdiplus::Graphics& g, float scale, int y, COLORREF color) 
   g.DrawLine(&line, rowLeft * scale, top, rowRight * scale, top);
 }
 
-inline void drawPage(Gdiplus::Graphics& g, const Colors& theme, int page, float k) {
+inline void drawPage(Gdiplus::Graphics& g, const Colors& theme, int page, float k, bool dog=false) {
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 
   const auto card = [&](int top, int bottom) {
     rounded(g, margin * k + 0.5f, top * k + 0.5f, (width - 2 * margin) * k - 1.0f,
         (bottom - top) * k - 1.0f, 12 * k, theme.card, theme.border, 1.0f);
   };
+  const auto lines = [&](std::initializer_list<int> ys,int shift=0) {
+    for(int y:ys)separator(g,k,y-shift,theme.border);
+  };
   if (page == 1) {
-    card(104, 270);
-    card(280, 474);
-    card(484, 700);
-    card(710, 828);
-    for (int y : {148, 188, 230, 320, 360, 396, 436, 543, 600, 640, 765}) {
-      separator(g, k, y, theme.border);
-    }
+    card(104,190); lines({147});
+    const int d=dog?compactDogRows(460):0;
+    card(200,454-d);
+    if(dog)lines({243,285});
+    else lines({243,285,327,369,411});
+    card(464-d,624-d); lines({506,562},d);
+    card(634-d,940-d); lines({729,837,896},d);
   } else if (page == 2) {
-    card(104, 234);
-    card(246, 624);
-    card(634, 778);
-    card(788, 848);
-    for (int y : {148, 190, 290, 332, 374, 416, 458, 518, 577, 676}) {
-      separator(g, k, y, theme.border);
-    }
+    card(104,218); lines({147});
+    card(228,298);
+    card(308,642); lines({376,418,460,502,544,600});
+    card(652,724);
+    card(734,956); lines({776,818});
   } else {
-    card(104, 242);
-    card(254, 438);
-    for (int y : {150, 196, 300, 344, 390}) {
-      separator(g, k, y, theme.border);
-    }
+    card(104,150);
+    card(160,304); lines({208,256});
+    card(314,502); lines({356,398,440});
+    if(dog)card(512,558);
   }
+
 }
 
 // Page controls stay direct children so dialog navigation, accessibility and
@@ -154,6 +160,7 @@ inline void drawPage(Gdiplus::Graphics& g, const Colors& theme, int page, float 
 struct PageControl {
   HWND h;
   int x, y;
+  int designY=0;
   int width = 0, height = 0;
   int start = -1, end = -1;
   int nextStart = 0, nextEnd = 0;
@@ -177,6 +184,7 @@ struct PageControl {
     if (refresh || !height) {
       RECT box{};
       if (GetWindowRect(h, &box)) {
+        if(width!=box.right-box.left||height!=box.bottom-box.top)start=end=-1;
         width = box.right - box.left;
         height = box.bottom - box.top;
       }
@@ -194,7 +202,7 @@ struct PageControl {
   void finish() { clip(nextStart, nextEnd); }
 };
 
-enum class Control : UINT_PTR { Switch = 1, Combo, Edit, Trackbar, SliderValue, ValuePill, HoverOnly, ModPill };
+enum class Control : UINT_PTR { Switch = 1, Combo, Edit, Trackbar, SliderValue, HoverOnly, ModPill, Segments };
 
 inline bool isControlHovered(HWND hwnd) {
   return GetPropW(hwnd, L"CatCtrlHover") != nullptr;
@@ -287,14 +295,22 @@ inline void drawControl(HWND hwnd, HDC dc, const Colors& theme, float k, Control
   Gdiplus::Graphics g(dc);
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 
-  if (kind == Control::ValuePill) {
-    rounded(g, 0.75f, 0.75f, rc.right - 1.5f, rc.bottom - 1.5f, 8 * k,
-        theme.field, theme.border, 1.0f);
-    wchar_t caption[128]{};
-    GetWindowTextW(hwnd, caption, ARRAYSIZE(caption));
-    rc.left += padding;
-    rc.right -= padding;
-    drawText(dc, font, caption, rc, theme.text, DT_LEFT);
+  if (kind == Control::Segments) {
+    // The underlying list keeps its keyboard and accessibility behavior.
+    const int count=int(SendMessageW(hwnd,CB_GETCOUNT,0,0));
+    const int selected=int(SendMessageW(hwnd,CB_GETCURSEL,0,0));
+    rounded(g,.75f,.75f,rc.right-1.5f,rc.bottom-1.5f,8*k,theme.group,
+      focused?theme.accent:theme.border,focused?1.5f*k:1.f);
+    POINT mouse{};
+    const bool over=hovered&&GetCursorPos(&mouse)&&ScreenToClient(hwnd,&mouse);
+    for(int i=0;i<count;++i){
+      RECT part{rc.right*i/count,0,rc.right*(i+1)/count,rc.bottom};
+      const bool on=i==selected,hot=over&&PtInRect(&part,mouse);
+      if(on||hot)rounded(g,part.left+2*k,2*k,part.right-part.left-4*k,part.bottom-4*k,
+          6*k,on?theme.accent:theme.hover);
+      const auto value=comboCaption(hwnd,i);
+      drawText(dc,font,value.c_str(),part,on?theme.accentText:theme.text,DT_CENTER);
+    }
     return;
   }
 

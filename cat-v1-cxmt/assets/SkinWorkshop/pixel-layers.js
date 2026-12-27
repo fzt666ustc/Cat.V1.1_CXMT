@@ -2138,7 +2138,7 @@
 		};
 	}
 
-	async function restoreProject(proj) {
+	async function restoreProject(proj,images) {
 		if (!proj||typeof proj !== 'object'||!proj.parts) return false;
 		if (floatingTransform) floatingTransform=null;
 		undoStack.length=0;
@@ -2152,7 +2152,6 @@
 				pupilOpacity:typeof proj.options.pupilOpacity==='number'&&Number.isFinite(proj.options.pupilOpacity)?Math.max(0,Math.min(1,proj.options.pupilOpacity)):1
 			};
 		}
-		const loads=[];
 		for (let i=0;i<PART_KEYS.length;i++) {
 			const tk=PART_KEYS[i];
 			const sp=PART_SPECS[tk];
@@ -2174,17 +2173,7 @@
 					alphaLock:Boolean(sl.alphaLock),
 					canvas:c
 				};
-				if (sl.png) {
-					loads.push(new Promise((res)=>{
-						const img=new Image();
-						img.onload=()=>{
-							c.getContext('2d').drawImage(img,0,0,sp.width,sp.height);
-							res();
-						};
-						img.onerror=()=>res();
-						img.src=sl.png;
-					}));
-				}
+				if (sl.png)c.getContext('2d').drawImage(images.get(sl),0,0,sp.width,sp.height);
 				return layerObj;
 			});
 			if (restoredLayers[0]) restoredLayers[0].clipToBelow=false;
@@ -2193,12 +2182,11 @@
 				width:sp.width,
 				height:sp.height,
 				layers:restoredLayers,
-				activeLayerId:srcPart.activeLayerId||restoredLayers[restoredLayers.length-1].id,
+				activeLayerId:restoredLayers.find(l=>l.id===srcPart.activeLayerId)?.id||restoredLayers[restoredLayers.length-1].id,
 				compositeCanvas:comp,
 				rev:1
 			};
 		}
-		await Promise.all(loads);
 		recompositeAll();
 		emitChange('reset');
 		return true;
@@ -2226,40 +2214,97 @@
 		getRawSkinFn=fn;
 	}
 
+	let storageLocked=false,lastStorageWarning=0,draftStamp;
+	// Bind only after the full draft (including pixels) has loaded. Reads for
+	// inspection never authorize overwriting a revision this tab did not edit.
+	const stamp=doc=>doc?(doc.savedAt??0):null;
+	function beginDraft(doc) {draftStamp=stamp(doc);}
+	function staleDraft() {
+		window.KuroWorkshopAPI?.showToast(window.KuroI18n?.lang==='en'?'Another window changed the draft. Export your layers before reloading.':'其他窗口已更新草稿。请先导出分层原稿，再刷新。');
+		return false;
+	}
 	async function saveToIndexedDBNow() {
+		clearTimeout(saveTimer);saveTimer=null;
+		if(storageLocked||draftStamp===undefined)return false;
+		let db;
 		try {
-			const db=await openIDB();
+			db=await openIDB();
 			const raw=getRawSkinFn?getRawSkinFn():null;
 			const payload=serializeProject(raw);
-			await new Promise((resolve,reject)=>{
+			const saved=await new Promise((resolve,reject)=>{
 				const tx=db.transaction(DB_STORE,'readwrite');
-				tx.objectStore(DB_STORE).put(payload,DB_KEY);
-				tx.oncomplete=()=>resolve();
-				tx.onerror=()=>reject(tx.error);
+				const store=tx.objectStore(DB_STORE),req=store.get(DB_KEY);
+				let wrote=false;
+				req.onsuccess=()=>{
+					if(stamp(req.result)!==draftStamp)return;
+					payload.savedAt=Math.max(payload.savedAt,Number(draftStamp)+1);
+					store.put(payload,DB_KEY);
+					wrote=true;
+				};
+				tx.oncomplete=()=>{
+					if(wrote)draftStamp=payload.savedAt;
+					resolve(wrote);
+				};
+				tx.onabort=tx.onerror=()=>reject(tx.error);
 			});
-			db.close();
+			return saved||staleDraft();
 		} catch (_) {
-			// Ignore storage quota or private-mode IDB restriction
-		}
+			if(Date.now()-lastStorageWarning>12000) {
+				lastStorageWarning=Date.now();
+				window.KuroWorkshopAPI?.showToast(window.KuroI18n?.lang==='en'?'Local save failed. Export a layered project.':'本地保存失败，请导出分层原稿备份。');
+			}
+			return false;
+		} finally {db?.close();}
 	}
 
-	async function loadFromIndexedDB() {
+	async function loadFromIndexedDB(strict=false) {
 		try {
-			const db=await openIDB();
-			const payload=await new Promise((resolve,reject)=>{
-				const tx=db.transaction(DB_STORE,'readonly');
-				const req=tx.objectStore(DB_STORE).get(DB_KEY);
-				req.onsuccess=()=>resolve(req.result||null);
-				req.onerror=()=>reject(req.error);
-			});
-			db.close();
-			return payload;
-		} catch (_) {
+			return (await copyTransaction('readonly',s=>s.get(DB_KEY)))??null;
+		} catch (e) {
+			if(strict)throw e;
 			return null;
 		}
 	}
 
+	// Named snapshots use their own keys. The existing "current" autosave
+	// key and pre-upgrade files remain readable without a database migration.
+	async function copyTransaction(mode,action) {
+		const db=await openIDB();
+		try {
+			return await new Promise((resolve,reject)=>{
+				const tx=db.transaction(DB_STORE,mode);
+				tx.onabort=tx.onerror=()=>reject(tx.error||new Error('Storage unavailable'));
+				const request=action(tx.objectStore(DB_STORE));
+				tx.oncomplete=()=>resolve(request?.result);
+			});
+		} finally {db.close();}
+	}
+	function copyKey(key) {
+		if(typeof key!=='string'||!/^studio-[a-z0-9-]+$/.test(key))throw new Error('Invalid copy key');
+		return key;
+	}
+	const projectCopies={
+		async save(project,preview,source='work') {
+			const key='studio-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+			const entry={key,source,preview,name:project.skin.name,author:project.skin.author,time:project.savedAt};
+			await copyTransaction('readwrite',store=>{
+				store.add(project,key);
+				store.add(entry,'card-'+key);
+			});
+			return entry;
+		},
+		async list() {
+			const rows=await copyTransaction('readonly',s=>s.getAll(IDBKeyRange.bound('card-studio-','card-studio-~')));
+			return rows.sort((a,b)=>b.time-a.time);
+		},
+		read:key=>copyTransaction('readonly',store=>store.get(copyKey(key))),
+		remove:key=>copyTransaction('readwrite',store=>{
+			store.delete(copyKey(key));store.delete('card-'+key);
+		})
+	};
+
 	function scheduleSave() {
+		if(storageLocked||draftStamp===undefined)return;
 		clearTimeout(saveTimer);
 		saveTimer=setTimeout(()=>{saveToIndexedDBNow();},650);
 	}
@@ -2337,10 +2382,13 @@
 		setOption,
 		getOptions,
 		refreshDefaultIrisColor,
+		projectCopies,
 		serializeProject,
 		restoreProject,
 		setRawSkinGetter,
-		saveToIndexedDBNow,
+		beginDraft,saveToIndexedDBNow,
+		suspendDraftWrites(){storageLocked=true;clearTimeout(saveTimer);saveTimer=null;},
+		flushScheduled(){if(saveTimer)return saveToIndexedDBNow();},
 		loadFromIndexedDB,
 		scheduleSave,
 		onChange,

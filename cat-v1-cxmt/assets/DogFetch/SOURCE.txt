@@ -1,0 +1,8 @@
+PotePup 0.2.0 (build 2) / com.chanke.potepup 
+Copyright (c) 2026 chanke17 and PotePup Contributors. MIT, see LICENSE.
+Original project https://github.com/chanke17/PotePup/tree/v0.2.0
+The five original action sets from renderer/js/frisbee_assets.js contain
+30 poses and 20 upper-snout masks. For offline use in Windows GDI+ and the
+workshop, poses.js wraps their metadata with PNGs transcoded from WebP.
+The shepherd tint, anatomical offsets and gesture model are adapted from
+renderer/js/frisbee.js and KuroCat's native fetch implementation.

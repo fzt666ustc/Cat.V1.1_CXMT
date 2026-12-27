@@ -164,12 +164,13 @@ struct SpeechBubble {
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         Font font(paper::speechFace(),18,FontStyleBold,UnitPixel);
         StringFormat format;center(format);
-        // Retain the greeting width and padding. Long notes can exceed the
-        // old three-line height; measure all their rows before sizing the pill.
+        // Measure all rows after substituting a name. A wide name or a
+        // second occasion can push a greeting beyond the old three lines.
+        // Private reminders have a separate surface outside the pet canvas.
         measured={};
-        g.MeasureString(label.c_str(),-1,&font,RectF(0,0,textLimit-iconSpace,fullText?512.f:70.f),&format,&measured);
+        g.MeasureString(label.c_str(),-1,&font,RectF(0,0,textLimit-iconSpace,fullText?512.f:278.f),&format,&measured);
         width=std::clamp(measured.Width+iconSpace+40.f,95.f,340.f);
-        height=std::clamp(measured.Height+26.f,32.f,fullText?538.f:96.f);
+        height=std::clamp(measured.Height+26.f,32.f,fullText?538.f:304.f);
     }
     float left(float headX,float canvasWidth) const {
         return std::clamp(headX-width/2,10.f,canvasWidth-width-10.f);
