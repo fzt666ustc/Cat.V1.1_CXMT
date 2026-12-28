@@ -2,6 +2,13 @@
 #include "DogArtRig.hpp"
 #include "CjkFace.hpp"
 
+// Preserve normal per-pixel inlining in size-optimized Clang builds.
+#if defined(__clang__) && defined(CAT_COMPACT_BUILD)
+#define DOG_FRAME_INLINE [[clang::always_inline]]
+#else
+#define DOG_FRAME_INLINE
+#endif
+
 namespace dogart {
 inline void fill(Graphics& g,Path& p,Color c){Gdiplus::SolidBrush brush(c);g.FillPath(&brush,&p);}
 inline void line(Graphics& g,Path& p,Color c,float width){
@@ -44,7 +51,7 @@ struct HitMap {
     void bands(std::vector<Rect>& result)const{
         result.clear();
         // Preserve empty columns between the dog and a detached mouse.
-        for(int y=0;y<h;y+=8){
+        DOG_FRAME_INLINE for(int y=0;y<h;y+=8){
             int end=std::min(y+8,h),first=-1;
             for(int x=0;x<=w;++x){
                 bool used=false;
@@ -82,7 +89,7 @@ struct Frame {
         if(outline){
             int r=k*2;
             std::vector<BYTE> alpha(w*h,0);
-            for(int y=0;y<h;++y){
+            DOG_FRAME_INLINE for(int y=0;y<h;++y){
                 int start=-1;
                 for(int x=0;x<=w;++x){
                     bool on=x<w && pixels[y*w+x]>=0x60000000u;
@@ -94,7 +101,7 @@ struct Frame {
                     }
                 }
             }
-            for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            DOG_FRAME_INLINE for(int y=0;y<h;++y)for(int x=0;x<w;++x){
                 auto& v=pixels[y*w+x];
                 unsigned add=255-(v>>24);
                 if(!add)continue;
@@ -102,7 +109,7 @@ struct Frame {
                     v+=add*0x01010101u;
             }
         }
-        for(int y=0;y<h;++y)for(int x=0;x<w;++x)if(pixels[y*w+x]>0x12000000u){
+        DOG_FRAME_INLINE for(int y=0;y<h;++y)for(int x=0;x<w;++x)if(pixels[y*w+x]>0x12000000u){
             BYTE& z=hits.mask[(y/k)*hits.w+x/k];
             z=std::max(z,kind);
         }
@@ -115,7 +122,7 @@ struct Frame {
             // GDI+ may collapse a small rotated keyboard to a point sample.
             // Resolve all four premultiplied samples before scaling to 1x.
             std::vector<Pixel> half(hits.w*hits.h);
-            for(int y=0;y<hits.h;++y)for(int x=0;x<hits.w;++x){
+            DOG_FRAME_INLINE for(int y=0;y<hits.h;++y)for(int x=0;x<hits.w;++x){
                 auto* q=pixels.data()+2*(y*w+x);
                 constexpr unsigned mask=0x00ff00ff;
                 auto avg=[&](int shift){
@@ -141,13 +148,13 @@ struct Frame {
         int r=std::min(w,int(std::ceil(std::max({a.x,b.x,c.x,d.x}))));
         int t=std::max(0,int(std::floor(std::min({a.y,b.y,c.y,d.y}))));
         int bot=std::min(h,int(std::ceil(std::max({a.y,b.y,c.y,d.y}))));
-        for(int y=t;y<bot;++y)for(int x=l;x<r;++x){
+        DOG_FRAME_INLINE for(int y=t;y<bot;++y)for(int x=l;x<r;++x){
             Pt q=inv({x+.5f,y+.5f});
             if(q.x<0||q.x>1||q.y<0||q.y>1)continue;
             paint(x,y,tex.sample(q.x*tex.w-.5f,q.y*tex.h-.5f),head,tail);
         }
     }
-    void paint(int x,int y,Pixel src,bool head,bool tail=false){
+    DOG_FRAME_INLINE void paint(int x,int y,Pixel src,bool head,bool tail=false){
         unsigned a=(src>>24);
         if(!a)return;
         auto& dst=pixels[y*w+x];
@@ -168,7 +175,7 @@ struct Frame {
         int r=std::min(w,int(std::ceil(std::max({a.p.x,b.p.x,c.p.x}))));
         int t=std::max(0,int(std::floor(std::min({a.p.y,b.p.y,c.p.y}))));
         int d=std::min(h,int(std::ceil(std::max({a.p.y,b.p.y,c.p.y}))));
-        for(int y=t;y<d;++y)for(int x=l;x<r;++x){
+        DOG_FRAME_INLINE for(int y=t;y<d;++y)for(int x=l;x<r;++x){
             Pt q=inv({x+.5f,y+.5f});
             if(q.x<-.0001f||q.y<-.0001f||q.x+q.y>1.0001f)continue;
             float u=a.u+(b.u-a.u)*q.x+(c.u-a.u)*q.y;
@@ -200,3 +207,4 @@ struct Frame {
     }
 };
 } // namespace dogart
+#undef DOG_FRAME_INLINE

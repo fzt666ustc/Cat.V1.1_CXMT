@@ -75,7 +75,7 @@ class Renderer {
         if(floppy==back)frame.piece(dog->earR,head*pivot(pt(dog->anc,"rightEarPivot"),m.earR)*dog->placement("earRight"),true);
         if(!back)frame.piece(dog->earL,head*pivot(pt(dog->anc,"leftEarPivot"),m.earL)*dog->placement("earLeft"),true);
     }
-    Pt seat(Frame& frame,const CatPhysics& p,const CatSettings& s,Mat stage,const Hands& hands,const Motion& m,bool track=false){
+    Mat seat(Frame& frame,const CatPhysics& p,const CatSettings& s,Mat stage,const Hands& hands,const Motion& m,bool track=false){
         auto& d=*dog;
         float drag=clamp(p.scruffDrag.value);
         Mat mount=stage*d.shape*tr(-p.scruffSwing.value*9,-16*drag)*pivot(d.neck,p.scruffSwing.value*.14f);
@@ -110,7 +110,7 @@ class Renderer {
         ears(frame,head,m,false);
         face(frame.g,d,p,m,head,false);
         headset(frame.g,d,p,head,false);
-        return head(d.eyes);
+        return head;
     }
     void bubbles(Graphics& g,const CatPhysics& p,const CatSettings& s,Mat stage,bool vacant)const{
         if(!vacant){
@@ -200,8 +200,10 @@ public:
                 desk->draw(g,true,true);
                 desk->watering(g,left,{wrist.x,wrist.y},false);
             }
-            focus=seat(f,p,s,stage,controls,motion,true);
+            Mat head=seat(f,p,s,stage,controls,motion,true);
+            focus=head(dog->eyes);
             f.present(g,s.whiteOutline,HitMap::Body);
+            soundWaves(g,*dog,p,head);
             if(care){
                 desk->watering(g,left,{wrist.x,wrist.y},true);
                 desk->foreground(g,{focus.x,focus.y});
@@ -219,8 +221,8 @@ public:
         auto stage=fit(s,p.musicIntensity>.03f);
         Motion pose=motion;DeckState controls;
         pose.advance(p,*dog,0,0,false);
-        seat(f,p,s,stage,controls.controls(*dog,p,s,stage,0),pose);
-        f.present(g,s.whiteOutline,HitMap::Body);g.Restore(save);
+        Mat head=seat(f,p,s,stage,controls.controls(*dog,p,s,stage,0),pose);
+        f.present(g,s.whiteOutline,HitMap::Body);soundWaves(g,*dog,p,head);g.Restore(save);
     }
     void drawPeek(Graphics& g,const CatPhysics& p,const CatSettings& s,bool left=false){
         if(!dog)return;
@@ -254,6 +256,7 @@ public:
         f.piece(d.core,head*scale(416,416),true);
         ears(f,head,m,false);face(f.g,d,p,m,head,true);headset(f.g,d,p,head,false);
         f.present(g,s.whiteOutline,HitMap::Head,true);
+        soundWaves(g,d,p,head,true);
         auto saved=f.g.Save();side.apply(f.g);
         for(bool nearP:{true,false}){
             float y=(nearP?115.f:29.f)+num(cfg,nearP?"nearY":"farY")+m.breath*1.5f;

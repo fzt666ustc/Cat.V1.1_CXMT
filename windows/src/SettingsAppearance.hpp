@@ -67,6 +67,34 @@ inline Colors colors(bool dark) {
         RGB(23, 72, 158), RGB(255, 255, 255), RGB(214, 210, 202), RGB(190, 48, 52), RGB(252, 236, 236)};
 }
 
+inline bool darkTheme() {
+	HKEY hKey = nullptr;
+	if (RegOpenKeyExW(HKEY_CURRENT_USER,
+					 L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+					 0, KEY_READ, &hKey) != ERROR_SUCCESS) return false;
+	DWORD val = 1, sz = sizeof(val);
+	bool dark = (RegQueryValueExW(hKey, L"AppsUseLightTheme", nullptr, nullptr, (LPBYTE)&val, &sz) == ERROR_SUCCESS && val == 0);
+	RegCloseKey(hKey);
+	return dark;
+}
+
+inline void titleBar(HWND hwnd, bool dark) {
+	HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+	if (!dwm) return;
+	using Fn = HRESULT (WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+	auto fn = (Fn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+	if (fn) {
+		BOOL v = dark ? TRUE : FALSE;
+		if (FAILED(fn(hwnd, 20, &v, sizeof(v)))) fn(hwnd, 19, &v, sizeof(v));
+		const DWORD round = 2;
+		const auto theme = settings_appearance::colors(dark);
+		fn(hwnd, 33, &round, sizeof(round)); // Rounded caption on Windows 11
+		fn(hwnd, 35, &theme.canvas, sizeof(theme.canvas));
+		fn(hwnd, 36, &theme.text, sizeof(theme.text));
+	}
+	FreeLibrary(dwm);
+}
+
 inline Gdiplus::Color gdip(COLORREF value, BYTE alpha = 255) {
   return Gdiplus::Color(alpha, GetRValue(value), GetGValue(value), GetBValue(value));
 }
@@ -77,7 +105,7 @@ inline void fill(HDC dc, const RECT& rect, COLORREF color) {
 }
 
 inline void rounded(Gdiplus::Graphics& g, float x, float y, float w, float h, float radius,
-          COLORREF fillColor, COLORREF outline = CLR_INVALID, float outlineWidth = 1.0f) {
+          COLORREF fillColor, COLORREF outline = CLR_INVALID, float outlineWidth = 1.0f, bool paintBody = true) {
   if (w <= 0 || h <= 0) return;
   const float d = std::min(radius * 2.0f, std::min(w, h));
   Gdiplus::GraphicsPath path;
@@ -87,7 +115,7 @@ inline void rounded(Gdiplus::Graphics& g, float x, float y, float w, float h, fl
   path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
   path.CloseFigure();
   Gdiplus::SolidBrush body(gdip(fillColor));
-  g.FillPath(&body, &path);
+  if (paintBody) g.FillPath(&body, &path);
   if (outline != CLR_INVALID) {
     Gdiplus::Pen stroke(gdip(outline), outlineWidth);
     g.DrawPath(&stroke, &path);
@@ -332,7 +360,7 @@ inline void drawControl(HWND hwnd, HDC dc, const Colors& theme, float k, Control
   if (kind == Control::Switch) {
     const bool on = SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
     const float trackW = 38 * k, trackH = 22 * k;
-    const float x = rc.right - trackW - 2 * k;
+    const float x = rc.right - trackW - 4 * k;
     const float y = (rc.bottom - trackH) / 2.0f;
     if (focused) {
       rounded(g, x - 3 * k, y - 3 * k, trackW + 6 * k, trackH + 6 * k, 13 * k,
@@ -352,7 +380,7 @@ inline void drawControl(HWND hwnd, HDC dc, const Colors& theme, float k, Control
     wchar_t caption[160]{};
     GetWindowTextW(hwnd, caption, ARRAYSIZE(caption));
     rc.right = std::lround(x) - padding;
-    drawText(dc, font, caption, rc, enabled ? theme.text : theme.muted, DT_LEFT);
+    if (rc.right>padding) drawText(dc, font, caption, rc, enabled ? theme.text : theme.muted, DT_LEFT);
     return;
   }
 

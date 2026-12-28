@@ -6,11 +6,11 @@ metadata:
   display-name: "Cat-CXMT"
 ---
 
-# Cat-CXMT V1.17
+# Cat-CXMT V1.17.1
 
 请完整保留 assets 下的 Cat.exe、Interaction.tsv、SkinWorkshop、DogArt 和 DogFetch。形态由用户在桌面应用内切换，猫犬共用同一唤醒口令。
 
-Windows x64 构建 11704，配套离线工坊 20261227f。请保持技能目录名 `cat-v1-cxmt` 和相对路径不变。
+Windows x64 构建 11705，配套猫工坊 20261227f、犬工坊 20261228a。请保持技能目录名 `cat-v1-cxmt` 和相对路径不变。
 
 本技能接受单独发送的「二狗」和在「Cat 设置 → 互动 → 桌宠名字」保存的当前名字。首尾空白不影响匹配，普通讨论中提到桌宠时保持正常对话。
 

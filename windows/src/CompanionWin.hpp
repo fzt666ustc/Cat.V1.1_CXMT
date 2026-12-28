@@ -6,8 +6,8 @@ void openOfflineSkinWorkshop(AppState&, bool dog = false, bool savedCopy = false
 void syncNoteQuiet(AppState&,bool);
 namespace companion {
 enum : UINT {
-	Cat = 8000, Dog, Workshop, Import, Fetch, AutoThrow, ManualThrow, Temporary, Cancel, Audio, Wheel,
-	ShortSleep, NormalSleep, LongSleep, AllBadges, FewBadges, NoBadges, Facing, Boards, SleepLabel, SleepOptions, BadgeLabel, BadgeOptions, KeepClickable, RestorePass, EditCurrentDog, UseBundledDog, RetryCat, KeepFallback, ReloadWorkspace, RestoreWorkspace, OpenWorkspace, RetryMask, QuietHere, ResumeHere, ResumeSaved,
+	Cat = 8000, Dog, Workshop, Import, Fetch, AutoThrow, ManualThrow, Temporary, Cancel, Audio,
+	ShortSleep = 8011, NormalSleep, LongSleep, AllBadges, FewBadges, NoBadges, Facing, Boards, SleepLabel, SleepOptions, BadgeLabel, BadgeOptions, KeepClickable, RestorePass, EditCurrentDog, UseBundledDog, RetryCat, KeepFallback, ReloadWorkspace, RestoreWorkspace, OpenWorkspace, RetryMask, QuietHere, ResumeHere, ResumeSaved,
 	Breed = 8100, Keyboard = 8150, Wear = 9000, Remove = 10000, TogglePin = 11000, End = 11900
 };
 constexpr const wchar_t* breedId[] = {
@@ -558,7 +558,6 @@ HMENU append(AppState& a,HMENU menu) {
 			add(form,CMD_SKIN_SELECT_BASE+UINT(i),title.c_str(),title.c_str(),s.customSkin==skin.id);
 		}
 		line(form);
-		add(prefs,Wheel,L"猫咪滚轮缩放",L"Zoom cat with wheel",s.wheelZoom);
 	}
 	const auto* worn=a.dogs.find(s.dogSkinId);
 	add(form,s.dog?UINT(Workshop):UINT(CMD_OPEN_WORKSHOP),L"皮肤离线工厂",L"Offline Skin Workshop",
@@ -802,7 +801,6 @@ bool command(AppState& a,UINT cmd) {
 	}
 	case RetryMask:if(s.audioTitlesSaveFailed)setAudioTitles(a,false);return true;
 	case Audio:setAudioTitles(a,!s.audioTitles);return true;
-	case Wheel:s.wheelZoom=!s.wheelZoom;break;
 	case ShortSleep:case NormalSleep:case LongSleep:(s.dog?s.dogSleepDelay:s.sleepDelay)=cmd==ShortSleep?30:cmd==LongSleep?120:45;break;
 	case AllBadges:case FewBadges:case NoBadges:
 		(s.dog?s.dogBadges:s.catBadges)=int(cmd-AllBadges);

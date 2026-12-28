@@ -25,7 +25,7 @@ inline void begin() {
         if (path[i] == L'\\' && (GetFileAttributesW(path.substr(0,i).c_str()) &
             (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE))) return;
     }
-    path += L"CatBoot-11704-" + std::wstring(token) + L".log";
+    path += L"CatBoot-11705-" + std::wstring(token) + L".log";
     logFile = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
                           CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 }

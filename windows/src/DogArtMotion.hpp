@@ -186,13 +186,51 @@ inline void leg(Graphics& g,const Rig& dog,Mat root,Pt shoulder,Pt target,bool f
     }
     line(g,toes,dog.ink,3.1f*stroke);g.Restore(saved);
 }
+inline Mat earMount(const Rig& dog,const CatPhysics& p,Mat head){
+    auto& spec=at(dog.skin,"headphoneSpec");
+    Pt left=pt(dog.anc,"leftEye"),right=pt(dog.anc,"rightEye");
+    return head*tr(dog.eyes.x,dog.eyes.y)*rot(std::atan2(right.y-left.y,right.x-left.x))*
+           tr(num(spec,"uCenter"),num(spec,"vCup",-14)-24*(1-p.musicIntensity));
+}
+// Paint the two moving arcs after the solid pet layer. They must not
+// enlarge its drag target, sticker outline or note avoidance footprint.
+inline void soundWaves(Graphics& g,const Rig& dog,const CatPhysics& p,Mat head,bool edge=false){
+    if(p.musicIntensity<.03f)return;
+    const auto saved=g.Save();
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    auto mount=earMount(dog,p,head);
+    mount.apply(g);
+    const float span=num(at(dog.skin,"headphoneSpec"),"halfSpan",68);
+    for(float side:{-1.f,1.f})for(int i=0;i<2;++i){
+        const float phase=p.musicPhase/(360*rad)+i*.5f+(side>0?.22f:0.f);
+        const float t=phase-std::floor(phase);
+        const float alpha=std::sin(t*180*rad)*smooth(p.musicIntensity);
+        if(alpha<.03f)continue;
+        float x=side*(span+19+t*(edge?16:24)),y=-2-t*9,h=7+t*12;
+        Pt a{x,y-h},b{x+side*h*.82f,y},c{x,y+h};
+        if(edge){
+            // The lower cup sits close to the short edge of the 130x139
+            // peek surface. Fan the arcs towards the band, clear of the paw.
+            a=offset(a,-side*7,-14);b=offset(b,-side*7,-14);c=offset(c,-side*7,-14);
+            Pt pa=mount(a),pb=mount(b),pc=mount(c);
+            float top=std::min({pa.y,pb.y,pc.y}),bottom=std::max({pa.y,pb.y,pc.y});
+            float dy=std::max(0.f,5-top)-std::max(0.f,bottom-130);
+            if(dy){
+                auto inv=mount.inv();
+                a=inv(offset(pa,0,dy));b=inv(offset(pb,0,dy));c=inv(offset(pc,0,dy));
+            }
+        }
+        Path wave;quad(wave,a,b,c);
+        line(g,wave,opacity(Color(0xff251c31u),.86f*alpha),6.f);
+        line(g,wave,opacity(Color(0xffffcb70u),alpha),3.4f);
+    }
+    g.Restore(saved);
+}
 inline void headset(Graphics& g,const Rig& dog,const CatPhysics& p,Mat head,bool back){
     if(p.musicIntensity<.03f)return;
     auto saved=g.Save();auto& spec=at(dog.skin,"headphoneSpec");
-    Pt left=pt(dog.anc,"leftEye"),right=pt(dog.anc,"rightEye");
     float span=num(spec,"halfSpan",68),height=num(spec,"archV",50);
-    (head*tr(dog.eyes.x,dog.eyes.y)*rot(std::atan2(right.y-left.y,right.x-left.x))*
-        tr(num(spec,"uCenter"),num(spec,"vCup",-14)-24*(1-p.musicIntensity))).apply(g);
+    earMount(dog,p,head).apply(g);
     auto tint=[&](Pixel v){return opacity(Color(v),p.musicIntensity);};
     if(back){
         Path arc;curve(arc,{-span,8},{-span,-height*1.36f},{span,-height*1.36f},{span,8});
@@ -200,7 +238,8 @@ inline void headset(Graphics& g,const Rig& dog,const CatPhysics& p,Mat head,bool
     }else for(float sign:{-1.f,1.f}){
         auto old=g.Save();g.TranslateTransform(sign*span,4.f);g.RotateTransform(-9*sign);
         oval(g,{0,0},14,24,tint(0x241d2a));oval(g,{sign*2,0},10,20,tint(0x5a546e));
-        oval(g,{sign*4,0},6,13,tint(0x211b2a));oval(g,{sign*4,0},4,9,tint(0xffbd64));
+        oval(g,{sign*4,0},6,13,tint(0x211b2a));float pulse=std::fabs(std::sin(p.musicPhase));
+        oval(g,{sign*4,0},4,8+2*pulse,opacity(Color(0xffffbd64u),(.72f+.28f*pulse)*p.musicIntensity));
         g.Restore(old);
     }
     g.Restore(saved);

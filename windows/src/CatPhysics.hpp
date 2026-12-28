@@ -52,7 +52,7 @@ struct CatSettings {
 	bool dogAutoDirection = true;
 	// If startup cannot read the outfit, show a cat for this session only.
 	bool retryDogOnStartup = false;
-	bool dog = false, audioTitles = false, wheelZoom = true;
+	bool dog = false, audioTitles = false;
 	bool audioTitlesSaveFailed = false;
 	mutable bool persistedAudioTitles = false;
 	int breed = 0, dogKeyboard = 0, dogBadges = 0, catBadges = 0;
@@ -370,7 +370,6 @@ struct CatSettings {
 		audioTitles=RegQueryValueExW(hKey,L"AudioNoteTitles",nullptr,&titlesType,(LPBYTE)&titles,&titlesSize)==ERROR_SUCCESS&&
 			titlesType==REG_DWORD&&titlesSize==sizeof(titles)&&titles==1;
 		persistedAudioTitles=audioTitles;
-		wheelZoom = flag(L"CatWheelZoom", true);
 		sleepDelay = int(readDword(L"SleepDelay", 45));
 		if (sleepDelay != 30 && sleepDelay != 120) sleepDelay = 45;
 		// An incomplete roaming profile is not an explicit choice of direction or size.
@@ -523,7 +522,6 @@ struct CatSettings {
 		writeDword(L"DogAngle", DWORD(int(std::lround(pup.angle * 10.f))));
 		if(!audioTitlesSaveFailed && persistedAudioTitles!=audioTitles && !saveAudioTitles(audioTitles))ok=false;
 		writeDword(L"SleepDelay", sleepDelay);
-		writeDword(L"CatWheelZoom", wheelZoom);
 		auto writeText=[&](const wchar_t* name,const std::string& value,std::string& saved){
 			if(value==saved)return;
 			const int len=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,value.c_str(),-1,nullptr,0);

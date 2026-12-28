@@ -1,6 +1,7 @@
 #pragma once
 #include "CatRenderer.hpp"
 #include "DeskRuntime.hpp"
+#include "SettingsAppearance.hpp"
 #include <functional>
 #include <map>
 #include <set>
@@ -552,7 +553,7 @@ namespace catdesk {
 // The editor works on a copy. Both the imported skin and a user's existing
 // boards survive Cancel, a rejected replacement and a failed file commit.
 struct UserCountdown::Editor {
-    enum Id { Menu=101,Desk=111,Clocks=121,Clock,Sync,Adopt,Pet,Board,X,Y,Size,Angle,Auto,Fold,Cat,Dog,Status,Follow,Policy,Face=140,Rule=144 };
+    enum Id { Menu=101,Desk=111,Clocks=121,Clock,Sync,Adopt,Pet,Board,X,Y,Size,Angle,Auto,Fold,Cat,Dog,Status,Follow,Policy,Face=140,Rule=144,Foot=148 };
     UserCountdown& target;
     const CatSettings& settings;
     const SkinSpec& source;
@@ -579,7 +580,7 @@ struct UserCountdown::Editor {
     int px(int n)const{return MulDiv(n,dpi,96);}
     HWND get(int id)const{return GetDlgItem(dlg,id);}
     HWND add(const wchar_t* cls,int id,const wchar_t* caption,int x,int y,int w,int h,DWORD style=0){
-        HWND child=CreateWindowExW(0,cls,caption,WS_CHILD|WS_VISIBLE|style,px(x),px(y),px(w),px(h),
+        HWND child=CreateWindowExW(0,cls,caption,WS_CHILD|WS_VISIBLE|style,px(x),px(y),px(x+w)-px(x),px(y+h)-px(y),
                                   dlg,HMENU(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);
         SendMessageW(child,WM_SETFONT,WPARAM(font),TRUE);return child;
     }
@@ -634,7 +635,9 @@ struct UserCountdown::Editor {
             !active?tr(L"请先勾选要编辑的桌面摆牌。",L"Select a board to show on the desk."):
             fitted?tr(L"桌牌已移回可见范围，保留原大小设置。橙框提示重叠。",L"Board fitted to view. Size kept. Orange marks overlap."):
             !pets.empty()?pets+tr(L" · 橙色虚线表示重叠，可移动或恢复自动。",L" · Orange shows overlap. Move or reset."):
-            tr(L"实线为所选桌牌，保存后可在桌面拖动。",L"Solid outline marks the selected board."));
+            tr(L"蓝色实线标出当前选中的桌牌。",L"Solid outline marks the selected board."));
+        RECT boardFields{px(430),px(326),px(815),px(415)};
+        InvalidateRect(dlg,&boardFields,TRUE);
         busy=false;
     }
     void refresh(){
@@ -731,73 +734,197 @@ struct UserCountdown::Editor {
         draft.edits[views[form].id][item]=p;
         changed=true;update(false);return true;
     }
+    using Theme=settings_appearance::Colors;
+    using Control=settings_appearance::Control;
+    Theme theme{};
+    HFONT heading=nullptr,hint=nullptr;
+
+    ~Editor(){if(heading)DeleteObject(heading);if(hint)DeleteObject(hint);}
+    void colors(){
+        bool dark=settings_appearance::darkTheme();
+        theme=settings_appearance::colors(dark);
+        settings_appearance::titleBar(dlg,dark);
+    }
+    float scale()const{return dpi/96.f;}
+    static bool editField(int id){return id==Clock||(id>=X&&id<=Angle);}
+    static bool toggle(int id){return id==Sync||(id>=Menu&&id<Menu+4)||(id>=Desk&&id<Desk+4);}
+    // Keep the actual Win32 controls for keyboard navigation, checked
+    // state, selection, screen readers and text input. Only paint the skin.
+    static LRESULT CALLBACK control(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR key,DWORD_PTR ref){
+        auto& e=*reinterpret_cast<Editor*>(ref);
+        int id=GetDlgCtrlID(h);
+        if(m==WM_NCDESTROY){
+            RemovePropW(h,L"CatCtrlHover");RemoveWindowSubclass(h,control,key);
+            return DefSubclassProc(h,m,w,l);
+        }
+        if(m==WM_MOUSEMOVE&&!GetPropW(h,L"CatCtrlHover")){
+            TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,h,0};
+            if(TrackMouseEvent(&track))SetPropW(h,L"CatCtrlHover",HANDLE(1));
+            InvalidateRect(h,nullptr,FALSE);
+        }else if(m==WM_MOUSELEAVE){RemovePropW(h,L"CatCtrlHover");InvalidateRect(h,nullptr,FALSE);}
+        if(!editField(id)){
+            if(m==WM_ERASEBKGND)return TRUE;
+            if(m==WM_PAINT||m==WM_PRINTCLIENT){
+                PAINTSTRUCT paint{};
+                auto dc=m==WM_PAINT?BeginPaint(h,&paint):reinterpret_cast<HDC>(w);
+                if(dc)e.paintControl(h,dc,id);
+                if(m==WM_PAINT)EndPaint(h,&paint);
+                return 0;
+            }
+        }
+        auto r=DefSubclassProc(h,m,w,l);
+        if(!IsWindow(h))return r;
+        switch(m){
+        case WM_KILLFOCUS:case WM_SETFOCUS:case WM_ENABLE:
+        case WM_KEYUP:case WM_KEYDOWN:case WM_CAPTURECHANGED:
+        case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_SETTEXT:
+            InvalidateRect(h,nullptr,FALSE);
+            if(editField(id)){
+                RECT box{};GetWindowRect(h,&box);MapWindowPoints(nullptr,e.dlg,(POINT*)&box,2);
+                InflateRect(&box,e.px(8),e.px(7));InvalidateRect(e.dlg,&box,TRUE);
+            }break;
+        case BM_SETCHECK:case BM_SETSTATE:case CB_SETCURSEL:case CB_SHOWDROPDOWN:
+            InvalidateRect(h,nullptr,FALSE);break;
+        }
+        return r;
+    }
+    void paintControl(HWND h,HDC dc,int id){
+        using namespace settings_appearance;
+        if(toggle(id)||id==Clocks||id==Pet||id==Board){
+            drawControl(h,dc,theme,scale(),toggle(id)?Control::Switch:Control::Combo);
+            return;
+        }
+        RECT r{};GetClientRect(h,&r);
+        const bool primary=id==IDOK,enabled=IsWindowEnabled(h),focus=GetFocus()==h;
+        const bool hover=enabled&&isControlHovered(h);
+        const bool down=(SendMessageW(h,BM_GETSTATE,0,0)&BST_PUSHED)!=0;
+        fill(dc,r,(primary||id==IDCANCEL)?theme.canvas:theme.card);
+        auto bg=primary?(down||hover?theme.accentHover:theme.accent):
+            !enabled?theme.card:down?theme.pressed:hover?theme.hover:theme.field;
+        {
+            Gdiplus::Graphics g(dc);g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            rounded(g,1,1,r.right-2.f,r.bottom-2.f,8*scale(),bg,
+                    focus||hover||primary?theme.accent:theme.border,focus?2.f:1.f);
+            if(primary&&focus)rounded(g,4,4,r.right-8.f,r.bottom-8.f,5*scale(),bg,theme.accentText);
+        }
+        wchar_t label[128]{};GetWindowTextW(h,label,128);
+        drawText(dc,primary?heading:font,label,r,!enabled?theme.muted:primary?theme.accentText:theme.text,DT_CENTER);
+    }
+    void backdrop(HDC dc){
+        using namespace settings_appearance;
+        RECT r{};GetClientRect(dlg,&r);fill(dc,r,theme.canvas);
+        Gdiplus::Graphics g(dc);g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        auto box=[&](int x,int y,int w,int h){
+            rounded(g,px(x)+.5f,px(y)+.5f,px(w)-1.f,px(h)-1.f,12*scale(),theme.card,theme.border);
+        };
+        box(18,16,390,240);box(18,268,390,124);box(18,404,390,103);
+        box(420,16,402,255);box(420,283,402,224);
+        Gdiplus::Pen line(gdip(theme.border),1.f);
+        for(int y:{54,102,150,198,318})g.DrawLine(&line,px(34),px(y),px(392),px(y));
+        for(int id:{Clock,X,Y,Size,Angle}){
+            if(!get(id))continue;
+            RECT q{};GetWindowRect(get(id),&q);MapWindowPoints(nullptr,dlg,(POINT*)&q,2);
+            InflateRect(&q,px(6),px(5));bool selected=GetFocus()==get(id);
+            rounded(g,float(q.left),float(q.top),float(q.right-q.left),float(q.bottom-q.top),7*scale(),
+                IsWindowEnabled(get(id))?theme.field:theme.card,selected?theme.accent:theme.border,selected?1.6f:1.f);
+        }
+    }
+    INT_PTR brush(HDC dc,HWND child,UINT){
+        int id=GetDlgCtrlID(child);
+        auto f=HFONT(SendMessageW(child,WM_GETFONT,0,0));
+        bool field=editField(id);
+        COLORREF bg=field&&IsWindowEnabled(child)?theme.field:theme.card;
+        if(id==Foot)bg=theme.canvas;
+        COLORREF fg=f==hint||!IsWindowEnabled(child)?theme.muted:theme.text;
+        SetTextColor(dc,fg);SetBkColor(dc,bg);SetDCBrushColor(dc,bg);
+        return INT_PTR(GetStockObject(DC_BRUSH));
+    }
     void init(){
         busy=true;
         SetWindowTextW(dlg,tr(L"倒计时",L"Countdowns"));
+        SetWindowLongPtrW(dlg,GWL_STYLE,GetWindowLongPtrW(dlg,GWL_STYLE)|WS_CLIPCHILDREN);
         HDC dc=GetDC(dlg);dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(dlg,dc);
         MONITORINFO info{};info.cbSize=sizeof(info);
-        GetMonitorInfoW(MonitorFromWindow(target.host?target.host:dlg,MONITOR_DEFAULTTONEAREST),&info);
+        if(!GetMonitorInfoW(MonitorFromWindow(target.host?target.host:dlg,MONITOR_DEFAULTTONEAREST),&info))
+            SystemParametersInfoW(SPI_GETWORKAREA,0,&info.rcWork,0);
         auto r=info.rcWork;
-        dpi=std::min({dpi,int((r.right-r.left-24)*96/764),int((r.bottom-r.top-56)*96/464)});
-        dpi=std::max(58,dpi);
-        RECT bounds{0,0,px(764),px(464)};
-        AdjustWindowRectEx(&bounds,DWORD(GetWindowLongPtrW(dlg,GWL_STYLE)),FALSE,DWORD(GetWindowLongPtrW(dlg,GWL_EXSTYLE)));
-        int w=bounds.right-bounds.left,h=bounds.bottom-bounds.top;
+        RECT border{};
+        AdjustWindowRectEx(&border,DWORD(GetWindowLongPtrW(dlg,GWL_STYLE)),FALSE,DWORD(GetWindowLongPtrW(dlg,GWL_EXSTYLE)));
+        int fw=border.right-border.left,fh=border.bottom-border.top;
+        dpi=std::max(48,std::min({dpi,int((r.right-r.left-fw-16)*96/840),int((r.bottom-r.top-fh-16)*96/566)}));
+        int w=px(840)+fw,h=px(566)+fh;
         SetWindowPos(dlg,nullptr,(r.left+r.right-w)/2,(r.top+r.bottom-h)/2,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
-        font=CreateFontW(-px(14),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
+        colors();
+        auto make=[&](int n,LONG weight){
+            return CreateFontW(-px(n),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
                          CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,tr(paw::paper::cjkFace(),L"Segoe UI"));
-        auto label=[&](const wchar_t* s,int x,int y,int w){add(L"STATIC",-1,s,x,y,w,22);};
+        };
+        font=make(14,FW_NORMAL);heading=make(15,FW_SEMIBOLD);hint=make(12,FW_NORMAL);
+        auto text=[&](const wchar_t* t,int x,int y,int w,HFONT f,int id=-1,DWORD align=SS_LEFT,int height=22){
+            HWND h=add(L"STATIC",id,t,x,y,w,height,SS_NOPREFIX|SS_CENTERIMAGE|align);
+            SendMessageW(h,WM_SETFONT,WPARAM(f),TRUE);
+        };
+        auto style=[&](HWND h){SetWindowSubclass(h,control,1,DWORD_PTR(this));};
         auto button=[&](int id,const wchar_t* s,int x,int y,int w,DWORD flags=BS_PUSHBUTTON){
-            add(L"BUTTON",id,s,x,y,w,30,WS_TABSTOP|flags);
+            style(add(L"BUTTON",id,s,x,y,w,32,WS_TABSTOP|flags));
         };
         auto combo=[&](int id,int x,int y,int w){
-            add(L"COMBOBOX",id,L"",x,y,w,226,WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL);
+            HWND h=add(L"COMBOBOX",id,L"",x,y,w,238,WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL);
+            SendMessageW(h,CB_SETITEMHEIGHT,WPARAM(-1),px(25));style(h);
         };
         auto edit=[&](int id,int x,int y,int w){
-            add(L"EDIT",id,L"",x,y,w,25,WS_TABSTOP|WS_BORDER|ES_CENTER|ES_AUTOHSCROLL);
+            style(add(L"EDIT",id,L"",x+6,y+5,w-12,20,WS_TABSTOP|ES_CENTER|ES_AUTOHSCROLL));
             SendDlgItemMessageW(dlg,id,EM_SETLIMITTEXT,48,0);
         };
-        label(tr(L"显示与时间",L"Display and time"),22,18,184);
-        label(tr(L"菜单显示",L"In menu"),210,18,71);label(tr(L"桌面摆牌",L"On desk"),292,18,76);
+        text(tr(L"倒计时项目",L"Countdowns"),34,24,167,heading);
+        text(tr(L"菜单显示",L"In menu"),214,24,86,hint,-1,SS_CENTER);
+        text(tr(L"桌面摆牌",L"On desk"),302,24,86,hint,-1,SS_CENTER);
         for(int i=0;i<4;i++){
             auto name=calendar::title(calendar::kinds[i],settings.isEnglish);
-            int y=48+i*38;
-            add(L"STATIC",Face+i,L"",22,y,42,36,SS_OWNERDRAW);
-            add(L"STATIC",-1,name.c_str(),72,y,133,18);
-            add(L"STATIC",Rule+i,L"",72,y+18,133,19);
-            for(int col=0;col<2;col++)button((col?Desk:Menu)+i,L"",231+82*col,y,24,BS_AUTOCHECKBOX);
+            int y=60+i*48;
+            add(L"STATIC",Face+i,L"",34,y,42,36,SS_OWNERDRAW);
+            text(name.c_str(),88,y-1,126,font,-1,SS_LEFT,19);
+            text(L"",88,y+18,126,hint,Rule+i,SS_LEFT,18);
+            for(int col=0;col<2;col++)button((col?Desk:Menu)+i,(name+(col?tr(L" · 桌面摆牌",L" on desk"):tr(L" · 菜单显示",L" in menu"))).c_str(),
+                    234+88*col,y+2,46,BS_AUTOCHECKBOX);
         }
-        label(tr(L"下班时间",L"Work ends"),22,214,88);combo(Clocks,113,210,151);edit(Clock,277,210,76);
-        button(Sync,L"",22,246,340,BS_AUTOCHECKBOX);
-        label(tr(L"已设提醒不改期。",L"Existing reminders keep their due dates."),22,281,338);
-        label(tr(L"下班按当地时间，其他按北京时间。",L"Local time for work, Beijing time for the rest."),22,307,347);
-        button(Adopt,tr(L"采用猫皮肤的牌…",L"Use cat skin boards…"),22,345,332);
+        text(tr(L"下班时间",L"Work ends"),34,282,98,heading);combo(Clocks,138,278,158);edit(Clock,308,278,84);
+        button(Sync,L"",34,324,358,BS_AUTOCHECKBOX);
+        text(tr(L"已有提醒不改期。下班按当地时间，其他按北京时间。",L"Local work time. Existing reminders stay unchanged."),34,359,358,hint);
+        text(L"",34,416,358,font,Policy);
+        button(Adopt,tr(L"采用猫皮肤的牌…",L"Use cat skin boards…"),34,454,172);
         EnableWindow(get(Adopt),std::any_of(source.decorations.begin(),source.decorations.end(),calendar::board));
-        button(Follow,tr(L"恢复跟随猫皮肤换牌",L"Follow the cat skin again"),22,383,332);
-        add(L"STATIC",Policy,L"",22,421,496,35);
-        label(tr(L"摆放与预览 · 当前屏幕",L"Layout on this monitor"),391,18,216);
-        combo(Pet,609,14,133);option(Pet,tr(L"猫",L"Cat"));option(Pet,tr(L"狗",L"Dog"));
+        button(Follow,tr(L"恢复跟随猫皮肤换牌",L"Follow the cat skin again"),218,454,174);
+        text(tr(L"摆放预览 · 当前屏幕",L"Layout on this monitor"),436,31,215,heading);
+        combo(Pet,660,26,146);option(Pet,tr(L"猫",L"Cat"));option(Pet,tr(L"狗",L"Dog"));
         for(int i=0;i<2;i++){
-            add(L"STATIC",Cat+i,L"",390+i*181,49,171,152,SS_OWNERDRAW);
-            label(i?tr(L"狗",L"Dog"):tr(L"猫",L"Cat"),461+i*181,204,60);
+            int x=441+i*190;
+            add(L"STATIC",Cat+i,L"",x,67,170,151,SS_OWNERDRAW|SS_NOTIFY);
+            text(i?tr(L"狗",L"Dog"):tr(L"猫",L"Cat"),x,230,170,font,-1,SS_CENTER);
         }
-        label(tr(L"编辑桌牌",L"Board"),391,237,93);combo(Board,495,233,247);
+        text(tr(L"编辑桌牌",L"Board"),436,299,92,heading);combo(Board,539,294,267);
         for(int i=0;i<4;i++){
             const wchar_t* names[]={tr(L"水平",L"Horizontal"),tr(L"垂直",L"Vertical"),tr(L"大小 %",L"Size %"),tr(L"角度 °",L"Angle °")};
-            int x=391+i%2*181,y=271+i/2*34;
-            label(names[i],x,y+3,88);edit(X+i,x+90,y,79);
+            int x=436+i%2*192,y=336+i/2*40;
+            text(names[i],x,y+3,90,font);edit(X+i,x+90,y,88);
         }
-        button(Auto,tr(L"恢复自动摆放",L"Reset board"),390,345,171);
-        button(Fold,L"",571,345,171);
-        add(L"STATIC",Status,L"",390,385,354,35);
-        button(IDCANCEL,tr(L"取消",L"Cancel"),547,420,94);
-        button(IDOK,tr(L"保存",L"Save"),648,420,94,BS_DEFPUSHBUTTON);
+        button(Auto,tr(L"恢复自动摆放",L"Reset board"),436,418,178);
+        button(Fold,L"",628,418,178);
+        auto hintBox=add(L"STATIC",Status,L"",436,462,370,35,SS_NOPREFIX);
+        SendMessageW(hintBox,WM_SETFONT,WPARAM(hint),TRUE);
+        text(tr(L"保存后可直接在桌面拖动桌牌。",L"Save to drag boards directly on the desktop."),24,531,552,hint,Foot);
+        button(IDCANCEL,tr(L"取消",L"Cancel"),611,525,100);
+        button(IDOK,tr(L"保存",L"Save"),722,525,100,BS_DEFPUSHBUTTON);
         refresh();SetTimer(dlg,1,15000,nullptr);
     }
     void draw(int k,HDC dc,RECT r){
         Gdiplus::Graphics g(dc);
-        g.Clear(Scene::rgb(0xfffcf5));g.ScaleTransform((r.right-r.left)/360.f,(r.bottom-r.top)/320.f);
-        Gdiplus::SolidBrush shade(Scene::rgb(0xe5e7e3));
+        g.Clear(settings_appearance::gdip(theme.card));
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        float w=float(r.right-r.left),h=float(r.bottom-r.top);
+        settings_appearance::rounded(g,1,1,w-2,h-2,10*scale(),theme.field);
+        g.TranslateTransform(px(6),px(6));g.ScaleTransform((w-2*px(6))/360.f,(h-2*px(6))/320.f);
+        Gdiplus::SolidBrush shade(settings_appearance::gdip(theme.border));
         const auto& view=views[k];
         for(size_t i=target.previewPet?view.bodyBoxes:0;i<view.obstacles.size();i++){
             auto b=view.obstacles[i];g.FillRectangle(&shade,b.x,b.y,b.w,b.h);
@@ -823,11 +950,23 @@ struct UserCountdown::Editor {
             if(conflict)mark.SetDashStyle(Gdiplus::DashStyleDash);
             g.DrawRectangle(&mark,b.x-2,b.y-2,b.w+4,b.h+4);
         }
-        if(k==form){Gdiplus::Pen pen(Scene::rgb(0x527c75),4);g.DrawRectangle(&pen,2,2,356,316);}
+        g.ResetTransform();
+        settings_appearance::rounded(g,1,1,w-2,h-2,10*scale(),theme.field,k==form?theme.accent:theme.border,k==form?1.8f*scale():1.f,false);
     }
     void command(int id,int notification){
         if(busy)return;
+        if((id==Cat||id==Dog)&&notification==STN_CLICKED){
+            if(form!=id-Cat){choose(Pet,id-Cat);command(Pet,CBN_SELCHANGE);}
+            return;
+        }
         if(id==Clock&&notification==EN_CHANGE){readTime(true);return;}
+        if(id==Clock&&notification==EN_KILLFOCUS){
+            if(readTime(true)){
+                auto minutes=draft.rows[clockIndex].minutes;
+                set(Clock,calendar::digits(minutes/60)+L":"+calendar::digits(minutes%60));
+            }
+            return;
+        }
         if(id==IDCANCEL){EndDialog(dlg,IDCANCEL);return;}
         if(id==IDOK){
             if(!readTime())return;
@@ -906,6 +1045,14 @@ struct UserCountdown::Editor {
             SetWindowLongPtrW(hwnd,DWLP_USER,l);self->dlg=hwnd;self->init();return TRUE;
         }
         if(!self)return FALSE;
+        if(msg==WM_ERASEBKGND){self->backdrop(HDC(w));return TRUE;}
+        if(msg==WM_CTLCOLORSTATIC||msg==WM_CTLCOLOREDIT||msg==WM_CTLCOLORLISTBOX||msg==WM_CTLCOLORBTN)
+            return self->brush(HDC(w),HWND(l),msg);
+        if(msg==WM_SETTINGCHANGE||msg==WM_THEMECHANGED||msg==WM_SYSCOLORCHANGE){
+            self->colors();RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);return TRUE;
+        }
+        if(l&&msg==WM_COMMAND&&(LOWORD(w)==Clocks||LOWORD(w)==Board||LOWORD(w)==Pet))
+            InvalidateRect(HWND(l),nullptr,FALSE);
         if(msg==WM_TIMER&&w==1){self->refreshClock();return TRUE;}
         if(msg==WM_DRAWITEM&&w>=Face&&w<Face+4){
             auto* d=reinterpret_cast<DRAWITEMSTRUCT*>(l);
@@ -913,7 +1060,7 @@ struct UserCountdown::Editor {
             auto& image=self->tiles[i];
             if(!image)image=calendar::render(self->draft.rows[i],self->settings.isEnglish);
             Gdiplus::Graphics g(d->hDC);
-            g.Clear(Scene::rgb(0xfffcf5));
+            g.Clear(settings_appearance::gdip(self->theme.card));
             g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
             g.DrawImage(image.get(),0,0,int(d->rcItem.right),int(d->rcItem.bottom));return TRUE;
         }

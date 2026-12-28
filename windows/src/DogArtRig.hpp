@@ -3,6 +3,12 @@
 // identical PNG bytes. Script wrappers are stripped as data, never evaluated.
 #include "CatRenderer.hpp"
 
+#if defined(__clang__) && defined(CAT_COMPACT_BUILD)
+#define DOG_SAMPLE_INLINE [[clang::always_inline]]
+#else
+#define DOG_SAMPLE_INLINE
+#endif
+
 namespace dogart {
 using Json = skinjson::Value;
 using Pixel = Gdiplus::ARGB;
@@ -18,7 +24,7 @@ inline Pt offset(Pt p,float x,float y){return {p.x+x,p.y+y};}
 
 struct Mat {
     float a=1,b=0,c=0,d=1,x=0,y=0;
-    Pt operator()(Pt p)const{return {a*p.x+c*p.y+x,b*p.x+d*p.y+y};}
+    DOG_SAMPLE_INLINE Pt operator()(Pt p)const{return {a*p.x+c*p.y+x,b*p.x+d*p.y+y};}
     Mat operator*(Mat r)const{
         Pt q=(*this)({r.x,r.y});
         return {a*r.a+c*r.b,b*r.a+d*r.b,a*r.c+c*r.d,b*r.c+d*r.d,q.x,q.y};
@@ -142,14 +148,16 @@ struct Texture {
         stream->Release();
         return ok && std::any_of(pixels.begin(),pixels.end(),[](Pixel p){return p>0x10000000u;});
     }
-    static Pixel lerp(Pixel a,Pixel b,unsigned f){
+    DOG_SAMPLE_INLINE static Pixel lerp(Pixel a,Pixel b,unsigned f){
         constexpr unsigned m=0x00ff00ffu;
         return ((((a&m)*(256-f)+(b&m)*f)>>8)&m)|
             (((((a>>8)&m)*(256-f)+((b>>8)&m)*f))&0xff00ff00u);
     }
-    Pixel sample(float u,float v)const{
-        u=clamp(u,0,float(w-1));v=clamp(v,0,float(h-1));
-        int x=std::min(w-2,int(u)),y=std::min(h-2,int(v));
+    DOG_SAMPLE_INLINE Pixel sample(float u,float v)const{
+        // Keep the final row and column addressable when blending four samples.
+        u = u < 0 ? 0 : u > w-1 ? float(w-1) : u;
+        v = v < 0 ? 0 : v > h-1 ? float(h-1) : v;
+        int x = u > w-2 ? w-2 : int(u), y = v > h-2 ? h-2 : int(v);
         const auto* p=pixels.data()+y*w+x;
         unsigned f=unsigned((u-x)*256);
         return lerp(lerp(p[0],p[1],f),lerp(p[w],p[w+1],f),unsigned((v-y)*256));
@@ -332,3 +340,4 @@ struct Rig {
     }
 };
 } // namespace dogart
+#undef DOG_SAMPLE_INLINE

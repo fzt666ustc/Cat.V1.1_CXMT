@@ -2130,7 +2130,8 @@ static std::wstring queryDefaultBrowserExe() {
 
 void openOfflineSkinWorkshop(AppState& app,bool dog,bool savedCopy,bool workspace) {
 	const std::wstring exePath = windows_startup::currentExecutablePath();
-	const auto check = windows_release::inspectLocalWorkshop(exePath, windows_release::kOfflineWorkshopVersion,dog);
+	const auto* version = dog ? windows_release::kDogWorkshopVersion : windows_release::kOfflineWorkshopVersion;
+	const auto check = windows_release::inspectLocalWorkshop(exePath, version, dog);
 	if (check.status != windows_release::WorkshopStatus::Ok) {
 		const std::wstring msg = windows_release::formatWorkshopErrorMessage(check, app.settings.isEnglish);
 		MessageBoxW(app.hwnd,
@@ -2154,7 +2155,7 @@ void openOfflineSkinWorkshop(AppState& app,bool dog,bool savedCopy,bool workspac
 		if(dog)app.studio.accept(std::move(dogTicket));
 	};
 	app.desk.load();app.desk.useSkin(activeSkin(app));
-	std::wstring fileUrl = windows_release::buildWorkshopFileUrl(fullPath, windows_release::kOfflineWorkshopVersion);
+	std::wstring fileUrl = windows_release::buildWorkshopFileUrl(fullPath, version);
 	if(!fileUrl.empty()){
 		fileUrl+=app.settings.isEnglish?L"&lang=en":L"&lang=zh";
 		FILETIME clock{};GetSystemTimeAsFileTime(&clock);
@@ -2782,7 +2783,7 @@ void syncName(AppState& app,bool revert=false){
 	const bool en=app.settings.isEnglish;
 	SetDlgItemTextW(win,ID_SAVE_PET_NAME,retry?(en?L"Retry":L"重试"):(en?L"Save":L"保存"));
 	if(retry){
-		if(app.nameChangedElsewhere)msg=en?L"CIMI name changed. Restart Cat to reload.":L"CIMI 名字记录已变更，请重启桌宠重新读取。";
+		if(app.nameChangedElsewhere)msg=en?L"CIMI name changed. Restart to reload.":L"CIMI 名字记录已变更，请重启桌宠重新读取。";
 		else msg=en?L"CIMI sync failed. Retry or use 二狗.":L"CIMI 描述未同步。可重试或用「二狗」唤醒。";
 	}
 	SetDlgItemTextW(win,ID_NAME_PREVIEW,msg.c_str());
@@ -4198,33 +4199,8 @@ void drawGreeting(Gdiplus::Graphics& g, AppState& app, double now) {
 			now-app.toastStartedAt,toastDuration(app.toastKind));
 }
 
-bool isWindowsDarkMode() {
-	HKEY hKey = nullptr;
-	if (RegOpenKeyExW(HKEY_CURRENT_USER,
-					 L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-					 0, KEY_READ, &hKey) != ERROR_SUCCESS) return false;
-	DWORD val = 1, sz = sizeof(val);
-	bool dark = (RegQueryValueExW(hKey, L"AppsUseLightTheme", nullptr, nullptr, (LPBYTE)&val, &sz) == ERROR_SUCCESS && val == 0);
-	RegCloseKey(hKey);
-	return dark;
-}
-
-void applyDwmDarkTitleBar(HWND hwnd, bool dark) {
-	HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-	if (!dwm) return;
-	using Fn = HRESULT (WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
-	auto fn = (Fn)GetProcAddress(dwm, "DwmSetWindowAttribute");
-	if (fn) {
-		BOOL v = dark ? TRUE : FALSE;
-		if (FAILED(fn(hwnd, 20, &v, sizeof(v)))) fn(hwnd, 19, &v, sizeof(v));
-		const DWORD round = 2;
-		const auto theme = settings_appearance::colors(dark);
-		fn(hwnd, 33, &round, sizeof(round)); // Rounded caption on Windows 11
-		fn(hwnd, 35, &theme.canvas, sizeof(theme.canvas));
-		fn(hwnd, 36, &theme.text, sizeof(theme.text));
-	}
-	FreeLibrary(dwm);
-}
+bool isWindowsDarkMode() { return settings_appearance::darkTheme(); }
+void applyDwmDarkTitleBar(HWND hwnd,bool dark) { settings_appearance::titleBar(hwnd,dark); }
 
 void rebuildCombosAndSync(AppState& app, bool skipLangCombo = false, bool reloadKeyboard = false);
 
@@ -6168,7 +6144,7 @@ void showContextMenu(AppState& app, POINT screenPt, bool tray = false) {
 	AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, tr(L"设置…", L"Settings…"));
 
 	AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-	AppendMenuW(menu, MF_STRING, CMD_RESTART, tr(L"重启Cat", L"Restart Cat"));
+	AppendMenuW(menu, MF_STRING, CMD_RESTART, tr(L"重启", L"Restart"));
 	}
 	if (tray && privateMenu) {
 		auto info=[&](const wchar_t* zh,const wchar_t* eng){
@@ -6200,7 +6176,7 @@ void showContextMenu(AppState& app, POINT screenPt, bool tray = false) {
 		AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
 	}
 
-	AppendMenuW(menu, MF_STRING, CMD_QUIT, tr(L"退出Cat", L"Quit Cat"));
+	AppendMenuW(menu, MF_STRING, CMD_QUIT, tr(L"退出", L"Quit"));
 
 	HWND menuOwner = app.menuOwnerHwnd ? app.menuOwnerHwnd : app.hwnd;
 	app.inContextMenu = true;
@@ -7057,7 +7033,7 @@ LRESULT preparingMessage(AppState& app, HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		auto menu = CreatePopupMenu();
 		if (!menu) return 0;
 		AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, app.settings.isEnglish ? L"Starting Cat…" : L"正在启动 Cat…");
-		AppendMenuW(menu, MF_STRING, CMD_QUIT, app.settings.isEnglish ? L"Quit Cat" : L"退出 Cat");
+		AppendMenuW(menu, MF_STRING, CMD_QUIT, app.settings.isEnglish ? L"Quit" : L"退出");
 		const auto point=trayMenuPoint(app);
 		if (hwnd == app.menuOwnerHwnd) ShowWindow(hwnd, SW_SHOWNA);
 		SetForegroundWindow(hwnd);
@@ -7622,21 +7598,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			return 0;
 
 		case WM_MOUSEWHEEL:
-			if (app && hwnd == app->hwnd) {
-				bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-				if (!app->countdown.dragging()&&app->desk.drag<0&&!app->isDragging&&!app->isTucked&&!app->settings.dog&&app->settings.wheelZoom&&(!app->passing() || altHeld)) {
-					short wheelDelta = GET_WHEEL_DELTA_WPARAM(wParam);
-					if (wheelDelta != 0) {
-						float steps = (float)wheelDelta / (float)WHEEL_DELTA;
-						float stepFactor = ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) != 0) ? 0.08f : 0.06f;
-						float factor = 1.0f + std::clamp(steps * stepFactor, -0.25f, 0.25f);
-						app->settings.scale = std::clamp(app->settings.scale * factor, 0.45f, 2.50f);
-						applyWindowScaleAndPosition(*app, true, true);
-						settings_ui::syncGeometry(*app);
-					}
-				}
-				return 0;
-			}
+			// Wheel input still animates the pet via raw input. Only the
+			// size slider and explicit resize handles change its scale.
+			if (app && hwnd == app->hwnd) return 0;
 			break;
 
 		case WM_RBUTTONDOWN:
@@ -7875,29 +7839,6 @@ void CALLBACK onForegroundChanged(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD,
 	}
 }
 
-bool isCursorOverCatForWheelZoom(const AppState& app, UINT mods) {
-	if(app.settings.dog||!app.settings.wheelZoom)return false;
-	if (!app.hwnd || !IsWindow(app.hwnd) || !app.isVisible || app.isTucked ||
-		app.hiddenByFullscreen || app.shielded()) {
-		return false;
-	}
-	const bool altHeld = ((mods & MOD_ALT) != 0) || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
-	if (app.passing() && !altHeld) return false;
-	RECT wr{};
-	POINT cur{};
-	if (!GetWindowRect(app.hwnd, &wr) || !GetCursorPos(&cur) || !PtInRect(&wr, cur)) return false;
-	const int w = wr.right - wr.left;
-	const int h = wr.bottom - wr.top;
-	if (w <= 0 || h <= 0) return false;
-	if (app.settings.isEditMode) return true;
-	const Pt rawCp{
-		static_cast<float>(cur.x - wr.left) / static_cast<float>(w) * CatPhysics::CanvasWidth,
-		static_cast<float>(cur.y - wr.top) / static_cast<float>(h) * CatPhysics::CanvasHeight
-	};
-	const Pt cp = CatRenderer::canvasPointToCatSpace(rawCp, app.settings.flipHorizontal, app.settings.rotationDeg);
-	return CatRenderer::hitTest(cp, app.physics, activeSkin(app)) != CatHitZone::None;
-}
-
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
@@ -8010,8 +7951,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 		}
 		if (!exited) {
 			MessageBoxW(nullptr,
-				en ? L"Could not exit the older Cat process automatically. Please right-click the older Cat tray icon and choose Quit Cat, then run this new version again."
-				 : L"未能自动退出旧版 Cat。请先右键旧版托盘图标选择「退出 Cat」，再重新运行新版。",
+				en ? L"The previous version is still running. Quit it from its system tray menu, then open the new version again."
+				 : L"旧版仍在运行。请先从系统托盘的右键菜单退出旧版，再启动新版。",
 				en ? L"Switch to New Cat" : L"切换到新版 Cat",
 				MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
 			return -1;
@@ -8136,8 +8077,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 			return;
 		}
 		POINT pos{};
-		if (app.wall.pressing() || (GetCursorPos(&pos) && app.wall.covers(pos)) ||
-			isCursorOverCatForWheelZoom(app, mods)) return;
+		if (app.wall.pressing() || (GetCursorPos(&pos) && app.wall.covers(pos))) return;
 		const bool douniOrBeagle = activeSkin(app).renderStyle == SkinRenderStyle::Douni ||
 								 activeSkin(app).renderStyle == SkinRenderStyle::Beagle;
 		app.physics.triggerMouseWheel(wheelDelta, nowSeconds(), douniOrBeagle);

@@ -2411,15 +2411,24 @@ function checked(result) {
 function publicData(obj) {
     return Object.fromEntries(Object.entries(obj).filter(([k])=>!k.startsWith("_")));
 }
+const fieldLimits={name:64,nameEn:256,author:256,id:32};
+function fieldIssue(p,key) {
+    const v=p[key]??"",n=fieldLimits[key];
+    if(typeof v!=="string"||v.length>n)return labels("请使用不超过 "+n+" 个 UTF-16 单位的文本。","Use text up to "+n+" UTF-16 units.");
+    if(key==="id"){
+        if(!/^[a-z0-9_-]{2,32}$/.test(v))return labels("ID 需为 2–32 位小写字母、数字、下划线或连字符。","Use 2–32 lowercase letters, digits, _ or -.");
+        if(["__proto__","constructor","prototype"].includes(v)||
+            (p.keycaps?LIMITS.reservedKbThemes:LIMITS.builtinBreeds).includes(v))
+            return labels("这个 ID 已由系统保留，请换一个。","Reserved ID. Please choose another.");
+    }else if(key==="name"&&!v.trim())return labels("请填写名称。","A name is required.");
+    if(/[<>\x00-\x1f\x7f\\]|:\/\//.test(v))return labels("请用单行纯文字，去掉链接、尖括号和反斜杠。","Remove links, line breaks, angle brackets and backslashes.");
+    if(/[\ud800-\udfff]/u.test(v))return labels("有不完整的字符，请重新输入。","Please retype the incomplete character.");
+    return "";
+}
 function metadata(p) {
-    if(!/^[a-z0-9_-]{2,32}$/.test(p.id)||["__proto__","constructor","prototype"].includes(p.id)||
-        (p.keycaps?LIMITS.reservedKbThemes:LIMITS.builtinBreeds).includes(p.id)) {
-        throw Error(labels("ID 需为 2–32 位小写字母、数字、下划线或连字符，避开内置 ID。","Use a unique ID of 2–32 lowercase letters, digits, _ or -."));
-    }
-    for(const key of ["name","nameEn","author"]) {
-        const v=p[key]??"";
-        requireThat(typeof v==="string"&&(key!=="name"||v.trim())&&v.length<=(key==="name"?64:256)&&!/[<>\x00-\x1f\x7f\\]|:\/\//.test(v),
-            "请检查名称、英文名与作者。只可用单行纯文本。","Check name, English name and author. Use single-line plain text.");
+    for(const key of Object.keys(fieldLimits)){
+        const issue=fieldIssue(p,key);
+        if(issue)throw Object.assign(Error(key+" · "+issue),{field:key});
     }
 }
 function validate(p,draft=false) {
@@ -2582,14 +2591,20 @@ function output(p,ext) {
             data=buildZipStore(files);
         } else data=JSON.stringify(pack);
     }
-    const file=new File([data],p.id+"."+ext,{type:ext==="potepup"?"application/zip":"application/json"});
+    // Device names are unavailable on Windows even with an extension.
+    const stem=/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(p.id)?"dog_"+p.id:p.id;
+    const file=new File([data],stem+"."+ext,{type:ext==="potepup"?"application/zip":"application/json"});
     requireThat(file.size<=(draft?36:8)*MiB,"文件过大，请缩小分件。","File is too large. Reduce part size.");
     return file;
+}
+function partFile(skin,key){
+    const part=dataUriToBytes(skin.parts[key]);
+    return new File([part.bytes],"dog-"+key+"."+part.ext,{type:"image/"+part.ext});
 }
 function download(file) {
     const a=document.createElement("a"),url=URL.createObjectURL(file);
     a.href=url;a.download=file.name;a.click();
     setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
-global.DogIO={clone,pieces,publicData,read,replacement,compose,validate,metadata,output,download,decode,canvas};
+global.DogIO={clone,pieces,publicData,read,replacement,compose,validate,metadata,fieldIssue,fieldLimits,output,partFile,download,decode,canvas};
 })(window);

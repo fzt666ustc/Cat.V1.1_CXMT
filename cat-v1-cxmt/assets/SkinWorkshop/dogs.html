@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="kurocat-workshop-version" content="20261227f">
+  <meta name="kurocat-workshop-version" content="20261228a">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src 'self' data: blob:; style-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Cat · 犬工坊</title>
-  <link rel="stylesheet" href="./dogs.css?v=20261227f">
-  <script defer src="../DogArt/packs.js?v=20261227f"></script>
-  <script defer src="../DogArt/keyboards.js?v=20261227f"></script>
-  <script defer src="./dog-io.js?v=20261227f"></script>
-  <script defer src="./dog-models.js?v=20261227f"></script>
-  <script defer src="./dogs.js?v=20261227f"></script>
+  <link rel="stylesheet" href="./dogs.css?v=20261228a">
+  <script defer src="../DogArt/packs.js?v=20261228a"></script>
+  <script defer src="../DogArt/keyboards.js?v=20261228a"></script>
+  <script defer src="./dog-io.js?v=20261228a"></script>
+  <script defer src="./dog-models.js?v=20261228a"></script>
+  <script defer src="./dogs.js?v=20261228a"></script>
 </head>
 <body>
 <header>
@@ -24,6 +24,11 @@
     </svg>
     <span data-t="犬工坊|Dog Studio">犬工坊</span>
   </h1>
+  <button id="library-toggle" aria-expanded="true" aria-controls="library">
+    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+      <rect x="1.5" y="3" width="17" height="14" rx="3"/><path d="M7 3v14M4 7h1M4 10h1"/>
+    </svg>
+  </button>
   <a id="cat" href="./index.html" target="_blank" rel="noopener" data-t="猫咪工坊 ↗|Cat Studio ↗"></a>
   <a id="workspace" href="./index.html?view=desk" target="_blank" rel="noopener" data-t="工位布置 ↗|Desk ↗"></a>
   <div class="bar">
@@ -40,7 +45,7 @@
     <button id="save" data-t="保存作品|Save"></button>
     <div class="menu">
       <button id="export" class="primary" aria-expanded="false" aria-controls="formats" data-t="导出 ▾|Export ▾"></button>
-      <div id="formats" hidden>
+      <div id="formats" role="group" aria-labelledby="export" hidden>
         <button data-format="potepup" data-t="桌宠犬包 · .potepup|Desktop pack · .potepup"></button>
         <button data-format="potepup.json" data-t="内嵌分件 · .potepup.json|Inline parts · .potepup.json"></button>
         <button data-format="sangou-dog-project.json" data-t="可编辑原稿 · .sangou-dog-project.json|Editable project · .sangou-dog-project.json"></button>
@@ -52,7 +57,7 @@
   </div>
 </header>
 <main>
-  <aside class="library pane">
+  <aside class="library pane" id="library">
     <div class="between">
       <h2 data-t="犬种与作品|Library"></h2>
       <button id="new" class="subtle" data-t="＋ 空白稿|＋ New"></button>
@@ -65,13 +70,26 @@
     <div class="bar">
       <input type="search" id="search" autocomplete="off">
       <button id="locate" class="subtle" data-t="定位|Locate"></button>
-      <button id="order" data-t="最近|Recent"></button>
     </div>
+    <select id="order" hidden>
+      <option value="recent" data-t="最近修改|Last modified"></option>
+      <option value="name" data-t="按名称|Name"></option>
+      <option value="newest" data-t="最新创建|Newest first"></option>
+      <option value="created" data-t="最早创建|Oldest first"></option>
+    </select>
     <div class="between" id="found-line"><span id="found" role="status"></span><button class="subtle" id="clear-find" data-t="清除搜索|Clear"></button></div>
+    <div id="storage" role="status" hidden>
+      <p data-t="本地保存不可用，关闭页面前请导出原稿。|Local saving is unavailable. Export a project before closing."></p>
+      <button class="subtle" id="storage-export" data-t="导出原稿|Export project"></button>
+    </div>
     <div id="cards"></div>
     <div id="manage" class="between" hidden>
       <button id="pin" class="subtle"></button>
       <button id="delete" class="danger" data-t="移除|Remove"></button>
+    </div>
+    <div class="bar" id="removed" hidden>
+      <button id="undo-delete" class="subtle" data-t="撤销移除|Undo removal"></button>
+      <button id="forget-delete" data-t="关闭|Dismiss"></button>
     </div>
   </aside>
   <section class="work">
@@ -94,6 +112,7 @@
           <button data-pose="desk" data-t="工位|Desk"></button>
           <button data-pose="both" data-t="并排|Both"></button>
           <button data-pose="edge" data-t="趴姿|Edge"></button>
+          <button data-pose="diff" data-t="前后|Edits"></button>
         </div>
         <div class="bar">
           <button id="flip" aria-pressed="false" data-t="镜像|Flip"></button>
@@ -104,12 +123,15 @@
         <canvas id="preview" width="1080" height="944"></canvas>
         <canvas id="second" width="1080" height="944" hidden></canvas>
       </div>
+      <span id="sample-value" hidden></span>
       <div class="between stagebar">
         <span id="caption"></span>
+        <button id="center-view" hidden data-t="居中|Center"></button>
         <div class="bar" id="grounds">
           <button class="paper" data-ground="paper" aria-label="Paper"></button>
           <button class="dots" data-ground="dots" aria-label="Grid"></button>
           <button class="night" data-ground="night" aria-label="Dark"></button>
+          <button class="auto-ground" data-ground="auto" data-t="自动|Auto"></button>
         </div>
       </div>
     </section>
@@ -177,8 +199,8 @@
     </div>
   </aside>
 </main>
-<dialog id="manage-project">
-  <h2 data-t="编辑历史|Edit history"></h2>
+<dialog id="manage-project" aria-labelledby="history-title" aria-describedby="counts">
+  <h2 id="history-title" data-t="编辑历史|Edit history"></h2>
   <p id="counts"></p>
   <button id="checkpoint" data-t="保留当前稿，另开编辑起点|Restart history here"></button>
   <button id="restore-save" data-t="恢复已保存稿|Restore saved version"></button>
@@ -187,7 +209,7 @@
   <button id="retry-save" data-t="重试保存|Retry save"></button>
   <form method="dialog"><button class="primary" data-t="返回|Back"></button></form>
 </dialog>
-<dialog id="ask">
+<dialog id="ask" aria-labelledby="question" aria-describedby="explain">
   <h2 id="question"></h2>
   <p id="explain"></p>
   <form method="dialog" class="bar">
